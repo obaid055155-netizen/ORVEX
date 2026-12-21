@@ -1,0 +1,381 @@
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import {
+  Briefcase,
+  LayoutDashboard,
+  Package,
+  Settings,
+  ShoppingBag,
+  ShoppingCart,
+  Truck,
+  Users,
+  Wallet,
+} from 'lucide-react';
+import type { AppCtx } from './appTypes';
+import { SCREENS } from '../shared/catalog';
+
+export type MenuSectionId = 'commercial' | 'parties_inventory' | 'finance_control' | 'admin';
+export type ModuleAccentTone = 'emerald' | 'gold' | 'debt' | 'teal' | 'neutral';
+
+export interface ModuleSubMenuItem {
+  code: string;
+  labelAr: string;
+  labelEn: string;
+  descAr: string;
+}
+
+export interface MainMenuModuleDef {
+  id: string;
+  order: number;
+  section: MenuSectionId;
+  nameAr: string;
+  nameEn: string;
+  shortDescAr: string;
+  shortDescEn: string;
+  accentTone: ModuleAccentTone;
+  defaultScreen: string;
+  screenCodes: string[];
+  subItems: ModuleSubMenuItem[];
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+export const MENU_SECTIONS: Array<{ id: MenuSectionId; labelAr: string; labelEn: string }> = [
+  { id: 'commercial', labelAr: 'العمليات التجارية', labelEn: 'Commercial Operations' },
+  { id: 'parties_inventory', labelAr: 'الأطراف والمخزون', labelEn: 'Parties & Inventory' },
+  { id: 'finance_control', labelAr: 'المالية والرقابة', labelEn: 'Finance & Control' },
+  { id: 'admin', labelAr: 'الإدارة', labelEn: 'Administration' },
+];
+
+export const UNIFIED_SCREEN_TITLES: Record<string, { ar: string; en: string }> = {
+  'ORV-012': { ar: 'المبيعات والفواتير', en: 'Sales & Invoices' },
+  'ORV-036': { ar: 'المشتريات', en: 'Purchases' },
+  'ORV-022': { ar: 'العملاء والتحصيلات', en: 'Customers & Collections' },
+  'ORV-030': { ar: 'الموردون والمدفوعات', en: 'Suppliers & Payments' },
+  'ORV-042': { ar: 'المنتجات والمخزون', en: 'Products & Inventory' },
+  'ORV-058': { ar: 'العهد والمصروفات', en: 'Custody & Expenses' },
+  'ORV-087': { ar: 'المحاسبة والتقارير المالية', en: 'Accounting & Reports' },
+  'ORV-094': { ar: 'المركز المالي والضريبة', en: 'Balance Sheet & Tax' },
+  'ORV-100': { ar: 'أعمار الديون والتحصيلات', en: 'Debt Aging & Collections' },
+  'ORV-110': { ar: 'الإعدادات وفريق العمل', en: 'Settings & Team' },
+};
+
+export const ORVEX_MENU_MODULES: MainMenuModuleDef[] = [
+  {
+    id: 'dashboard',
+    order: 0,
+    section: 'commercial',
+    nameAr: 'الرئيسية',
+    nameEn: 'Home',
+    shortDescAr: 'اللوحة والتنبيهات والمهام',
+    shortDescEn: 'Dashboard, Alerts & Tasks',
+    accentTone: 'emerald',
+    defaultScreen: 'ORV-007',
+    screenCodes: ['ORV-007', 'ORV-010', 'ORV-011'],
+    subItems: [
+      { code: 'ORV-007', labelAr: 'لوحة التحكم', labelEn: 'Home Dashboard', descAr: 'ملخص اليوم ومؤشرات الأداء وآخر العمليات' },
+      { code: 'ORV-010', labelAr: 'مركز الإشعارات والتنبيهات', labelEn: 'Notifications Center', descAr: 'التنبيهات والمهام المعلقة والفواتير' },
+      { code: 'ORV-011', labelAr: 'التقويم والمهام', labelEn: 'Calendar & Tasks', descAr: 'مواعيد الزيارات والاستحقاقات والمهام اليومية' },
+    ],
+    icon: LayoutDashboard,
+  },
+
+  // 1) العمليات التجارية
+  {
+    id: 'sales',
+    order: 1,
+    section: 'commercial',
+    nameAr: 'المبيعات والفواتير',
+    nameEn: 'Sales & Invoices',
+    shortDescAr: 'الفواتير وعروض الأسعار والمرتجعات',
+    shortDescEn: 'Invoices, Quotes & Returns',
+    accentTone: 'emerald',
+    defaultScreen: 'ORV-012',
+    screenCodes: [
+      'ORV-012', 'ORV-013', 'ORV-014', 'ORV-015', 'ORV-016', 'ORV-017', 'ORV-018',
+      'ORV-019', 'ORV-020', 'ORV-021',
+      'ORV-142',
+      'ORV-121', 'ORV-122', 'ORV-123', 'ORV-124',
+    ],
+    subItems: [
+      { code: 'ORV-012', labelAr: 'قائمة فواتير المبيعات', labelEn: 'Sales Invoices', descAr: 'سجل الفواتير والبحث والتصفية' },
+      { code: 'ORV-013', labelAr: 'فاتورة بيع جديدة', labelEn: 'New Sale Invoice', descAr: 'نقدي أو آجل أو جزئي مع الطباعة' },
+      { code: 'ORV-019', labelAr: 'عروض الأسعار', labelEn: 'Quotations', descAr: 'إعداد عروض الأسعار للعملاء' },
+      { code: 'ORV-021', labelAr: 'مرتجع مبيعات', labelEn: 'Sales Return', descAr: 'تسجيل مرتجع مرتبط بالفاتورة الأصلية' },
+      { code: 'ORV-142', labelAr: 'فحص الأسعار السريع', labelEn: 'Quick Price Checker', descAr: 'فحص السعر وتوفر المخزون فوراً' },
+      { code: 'ORV-121', labelAr: 'جدولة الأقساط', labelEn: 'Installment Schedule', descAr: 'تحويل فاتورة آجلة إلى خطة أقساط' },
+      { code: 'ORV-122', labelAr: 'سداد قسط', labelEn: 'Pay Installment', descAr: 'تحصيل قسط مستحق وربطه بسند قبض' },
+      { code: 'ORV-123', labelAr: 'أعمار الأقساط', labelEn: 'Installments Aging', descAr: 'متابعة الأقساط المستحقة والمتأخرة' },
+      { code: 'ORV-124', labelAr: 'سياسة التقسيط', labelEn: 'Installment Policy', descAr: 'ضبط حد الدفعة الأولى وأقصى عدد أقساط' },
+    ],
+    icon: ShoppingCart,
+  },
+  {
+    id: 'purchases',
+    order: 2,
+    section: 'commercial',
+    nameAr: 'المشتريات',
+    nameEn: 'Purchases',
+    shortDescAr: 'فواتير وطلبات الشراء والمرتجعات',
+    shortDescEn: 'Purchase Bills, Orders & Returns',
+    accentTone: 'gold',
+    defaultScreen: 'ORV-036',
+    screenCodes: ['ORV-036', 'ORV-037', 'ORV-041', 'ORV-038', 'ORV-039', 'ORV-040'],
+    subItems: [
+      { code: 'ORV-036', labelAr: 'قائمة فواتير الشراء', labelEn: 'Purchase Bills', descAr: 'سجل المشتريات والتوريدات المعتمدة' },
+      { code: 'ORV-037', labelAr: 'فاتورة شراء جديدة', labelEn: 'New Purchase Bill', descAr: 'تسجيل شراء نقدي أو آجل وتحديث التكلفة' },
+      { code: 'ORV-041', labelAr: 'طلبات الشراء والمتابعة', labelEn: 'Purchase Orders', descAr: 'متابعة طلبات الشراء حتى الاستلام' },
+      { code: 'ORV-038', labelAr: 'استلام البضاعة', labelEn: 'Receive Goods', descAr: 'إدخال المخزون عند الاستلام الفعلي' },
+      { code: 'ORV-039', labelAr: 'مرتجع شراء', labelEn: 'Purchase Return', descAr: 'إرجاع أصناف للمورد وتعديل الرصيد' },
+      { code: 'ORV-040', labelAr: 'متوسط التكلفة', labelEn: 'Weighted Average Cost', descAr: 'احتساب المتوسط المرجح لتكلفة الأصناف' },
+    ],
+    icon: ShoppingBag,
+  },
+
+  // 2) الأطراف والمخزون
+  {
+    id: 'customers',
+    order: 3,
+    section: 'parties_inventory',
+    nameAr: 'العملاء والتحصيلات',
+    nameEn: 'Customers & Collections',
+    shortDescAr: 'العملاء وسندات القبض والذمم',
+    shortDescEn: 'Clients, Receipts & Debt',
+    accentTone: 'teal',
+    defaultScreen: 'ORV-022',
+    screenCodes: ['ORV-022', 'ORV-023', 'ORV-024', 'ORV-025', 'ORV-026', 'ORV-027', 'ORV-028', 'ORV-029'],
+    subItems: [
+      { code: 'ORV-022', labelAr: 'قائمة العملاء', labelEn: 'Customers', descAr: 'العملاء والمديونيات وآخر الحركات' },
+      { code: 'ORV-027', labelAr: 'التحصيلات والمتأخرات', labelEn: 'Collections & Overdue', descAr: 'متابعة التحصيلات اليومية والمتأخرة' },
+      { code: 'ORV-026', labelAr: 'سند قبض', labelEn: 'Receipt Voucher', descAr: 'تحصيل دفعة نقدية أو بنكية من عميل' },
+      { code: 'ORV-025', labelAr: 'كشف حساب العميل', labelEn: 'Customer Statement', descAr: 'كشف حساب زمني مدين ودائن' },
+      { code: 'ORV-028', labelAr: 'المجموعات وحدود الائتمان', labelEn: 'Groups & Credit Limits', descAr: 'تصنيف العملاء وضبط سقف الآجل' },
+      { code: 'ORV-029', labelAr: 'إعادة تخصيص الدفعات', labelEn: 'Reallocate Payments', descAr: 'إعادة توزيع الدفعات بين الفواتير بسبب موثق' },
+    ],
+    icon: Users,
+  },
+  {
+    id: 'suppliers',
+    order: 4,
+    section: 'parties_inventory',
+    nameAr: 'الموردون والمدفوعات',
+    nameEn: 'Suppliers & Payments',
+    shortDescAr: 'الموردون وكشوف الحساب والدفعات',
+    shortDescEn: 'Suppliers, Statements & Payments',
+    accentTone: 'gold',
+    defaultScreen: 'ORV-030',
+    screenCodes: ['ORV-030', 'ORV-031', 'ORV-032', 'ORV-033', 'ORV-034', 'ORV-035'],
+    subItems: [
+      { code: 'ORV-030', labelAr: 'قائمة الموردين', labelEn: 'Suppliers', descAr: 'إدارة الموردين والمستحقات والفواتير المتأخرة' },
+      { code: 'ORV-034', labelAr: 'سند دفع لمورد', labelEn: 'Supplier Payment', descAr: 'تسجيل دفعة وربطها بفاتورة أو حساب المورد' },
+      { code: 'ORV-033', labelAr: 'كشف حساب المورد', labelEn: 'Supplier Statement', descAr: 'الفواتير والمدفوعات والمرتجعات والأرصدة' },
+      { code: 'ORV-035', labelAr: 'أعمار المستحقات', labelEn: 'Payables Aging', descAr: 'متابعة المستحقات المتأخرة للموردين' },
+    ],
+    icon: Truck,
+  },
+  {
+    id: 'inventory',
+    order: 5,
+    section: 'parties_inventory',
+    nameAr: 'المنتجات والمخزون',
+    nameEn: 'Products & Inventory',
+    shortDescAr: 'الأصناف والمخازن والجرد',
+    shortDescEn: 'Items, Warehouses & Stocktake',
+    accentTone: 'teal',
+    defaultScreen: 'ORV-042',
+    screenCodes: [
+      'ORV-042', 'ORV-043', 'ORV-044', 'ORV-045', 'ORV-046', 'ORV-047',
+      'ORV-048', 'ORV-049', 'ORV-050', 'ORV-051',
+      'ORV-052', 'ORV-053', 'ORV-054', 'ORV-055', 'ORV-056',
+    ],
+    subItems: [
+      { code: 'ORV-042', labelAr: 'أرصدة الأصناف', labelEn: 'Products & Stock', descAr: 'عرض الأصناف والكميات والأسعار' },
+      { code: 'ORV-046', labelAr: 'المخازن والمستودعات', labelEn: 'Warehouses', descAr: 'المخازن الرئيسية والفرعية وأرصدتها' },
+      { code: 'ORV-048', labelAr: 'صرف وتحويل المخزون', labelEn: 'Stock Issue & Transfer', descAr: 'نقل وصرف وعزل الأصناف بين المستودعات' },
+      { code: 'ORV-052', labelAr: 'محاضر الجرد', labelEn: 'Stocktake Records', descAr: 'قائمة محاضر الجرد وحالاتها' },
+      { code: 'ORV-045', labelAr: 'التصنيفات والوحدات', labelEn: 'Categories & Units', descAr: 'إدارة التصنيفات ووحدات القياس والتحويل' },
+      { code: 'ORV-047', labelAr: 'الباركود', labelEn: 'Barcodes & Labels', descAr: 'مسح وتوليد وطباعة ملصقات الباركود' },
+      { code: 'ORV-049', labelAr: 'تنبيهات الحدود وإعادة الطلب', labelEn: 'Reorder Alerts', descAr: 'الأصناف التي بلغت الحد الأدنى' },
+      { code: 'ORV-050', labelAr: 'المحجوز والتالف والمنتهي', labelEn: 'Reserved, Damaged & Expired', descAr: 'عزل ومعالجة المخزون غير المتاح' },
+      { code: 'ORV-051', labelAr: 'تقييم المخزون', labelEn: 'Inventory Valuation', descAr: 'قيمة المخزون بالتكلفة المرجحة' },
+      { code: 'ORV-044', labelAr: 'حركة الصنف', labelEn: 'Item Movements', descAr: 'سجل زمني لحركة كل صنف' },
+    ],
+    icon: Package,
+  },
+
+  // 3) المالية والرقابة
+  {
+    id: 'custody',
+    order: 6,
+    section: 'finance_control',
+    nameAr: 'العهد والمصروفات',
+    nameEn: 'Custody & Expenses',
+    shortDescAr: 'العهد والمصروفات والصناديق والبنوك',
+    shortDescEn: 'Custody, Expenses & Cash',
+    accentTone: 'gold',
+    defaultScreen: 'ORV-058',
+    screenCodes: [
+      'ORV-058', 'ORV-059', 'ORV-062', 'ORV-060', 'ORV-061', 'ORV-063', 'ORV-064', 'ORV-065', 'ORV-066',
+      'ORV-067', 'ORV-068', 'ORV-069', 'ORV-147',
+      'ORV-071', 'ORV-072', 'ORV-073', 'ORV-074', 'ORV-075', 'ORV-076',
+      'ORV-106', 'ORV-107', 'ORV-108', 'ORV-109',
+    ],
+    subItems: [
+      { code: 'ORV-058', labelAr: 'العهدة — الرصيد التفصيلي', labelEn: 'Custody Balance', descAr: 'النقدية والبضاعة والمصروفات والمطابقة' },
+      { code: 'ORV-067', labelAr: 'سجل المصروفات', labelEn: 'Expenses List', descAr: 'سجل المصروفات والتصفية بالمصدر والبند' },
+      { code: 'ORV-069', labelAr: 'بنود المصروفات', labelEn: 'Expense Categories', descAr: 'إدارة تصنيفات وبنود المصروفات' },
+      { code: 'ORV-147', labelAr: 'الفواتير والمصروفات المتكررة', labelEn: 'Recurring Transactions', descAr: 'جدولة وتشغيل الفواتير والمصروفات تلقائياً' },
+      { code: 'ORV-071', labelAr: 'الصندوق والبنوك', labelEn: 'Cash & Banks', descAr: 'أرصدة الصناديق والحسابات البنكية' },
+      { code: 'ORV-063', labelAr: 'مركز اعتمادات العهدة', labelEn: 'Custody Approvals', descAr: 'اعتماد ورفض عمليات وتسويات العهد' },
+      { code: 'ORV-065', labelAr: 'كشف حساب العهدة', labelEn: 'Custody Statement', descAr: 'الحركة الزمنية الكاملة للعهدة' },
+      { code: 'ORV-066', labelAr: 'الإغلاق اليومي', labelEn: 'Daily Close', descAr: 'مطابقة النقد المتوقع مع الفعلي' },
+      { code: 'ORV-106', labelAr: 'خطة السير والزيارات', labelEn: 'Routes & Visits', descAr: 'جدولة ومتابعة زيارات العملاء' },
+      { code: 'ORV-109', labelAr: 'الأهداف والعمولات', labelEn: 'Targets & Commissions', descAr: 'الأهداف اليومية والشهرية ونسبة الإنجاز' },
+    ],
+    icon: Briefcase,
+  },
+  {
+    id: 'accounting',
+    order: 7,
+    section: 'finance_control',
+    nameAr: 'المحاسبة والتقارير المالية',
+    nameEn: 'Accounting & Financial Reports',
+    shortDescAr: 'ميزان المراجعة، الدخل، الضريبة، أعمار الديون',
+    shortDescEn: 'Trial Balance, Income, Tax & Debt Aging',
+    accentTone: 'emerald',
+    defaultScreen: 'ORV-087',
+    screenCodes: [
+      'ORV-087', 'ORV-092', 'ORV-093', 'ORV-094', 'ORV-100', 'ORV-095',
+      'ORV-088', 'ORV-089', 'ORV-090', 'ORV-091', 'ORV-096', 'ORV-097',
+      'ORV-126', 'ORV-127', 'ORV-128',
+      'ORV-098', 'ORV-099', 'ORV-101', 'ORV-102', 'ORV-103', 'ORV-104', 'ORV-105',
+      'ORV-057', 'ORV-070', 'ORV-125', 'ORV-129', 'ORV-086',
+      'ORV-077', 'ORV-078',
+    ],
+    subItems: [
+      { code: 'ORV-087', labelAr: 'المركز المحاسبي', labelEn: 'Accounting Hub', descAr: 'نظرة شاملة على الدفاتر والتوازن' },
+      { code: 'ORV-092', labelAr: 'ميزان المراجعة', labelEn: 'Trial Balance', descAr: 'إجمالي المدين والدائن وأرصدة الحسابات' },
+      { code: 'ORV-093', labelAr: 'قائمة الدخل', labelEn: 'Income Statement', descAr: 'الإيرادات والتكاليف وصافي الربح' },
+      { code: 'ORV-094', labelAr: 'المركز المالي والضريبة', labelEn: 'Balance Sheet & Tax', descAr: 'الأصول والالتزامات وصافي الضريبة' },
+      { code: 'ORV-100', labelAr: 'أعمار الديون والتحصيلات', labelEn: 'Debt Aging', descAr: 'المحصل والمتأخر وأعمار الديون' },
+      { code: 'ORV-095', labelAr: 'قائمة التدفقات النقدية', labelEn: 'Cash Flow Statement', descAr: 'التدفقات التشغيلية الداخلة والخارجة' },
+      { code: 'ORV-098', labelAr: 'مركز التقارير والتصدير', labelEn: 'Reports Center', descAr: 'بوابة موحدة لجميع التقارير المالية والتشغيلية' },
+      { code: 'ORV-088', labelAr: 'دليل الحسابات', labelEn: 'Chart of Accounts', descAr: 'شجرة الحسابات المعتمدة والأرصدة' },
+      { code: 'ORV-090', labelAr: 'دفتر اليومية', labelEn: 'General Journal', descAr: 'كل القيود مرتبة زمنياً' },
+      { code: 'ORV-091', labelAr: 'دفتر الأستاذ العام', labelEn: 'General Ledger', descAr: 'حركة كل حساب برصيد متراكم' },
+      { code: 'ORV-089', labelAr: 'إضافة قيد يومية', labelEn: 'Manual Journal Entry', descAr: 'إنشاء قيود يومية يدوية متوازنة' },
+      { code: 'ORV-097', labelAr: 'إقفال الفترات المحاسبية', labelEn: 'Period Closing', descAr: 'إقفال الفترات المالية وترحيل الأرصدة' },
+      { code: 'ORV-126', labelAr: 'سجل الأصول الثابتة', labelEn: 'Fixed Assets', descAr: 'الأصول وقيمتها الدفترية ومجمع الإهلاك' },
+      { code: 'ORV-077', labelAr: 'سجل حركة الشركة', labelEn: 'Company Activity Log', descAr: 'سجل شامل لكل عمليات المنشأة ومنفذها' },
+      { code: 'ORV-078', labelAr: 'سجل التدقيق', labelEn: 'Audit Trail', descAr: 'تفاصيل كل تعديل واعتماد وإلغاء قبل/بعد' },
+    ],
+    icon: Wallet,
+  },
+
+  // 4) الإدارة
+  {
+    id: 'settings',
+    order: 8,
+    section: 'admin',
+    nameAr: 'الإعدادات وفريق العمل',
+    nameEn: 'Settings & Team',
+    shortDescAr: 'إعدادات المنشأة وإضافة العمال وصلاحياتهم',
+    shortDescEn: 'Settings, Team Workers & Permissions',
+    accentTone: 'neutral',
+    defaultScreen: 'ORV-110',
+    screenCodes: [
+      'ORV-110', 'ORV-079', 'ORV-080', 'ORV-082', 'ORV-083', 'ORV-084', 'ORV-085',
+      'ORV-111', 'ORV-112', 'ORV-113', 'ORV-114',
+      'ORV-143', 'ORV-144', 'ORV-115', 'ORV-116',
+      'ORV-117', 'ORV-118', 'ORV-119', 'ORV-145', 'ORV-120',
+      'ORV-133', 'ORV-134', 'ORV-135', 'ORV-136', 'ORV-137',
+      'ORV-141', 'ORV-146',
+      'ORV-138', 'ORV-139',
+    ],
+    subItems: [
+      { code: 'ORV-110', labelAr: 'الإعدادات وإضافة العمال', labelEn: 'Settings & Team', descAr: 'إعدادات المنشأة وإضافة العمال وصلاحياتهم' },
+      { code: 'ORV-079', labelAr: 'الموظفون', labelEn: 'Employees', descAr: 'ملفات الموظفين والفروع والرواتب' },
+      { code: 'ORV-080', labelAr: 'حسابات العمال', labelEn: 'Worker Accounts', descAr: 'إدارة حسابات الدخول وتقييد الفروع' },
+      { code: 'ORV-082', labelAr: 'مصفوفة الصلاحيات', labelEn: 'Permissions Matrix', descAr: 'تخصيص صلاحيات العرض والإنشاء والاعتماد' },
+      { code: 'ORV-111', labelAr: 'المنشأة والفروع', labelEn: 'Branches & Warehouses', descAr: 'إدارة بيانات المنشأة وفروعها' },
+      { code: 'ORV-112', labelAr: 'إعدادات الضرائب', labelEn: 'Tax Settings', descAr: 'تفعيل ونسبة الضريبة والرقم الضريبي' },
+      { code: 'ORV-113', labelAr: 'العملات وأسعار الصرف', labelEn: 'Currencies & Exchange Rates', descAr: 'العملة الأساسية وأسعار الصرف' },
+      { code: 'ORV-114', labelAr: 'ترقيم المستندات', labelEn: 'Document Numbering', descAr: 'ضبط بادئات وتسلسل كل مستند' },
+      { code: 'ORV-144', labelAr: 'إعدادات الطابعة والاختبار', labelEn: 'Printer Settings & Test', descAr: 'ضبط الطابعة الحرارية وطباعة إيصال تجريبي' },
+      { code: 'ORV-115', labelAr: 'قوالب الطباعة', labelEn: 'Print Templates', descAr: 'مقاس الفاتورة 58/80/A4 والتذييل' },
+      { code: 'ORV-117', labelAr: 'النسخ الاحتياطي والاستعادة', labelEn: 'Backup & Restore', descAr: 'إنشاء نسخ محلية واستعادتها' },
+      { code: 'ORV-119', labelAr: 'العمل دون اتصال والمزامنة', labelEn: 'Offline & Sync', descAr: 'طابور العمليات وحل التعارضات' },
+      { code: 'ORV-120', labelAr: 'الحساب والخصوصية واللغة', labelEn: 'Account, Language & Theme', descAr: 'اللغة والمظهر وكلمة المرور والقفل' },
+      { code: 'ORV-146', labelAr: 'المساعدة والخصوصية وعن التطبيق', labelEn: 'Help, Privacy & About', descAr: 'دليل التشغيل والخصوصية والتحديث' },
+      { code: 'ORV-138', labelAr: 'النشر وAndroid / AAB', labelEn: 'Deploy & Android / AAB', descAr: 'تثبيت PWA وأدلة Android (إدارة المنصة)' },
+      { code: 'ORV-139', labelAr: 'مختبر الاختبارات', labelEn: 'QA Test Lab', descAr: 'تشغيل الاختبارات المحاسبية والأمنية (إدارة المنصة)' },
+    ],
+    icon: Settings,
+  },
+];
+
+export function getModuleForScreen(code: string): MainMenuModuleDef {
+  return ORVEX_MENU_MODULES.find((m) => m.screenCodes.includes(code)) || ORVEX_MENU_MODULES[0];
+}
+
+export function getParentScreen(code: string): string {
+  if (code === 'ORV-007') return 'ORV-007';
+  const mod = getModuleForScreen(code);
+  if (mod.defaultScreen !== code) return mod.defaultScreen;
+  return 'ORV-007';
+}
+
+export function getScreenDisplayName(code: string, lang: 'ar' | 'en'): string {
+  const unified = UNIFIED_SCREEN_TITLES[code];
+  if (unified) return lang === 'ar' ? unified.ar : unified.en;
+  const sc = SCREENS.find((s) => s.code === code);
+  if (!sc) return code;
+  return lang === 'ar' ? sc.nameAr : sc.nameEn;
+}
+
+export interface OrvexNavContextValue {
+  screen: string;
+  canGoBack: boolean;
+  previousCode: string | null;
+  previousTitle: string;
+  activeModule: MainMenuModuleDef;
+  isSubScreen: boolean;
+  goBack: () => void;
+  go: (code: string, param?: Record<string, string> | null) => void;
+}
+
+export const OrvexNavContext = createContext<OrvexNavContextValue | null>(null);
+
+export function useOrvexNav(): OrvexNavContextValue | null {
+  return useContext(OrvexNavContext);
+}
+
+/**
+ * Preserves form inputs, search queries, and filters across screen transitions
+ * and Back navigation when modules unmount/remount.
+ */
+export function useDraftState<T>(
+  ctx: AppCtx,
+  key: string,
+  initialValue: T | (() => T),
+): [T, React.Dispatch<React.SetStateAction<T>>] {
+  const cacheKey = `${ctx.user.tenantId}:${ctx.user.id}:${key}`;
+  const initialRef = useRef(initialValue);
+
+  const [state, setState] = useState<T>(() => {
+    const store = ctx.draftStore.current;
+    if (Object.prototype.hasOwnProperty.call(store, cacheKey)) {
+      return store[cacheKey] as T;
+    }
+    const init =
+      typeof initialRef.current === 'function'
+        ? (initialRef.current as () => T)()
+        : initialRef.current;
+    store[cacheKey] = init;
+    return init;
+  });
+
+  useEffect(() => {
+    ctx.draftStore.current[cacheKey] = state;
+  }, [ctx, cacheKey, state]);
+
+  return [state, setState];
+}

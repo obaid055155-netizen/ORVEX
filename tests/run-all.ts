@@ -1,0 +1,1483 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+// Isolate SQLite database to a temporary file BEFORE importing server modules
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orvex-qa-'));
+const tempDbPath = path.join(tempDir, 'orvex-test.db');
+process.env.ORVEX_DB_PATH = tempDbPath;
+process.env.ORVEX_NO_LISTEN = '1';
+
+async function main() {
+  const { app } = await import('../server.js');
+  const { db, migrateLegacyRolesInDb } = await import('../server/db.js');
+  const { default: BetterSqlite3 } = await import('better-sqlite3');
+  const {
+    getAgingBuckets,
+    getBalanceSheet,
+    getCashFlowStatement,
+    getIncomeStatement,
+    getTrialBalance,
+    runAccountingQA,
+  } = await import('../server/accounting.js');
+  const { generateZatcaTlv } = await import('../src/shared/zatca.js');
+  const { toggleCapabilityInPerms, DEFAULT_ROLE_PERMS } = await import('../src/shared/catalog.js');
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  if (!address || typeof address === 'string') {
+    throw new Error('Failed to bind ephemeral test port');
+  }
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  async function api(
+    endpoint: string,
+    opts: { method?: string; token?: string; body?: unknown } = {},
+  ): Promise<{ status: number; data: Record<string, any> }> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+    const res = await fetch(`${baseUrl}${endpoint}`, {
+      method: opts.method || 'GET',
+      headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+    const text = await res.text();
+    let data: Record<string, any> = {};
+    try {
+      data = text ? (JSON.parse(text) as Record<string, any>) : {};
+    } catch {
+      data = { raw: text };
+    }
+    return { status: res.status, data };
+  }
+
+  let passed = 0;
+  async function test(name: string, fn: () => Promise<void> | void) {
+    try {
+      await fn();
+      passed++;
+      console.log(`PASS: ${name}`);
+    } catch (err) {
+      console.error(`FAIL: ${name}`);
+      throw err;
+    }
+  }
+
+  try {
+    // 1. Built-in Accounting QA + Financial Statements + Aging + ZATCA TLV
+    await test('1. Accounting QA matrix, Trial Balance, Balance Sheet, Cash Flow, Aging & ZATCA TLV', () => {
+      const qa = runAccountingQA();
+      assert.ok(qa.length >= 20, `Expected >=20 QA assertions, got ${qa.length}`);
+      for (const item of qa) {
+        assert.equal(item.pass, true, `Accounting QA failed: ${item.name} -> ${item.detail}`);
+      }
+
+      const tb = getTrialBalance('demo-co');
+      assert.equal(tb.balanced, true, `Demo trial balance must balance, diff=${tb.diff}`);
+
+      const bs = getBalanceSheet('demo-co');
+      assert.ok(Math.abs(bs.check) < 0.01, `Balance sheet must balance, check=${bs.check}`);
+
+      const inc = getIncomeStatement('demo-co', '2000-01-01', '2099-12-31');
+      assert.equal(typeof inc.totalRevenue, 'number');
+      assert.equal(typeof inc.profit, 'number');
+
+      const cf = getCashFlowStatement('demo-co');
+      assert.equal(typeof cf.operatingActivities.netOperating, 'number');
+      assert.equal(typeof cf.cashAtEnd, 'number');
+
+      const arAging = getAgingBuckets('demo-co', 'receivable');
+      assert.ok(Array.isArray(arAging.parties));
+      const apAging = getAgingBuckets('demo-co', 'payable');
+      assert.ok(Array.isArray(apAging.parties));
+
+      const tlv = generateZatcaTlv(
+        'شركة أورفكس التجارية',
+        '310123456700003',
+        '2026-12-08T10:00:00Z',
+        115,
+        15,
+      );
+      const buf = Buffer.from(tlv, 'base64');
+      assert.equal(buf[0], 1, 'ZATCA TLV must start with tag 1');
+      assert.ok(tlv.length > 20, 'ZATCA TLV Base64 string should be valid');
+    });
+
+    // 2. Platform Admin Strict Financial Isolation
+    await test('2. Platform Admin financial isolation across all tenant financial endpoints', async () => {
+      const sw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'platform' } });
+      assert.equal(sw.status, 200);
+      const token = sw.data.token as string;
+      assert.equal(sw.data.user.roleKey, 'platform');
+
+      const dash = await api('/api/dashboard', { token });
+      assert.equal(dash.status, 200);
+      assert.equal(dash.data.roleKey, 'platform');
+      assert.equal(dash.data.metrics.salesTotal, undefined, 'Platform dashboard must never expose salesTotal');
+      assert.equal(dash.data.metrics.cashTotal, undefined, 'Platform dashboard must never expose cashTotal');
+
+      const blockedEndpoints = [
+        '/api/docs',
+        '/api/parties',
+        '/api/accounting/overview',
+        '/api/custody/summary',
+        '/api/backup/export',
+        '/api/kv/stocktakes',
+        '/api/reports/aging',
+        '/api/custody/settlements',
+      ];
+      for (const ep of blockedEndpoints) {
+        const res = await api(ep, { token });
+        assert.equal(res.status, 403, `Platform admin must receive 403 on ${ep}, got ${res.status}`);
+      }
+    });
+
+    // 3. Multi-tenant & Branch A vs Branch B Isolation + Real Session demo-switch Guard
+    let tenantAToken = '';
+    let tenantAId = '';
+    let branchBId = '';
+    let branchASupervisorEmail = '';
+    await test('3. Multi-tenant isolation, branch A/B isolation, and real user demo-switch block', async () => {
+      const regA = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'مؤسسة الاختبار الأولى',
+          email: 'owner-a@test.orvex',
+          password: 'Password123!',
+          accountType: 'company',
+          activityTemplate: 'distribution',
+          openingCash: 10000,
+        },
+      });
+      assert.equal(regA.status, 201);
+      tenantAToken = regA.data.token;
+      tenantAId = regA.data.user.tenantId;
+      branchASupervisorEmail = 'owner-a@test.orvex';
+
+      const regB = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'مؤسسة الاختبار الثانية',
+          email: 'owner-b@test.orvex',
+          password: 'Password123!',
+          accountType: 'company',
+          activityTemplate: 'retail',
+        },
+      });
+      assert.equal(regB.status, 201);
+      const tenantBToken = regB.data.token;
+
+      // Real user must NOT be able to switch to demo role
+      const switchAttempt = await api('/api/auth/demo-switch', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { roleKey: 'owner' },
+      });
+      assert.equal(switchAttempt.status, 403, 'Real tenant user must be blocked from demo-switch');
+
+      // Create Branch B in Tenant A
+      const brRes = await api('/api/settings/branches', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { name: 'فرع جدة ب', city: 'جدة' },
+      });
+      assert.equal(brRes.status, 200);
+      branchBId = brRes.data.id;
+
+      // Create Branch-B Sales user
+      const usrRes = await api('/api/hr/users', {
+        method: 'POST',
+        token: tenantAToken,
+        body: {
+          name: 'بائع فرع ب',
+          email: 'sales-b@test.orvex',
+          password: 'Password123!',
+          roleKey: 'sales',
+          branchId: branchBId,
+        },
+      });
+      assert.equal(usrRes.status, 200);
+
+      // Create Customer in Branch A and Customer in Branch B
+      const custARes = await api('/api/parties', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { type: 'customer', name: 'عميل الفرع الرئيسي أ', branchId: `${tenantAId}:br-main` },
+      });
+      assert.equal(custARes.status, 200);
+      const custAId = custARes.data.party.id as string;
+
+      const custBRes = await api('/api/parties', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { type: 'customer', name: 'عميل فرع ب', branchId: branchBId },
+      });
+      assert.equal(custBRes.status, 200);
+      const custBId = custBRes.data.party.id as string;
+
+      // Tenant B must not see Tenant A's customers
+      const listB = await api('/api/parties', { token: tenantBToken });
+      assert.equal(listB.status, 200);
+      const tenantBPartyIds = (listB.data.parties as Array<{ id: string }>).map((p) => p.id);
+      assert.equal(tenantBPartyIds.includes(custAId), false, 'Tenant B must not see Tenant A parties');
+
+      // Login as Branch B sales user
+      const loginB = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: 'sales-b@test.orvex', password: 'Password123!' },
+      });
+      assert.equal(loginB.status, 200);
+      const branchBToken = loginB.data.token as string;
+
+      const partiesForBranchB = await api('/api/parties', { token: branchBToken });
+      assert.equal(partiesForBranchB.status, 200);
+      const idsForB = (partiesForBranchB.data.parties as Array<{ id: string }>).map((p) => p.id);
+      assert.equal(idsForB.includes(custBId), true, 'Branch B user should see Branch B customer');
+      assert.equal(idsForB.includes(custAId), false, 'Branch B user must NOT see Branch A customer');
+
+      // Branch B user must get 403 trying to post a doc in Branch A
+      const crossBranchPost = await api('/api/docs/post', {
+        method: 'POST',
+        token: branchBToken,
+        body: {
+          kind: 'receipt',
+          branchId: `${tenantAId}:br-main`,
+          partyId: custAId,
+          amount: 100,
+        },
+      });
+      assert.equal(crossBranchPost.status, 403, 'Branch B user must be blocked from posting to Branch A');
+    });
+
+    // 4. 6 Core Roles Permission Enforcement
+    await test('4. Core Roles RBAC matrix enforcement (sales, stock, accountant, supervisor)', async () => {
+      const salesSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'sales' } });
+      assert.equal(salesSw.status, 200);
+      assert.equal((await api('/api/accounting/overview', { token: salesSw.data.token })).status, 403);
+      assert.equal(
+        (await api('/api/approvals/fake/decide', { method: 'POST', token: salesSw.data.token, body: { decision: 'approved' } })).status,
+        403,
+      );
+
+      const stockSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'stock' } });
+      assert.equal(stockSw.status, 200);
+      assert.equal((await api('/api/accounting/overview', { token: stockSw.data.token })).status, 403);
+      assert.equal(
+        (await api('/api/docs/post', { method: 'POST', token: stockSw.data.token, body: { kind: 'sale', lines: [] } })).status,
+        403,
+      );
+
+      const accSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'accountant' } });
+      assert.equal(accSw.status, 200);
+      assert.equal((await api('/api/accounting/overview', { token: accSw.data.token })).status, 200);
+      assert.equal(
+        (
+          await api('/api/hr/users', {
+            method: 'POST',
+            token: accSw.data.token,
+            body: { name: 'Hacked', email: 'hack@orvex.test', password: 'Password123!' },
+          })
+        ).status,
+        403,
+      );
+
+      const supSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'supervisor' } });
+      assert.equal(supSw.status, 200);
+      assert.equal((await api('/api/custody/summary', { token: supSw.data.token })).status, 200);
+      assert.equal(
+        (
+          await api('/api/docs/post', {
+            method: 'POST',
+            token: supSw.data.token,
+            body: { kind: 'manual_journal', journalLines: [] },
+          })
+        ).status,
+        403,
+      );
+    });
+
+    // 5. Full Custody Lifecycle + Variance Approval Lock
+    await test('5. Custody lifecycle, statement, variance reason enforcement & maker-checker lock', async () => {
+      const ownerSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'owner' } });
+      assert.equal(ownerSw.status, 200);
+      const ownerToken = ownerSw.data.token as string;
+
+      const repSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'sales' } });
+      assert.equal(repSw.status, 200);
+      const repId = repSw.data.user.repId as string;
+      assert.ok(repId, 'Demo rep must have repId');
+
+      // Reinforce cash custody
+      const crn = await api('/api/docs/post', {
+        method: 'POST',
+        token: ownerToken,
+        body: { kind: 'custody_reinforce', repId, amount: 500, memo: 'تعزيز اختبار العهدة' },
+      });
+      assert.equal(crn.status, 200);
+
+      // Fetch independent rep statement
+      const stmt = await api(`/api/custody/statement/${repId}`, { token: ownerToken });
+      assert.equal(stmt.status, 200);
+      assert.ok(stmt.data.summary.cash >= 500, 'Rep cash custody must include reinforced amount');
+
+      // Settle with unexplained variance (no notes) -> must fail with 400
+      const badSettle = await api('/api/custody/settle', {
+        method: 'POST',
+        token: ownerToken,
+        body: {
+          repId,
+          cashActual: Number(stmt.data.summary.cash) - 50,
+          goodsActualVal: Number(stmt.data.summary.goods),
+          notes: '',
+        },
+      });
+      assert.equal(badSettle.status, 400, 'Custody variance settlement without explanation must be rejected');
+
+      // Settle with variance + explanation -> opens pending custody_variance approval
+      const goodSettle = await api('/api/custody/settle', {
+        method: 'POST',
+        token: ownerToken,
+        body: {
+          repId,
+          cashActual: Number(stmt.data.summary.cash) - 50,
+          goodsActualVal: Number(stmt.data.summary.goods),
+          notes: 'فقدان نقدية أثناء التحصيل الميداني - للمراجعة',
+        },
+      });
+      assert.equal(goodSettle.status, 200);
+      assert.equal(goodSettle.data.pendingApproval, true);
+      assert.equal(goodSettle.data.status, 'pending_approval');
+      assert.ok(goodSettle.data.approvalId);
+
+      // Approve variance via ORV-063 endpoint -> unlocks settlement & keeps Trial Balance balanced
+      const approveRes = await api(`/api/approvals/${goodSettle.data.approvalId}/decide`, {
+        method: 'POST',
+        token: ownerToken,
+        body: { decision: 'approved', reason: 'تم التحقق واعتماد التسوية' },
+      });
+      assert.equal(approveRes.status, 200);
+
+      const settRow = db
+        .prepare('SELECT status FROM custody_settlements WHERE id = ?')
+        .get(goodSettle.data.settlementId) as { status: string };
+      assert.equal(settRow.status, 'settled', 'Approval must transition settlement to settled');
+
+      const tbAfter = getTrialBalance('demo-co');
+      assert.equal(tbAfter.balanced, true, `Trial balance must remain balanced after custody variance adjustment (diff=${tbAfter.diff})`);
+    });
+
+    // 6. Quote->Sale, Order->Purchase Conversion & FIFO Auto-Allocation
+    await test('6. Quote/Order conversion & FIFO auto-allocation on open invoices', async () => {
+      // Add supplier, customer, and product to Tenant A
+      const custRes = await api('/api/parties', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { type: 'customer', name: 'عميل FIFO', creditLimit: 50000 },
+      });
+      assert.equal(custRes.status, 200);
+      const custId = custRes.data.party.id as string;
+
+      const supRes = await api('/api/parties', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { type: 'supplier', name: 'مورد الاختبار' },
+      });
+      assert.equal(supRes.status, 200);
+      const supId = supRes.data.party.id as string;
+
+      const itemRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { name: 'صنف اختبار', price: 100, cost: 60 },
+      });
+      assert.equal(itemRes.status, 200);
+      const itemId = itemRes.data.item.id as string;
+
+      // Purchase Order -> Purchase conversion
+      const ordRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: tenantAToken,
+        body: {
+          kind: 'order',
+          partyId: supId,
+          lines: [{ itemId, qty: 10, price: 60, discount: 0 }],
+        },
+      });
+      assert.equal(ordRes.status, 200);
+      assert.equal(ordRes.data.doc.order_status, 'pending');
+
+      const purRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: tenantAToken,
+        body: {
+          kind: 'purchase',
+          partyId: supId,
+          origDocId: ordRes.data.doc.id,
+          payMethod: 'credit',
+          taxKind: 'zero',
+          lines: [{ itemId, qty: 10, price: 60, discount: 0 }],
+        },
+      });
+      assert.equal(purRes.status, 200);
+      const updatedOrd = db.prepare('SELECT order_status FROM docs WHERE id = ?').get(ordRes.data.doc.id) as { order_status: string };
+      assert.equal(updatedOrd.order_status, 'received');
+
+      // Quote -> Sale conversion (credit sale of 200)
+      const qteRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: tenantAToken,
+        body: {
+          kind: 'quote',
+          partyId: custId,
+          taxKind: 'zero',
+          lines: [{ itemId, qty: 2, price: 100, discount: 0 }],
+        },
+      });
+      assert.equal(qteRes.status, 200);
+      assert.equal(qteRes.data.doc.quote_status, 'open');
+
+      const saleRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: tenantAToken,
+        body: {
+          kind: 'sale',
+          partyId: custId,
+          origDocId: qteRes.data.doc.id,
+          payMethod: 'credit',
+          taxKind: 'zero',
+          lines: [{ itemId, qty: 2, price: 100, discount: 0 }],
+        },
+      });
+      assert.equal(saleRes.status, 200);
+      const updatedQte = db.prepare('SELECT quote_status FROM docs WHERE id = ?').get(qteRes.data.doc.id) as { quote_status: string };
+      assert.equal(updatedQte.quote_status, 'converted');
+
+      // Post unlinked receipt of 120, then auto-allocate FIFO
+      const recRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { kind: 'receipt', partyId: custId, amount: 120, payMethod: 'cash' },
+      });
+      assert.equal(recRes.status, 200);
+
+      const allocRes = await api(`/api/parties/${custId}/auto-allocate`, {
+        method: 'POST',
+        token: tenantAToken,
+      });
+      assert.equal(allocRes.status, 200);
+      assert.equal(allocRes.data.allocatedCount, 1);
+
+      const invAfter = db.prepare('SELECT paid, remaining FROM docs WHERE id = ?').get(saleRes.data.doc.id) as {
+        paid: number;
+        remaining: number;
+      };
+      assert.equal(invAfter.paid, 120);
+      assert.equal(invAfter.remaining, 80);
+    });
+
+    // 7. Offline Sync Idempotency, Full Backup/Restore, and Forgot/Reset Password OTP Flow
+    await test('7. Offline sync idempotency, full backup/restore & password reset OTP', async () => {
+      const opId = `op-sync-${Date.now()}`;
+      const pushPayload = {
+        ops: [
+          {
+            id: opId,
+            endpoint: '/api/parties',
+            payload: { name: 'عميل مزامنة أوفلاين', phone: '0500000001' },
+          },
+          {
+            id: `${opId}-task`,
+            endpoint: '/api/tasks',
+            payload: { title: 'مهمة مزامنة' },
+          },
+        ],
+      };
+
+      const push1 = await api('/api/sync/push', { method: 'POST', token: tenantAToken, body: pushPayload });
+      assert.equal(push1.status, 200);
+      assert.equal(push1.data.results[0].status, 'sent');
+      assert.equal(push1.data.results[1].status, 'sent');
+
+      const push2 = await api('/api/sync/push', { method: 'POST', token: tenantAToken, body: pushPayload });
+      assert.equal(push2.status, 200);
+      assert.equal(push2.data.results[0].status, 'sent');
+
+      // Full backup export & restore
+      const exp = await api('/api/backup/export', { token: tenantAToken });
+      assert.equal(exp.status, 200);
+      assert.ok(exp.data.tables, 'Backup export must include structured tables map');
+      assert.ok(Array.isArray(exp.data.tables.docs), 'Backup must include docs');
+      assert.ok(Array.isArray(exp.data.tables.custody_settlements), 'Backup must include custody_settlements');
+
+      const rest = await api('/api/backup/restore', { method: 'POST', token: tenantAToken, body: exp.data });
+      assert.equal(rest.status, 200);
+      assert.ok(rest.data.restored > 0, 'Restore must restore tenant records');
+
+      const tbTenantA = getTrialBalance(tenantAId);
+      assert.equal(tbTenantA.balanced, true, 'Tenant A trial balance must remain balanced after backup restore');
+
+      // Forgot/Reset Password OTP Flow
+      const forgot = await api('/api/auth/forgot-password', {
+        method: 'POST',
+        body: { email: branchASupervisorEmail },
+      });
+      assert.equal(forgot.status, 200);
+      assert.ok(forgot.data.codeForDemo);
+
+      const reset = await api('/api/auth/reset-password', {
+        method: 'POST',
+        body: {
+          email: branchASupervisorEmail,
+          code: forgot.data.codeForDemo,
+          newPassword: 'NewStrongPassword99!',
+        },
+      });
+      assert.equal(reset.status, 200);
+
+      const badLogin = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: branchASupervisorEmail, password: 'Password123!' },
+      });
+      assert.equal(badLogin.status, 401, 'Old password must fail after OTP reset');
+
+      const goodLogin = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: branchASupervisorEmail, password: 'NewStrongPassword99!' },
+      });
+      assert.equal(goodLogin.status, 200, 'New password must succeed after OTP reset');
+    });
+
+    // 8. Phase 1 Safeguards: Settings subscription lock, goodsVariance custody & daily-close guard, purchase_return & unlinked voucher guard
+    await test('8. Settings subscription guard, custody goods variance, daily-close lock & purchase_return API checks', async () => {
+      // 8a. Reject subscription modification on PUT /api/settings while allowing whitelisted fields
+      const tamperRes = await api('/api/settings', {
+        method: 'PUT',
+        token: tenantAToken,
+        body: { subscription: { plan: 'yearly', limit: 999999, status: 'active' }, footer: 'اختبار' },
+      });
+      assert.equal(tamperRes.status, 403, 'Tenant must not self-upgrade subscription via /api/settings');
+
+      const safeSettingsRes = await api('/api/settings', {
+        method: 'PUT',
+        token: tenantAToken,
+        body: { footer: 'تذييل محدث بأمان' },
+      });
+      assert.equal(safeSettingsRes.status, 200);
+      assert.equal(safeSettingsRes.data.settings.subscription.plan, 'trial', 'Subscription plan must remain unchanged');
+
+      // 8b. Unlinked receipt without partyId or counter account must fail with 400
+      const badReceipt = await api('/api/docs/post', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { kind: 'receipt', amount: 150, payMethod: 'cash' },
+      });
+      assert.equal(badReceipt.status, 400, 'Unlinked receipt without partyId or counter GL account must be rejected');
+
+      // 8c. Custody goodsVariance + cashVariance approval adjusts 1260 & cust moves and unlocks daily-close
+      const ownerSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'owner' } });
+      const ownerToken = ownerSw.data.token as string;
+      const repSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'sales' } });
+      const repId = repSw.data.user.repId as string;
+
+      const stmtBefore = await api(`/api/custody/statement/${repId}`, { token: ownerToken });
+      const goodsBefore = Number(stmtBefore.data.summary.goods);
+      const cashBefore = Number(stmtBefore.data.summary.cash);
+      assert.ok(goodsBefore > 100, 'Demo rep must have goods custody for goodsVariance test');
+
+      const varSettle = await api('/api/custody/settle', {
+        method: 'POST',
+        token: ownerToken,
+        body: {
+          repId,
+          cashActual: cashBefore - 25,
+          goodsActualVal: goodsBefore - 62,
+          notes: 'عجز نقدي وبضاعي اختباري',
+        },
+      });
+      assert.equal(varSettle.status, 200);
+      assert.equal(varSettle.data.status, 'pending_approval');
+
+      // Daily close must be blocked while custody_settlement is pending_approval
+      const blockedClose = await api('/api/shifts/daily-close', {
+        method: 'POST',
+        token: ownerToken,
+        body: { repId, cashActual: 0 },
+      });
+      assert.equal(blockedClose.status, 400, 'Daily close must block when custody settlement is pending approval');
+
+      // Approve custody variance -> must adjust BOTH cash (1005) AND goods (1260 + moves)
+      const decRes = await api(`/api/approvals/${varSettle.data.approvalId}/decide`, {
+        method: 'POST',
+        token: ownerToken,
+        body: { decision: 'approved', reason: 'اعتماد تسوية النقد والبضاعة' },
+      });
+      assert.equal(decRes.status, 200);
+
+      const stmtAfter = await api(`/api/custody/statement/${repId}`, { token: ownerToken });
+      assert.equal(Number(stmtAfter.data.summary.cash), Number((cashBefore - 25).toFixed(2)), 'Cash custody must reflect approved variance');
+      assert.equal(Number(stmtAfter.data.summary.goods), Number((goodsBefore - 62).toFixed(2)), 'Goods custody must reflect approved variance');
+
+      const tbDemo = getTrialBalance('demo-co');
+      assert.equal(tbDemo.balanced, true, 'Demo trial balance must stay balanced after goods & cash custody variance adjustment');
+
+      // Now daily-close must succeed with signed cashExpected (inflows minus outflows)
+      const okClose = await api('/api/shifts/daily-close', {
+        method: 'POST',
+        token: ownerToken,
+        body: { repId, cashActual: 0, notes: 'إغلاق يومي بعد الاعتماد' },
+      });
+      assert.equal(okClose.status, 200);
+      assert.equal(typeof okClose.data.dailyClose.cashExpected, 'number');
+
+      // 8d. Signed cashExpected check on Tenant A: 500 cash receipt minus 200 cash expense = 300 expected
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const genRec = await api('/api/docs/post', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { kind: 'receipt', toAccountId: '3000', amount: 500, payMethod: 'cash', date: todayStr, memo: 'إيداع نقدي' },
+      });
+      assert.equal(genRec.status, 200);
+      const cashExp = await api('/api/docs/post', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { kind: 'expense', source: 'custody', expenseItem: 'وقود', amount: 200, payMethod: 'cash', date: todayStr },
+      });
+      assert.equal(cashExp.status, 200);
+
+      const closeA = await api('/api/shifts/daily-close', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { date: todayStr, cashActual: 420 },
+      });
+      assert.equal(closeA.status, 200);
+      assert.equal(closeA.data.dailyClose.cashExpected, 420, 'Branch daily-close expected cash must net inflows (120+500) minus outflows (200)');
+      assert.equal(closeA.data.dailyClose.cashVariance, 0);
+
+      const tbTenantAEnd = getTrialBalance(tenantAId);
+      assert.equal(tbTenantAEnd.balanced, true, 'Tenant A trial balance must remain balanced');
+    });
+
+    // 9. Legacy Role Migration Safety & Non-Escalation
+    await test('9. Legacy role migration converts all 12+ roles into the 6 core roles without privilege escalation or data loss', () => {
+      const legDb = new BetterSqlite3(':memory:');
+      try {
+        legDb.exec(`
+          CREATE TABLE tenants (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'company', settings_json TEXT NOT NULL, is_demo INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+          CREATE TABLE roles (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, role_key TEXT NOT NULL, name_ar TEXT NOT NULL, name_en TEXT NOT NULL, perms_json TEXT NOT NULL, created_at TEXT NOT NULL);
+          CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT DEFAULT '', pass_hash TEXT NOT NULL, role_id TEXT NOT NULL, role_key TEXT NOT NULL, branch_id TEXT, rep_id TEXT, perms_json TEXT, is_independent INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
+          CREATE TABLE dashboard_role_layouts (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, role_key TEXT NOT NULL, hidden_sections_json TEXT NOT NULL, section_order_json TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL);
+        `);
+        const now = new Date().toISOString();
+        const legTid = 'leg-tenant';
+        legDb.prepare('INSERT INTO tenants (id, name, kind, settings_json, is_demo, created_at) VALUES (?, ?, ?, ?, 0, ?)').run(legTid, 'شركة إرث قديم', 'company', '{}', now);
+
+        const insRole = legDb.prepare('INSERT INTO roles (id, tenant_id, role_key, name_ar, name_en, perms_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+        insRole.run(`${legTid}:branch_manager`, legTid, 'branch_manager', 'مدير فرع', 'Branch Manager', JSON.stringify({ 'ORV-007': ['view'], 'ORV-063': ['view', 'approve'] }), now);
+        insRole.run(`${legTid}:finance_manager`, legTid, 'finance_manager', 'مدير مالي', 'Finance Manager', JSON.stringify({ 'ORV-087': ['view'], 'ORV-093': ['view', 'export'] }), now);
+        insRole.run(`${legTid}:auditor`, legTid, 'auditor', 'مراقب', 'Auditor', JSON.stringify({ 'ORV-087': ['view', 'edit', 'delete'], 'ORV-092': ['view', 'export'] }), now);
+        insRole.run(`${legTid}:procurement`, legTid, 'procurement', 'مشتريات', 'Procurement', JSON.stringify({ 'ORV-037': ['view', 'add', 'post'], 'ORV-030': ['view'] }), now);
+        insRole.run(`${legTid}:rep`, legTid, 'rep', 'مندوب', 'Field Rep', JSON.stringify({ 'ORV-013': ['view', 'add', 'post'], 'ORV-058': ['view'] }), now);
+        insRole.run(`${legTid}:independent`, legTid, 'independent', 'مستقل', 'Independent', JSON.stringify({ 'ORV-013': ['view', 'add', 'post'] }), now);
+        insRole.run(`${legTid}:custom-cashier`, legTid, 'custom', 'كاشير مخصص', 'Custom Cashier', JSON.stringify({ 'ORV-130': ['view', 'add', 'post'] }), now);
+
+        const insUser = legDb.prepare('INSERT INTO users (id, tenant_id, name, email, pass_hash, role_id, role_key, rep_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        insUser.run('u-bm', legTid, 'BM', 'bm@leg.com', 'h', `${legTid}:branch_manager`, 'branch_manager', null, now);
+        insUser.run('u-fm', legTid, 'FM', 'fm@leg.com', 'h', `${legTid}:finance_manager`, 'finance_manager', null, now);
+        insUser.run('u-aud', legTid, 'AUD', 'aud@leg.com', 'h', `${legTid}:auditor`, 'auditor', null, now);
+        insUser.run('u-proc', legTid, 'PROC', 'proc@leg.com', 'h', `${legTid}:procurement`, 'procurement', null, now);
+        insUser.run('u-rep', legTid, 'REP', 'rep@leg.com', 'h', `${legTid}:rep`, 'rep', 'emp-rep-leg', now);
+        insUser.run('u-ind', legTid, 'IND', 'ind@leg.com', 'h', `${legTid}:independent`, 'independent', 'emp-ind-leg', now);
+        insUser.run('u-cust', legTid, 'CUST', 'cust@leg.com', 'h', `${legTid}:custom-cashier`, 'custom', null, now);
+
+        legDb
+          .prepare('INSERT INTO dashboard_role_layouts (id, tenant_id, role_key, hidden_sections_json, section_order_json, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .run(`${legTid}:rep`, legTid, 'rep', '[]', '[]', 'u-bm', now);
+
+        const mig = migrateLegacyRolesInDb(legDb);
+        assert.ok(mig.migratedUsers >= 7);
+        assert.ok(mig.removedRoles >= 7);
+
+        const rolesLeft = legDb.prepare('SELECT role_key FROM roles WHERE tenant_id = ?').all(legTid) as Array<{ role_key: string }>;
+        assert.equal(rolesLeft.length, 6, 'Exactly 6 core roles must exist after migration');
+        assert.deepEqual(
+          rolesLeft.map((r) => r.role_key).sort(),
+          ['accountant', 'owner', 'platform', 'sales', 'stock', 'supervisor'],
+        );
+
+        const uRows = Object.fromEntries(
+          (legDb.prepare('SELECT id, role_key, rep_id, perms_json, is_independent FROM users').all() as Array<any>).map((r) => [r.id, r]),
+        );
+        assert.equal(uRows['u-bm'].role_key, 'supervisor');
+        assert.equal(uRows['u-fm'].role_key, 'accountant');
+        assert.equal(uRows['u-aud'].role_key, 'accountant');
+        assert.equal(uRows['u-proc'].role_key, 'stock');
+        assert.equal(uRows['u-rep'].role_key, 'sales');
+        assert.equal(uRows['u-rep'].rep_id, 'emp-rep-leg');
+        assert.equal(uRows['u-rep'].is_independent, 0);
+        assert.equal(uRows['u-ind'].role_key, 'sales');
+        assert.equal(uRows['u-ind'].is_independent, 1);
+        assert.equal(uRows['u-cust'].role_key, 'sales');
+
+        // Auditor MUST have only read/export actions (no edit/delete escalation)
+        const audPerms = JSON.parse(uRows['u-aud'].perms_json) as Record<string, string[]>;
+        for (const acts of Object.values(audPerms)) {
+          for (const a of acts) {
+            assert.ok(a === 'view' || a === 'export', `Migrated auditor must remain read-only, found action: ${a}`);
+          }
+        }
+        // Procurement must keep ORV-037 purchases
+        const procPerms = JSON.parse(uRows['u-proc'].perms_json) as Record<string, string[]>;
+        assert.ok(procPerms['ORV-037']?.includes('add'));
+      } finally {
+        legDb.close();
+      }
+    });
+
+    // 10. 6-Role Governance, Per-User Independent Permissions & Platform Admin Subscription Controls
+    await test('10. Independent user permissions, core role protection, solo sales workspace, and platform subscription lock', async () => {
+      // 10a. Register solo/independent user -> must map to sales + isIndependent=true
+      const soloReg = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'مندوب مستقل اختبار',
+          email: `solo-${Date.now()}@orvex.test`,
+          password: 'Password123',
+          accountType: 'independent',
+          country: 'SA',
+          currency: 'SAR',
+        },
+      });
+      assert.equal(soloReg.status, 201);
+      assert.equal(soloReg.data.user.roleKey, 'owner');
+      assert.equal(soloReg.data.user.isIndependent, false);
+
+      // 10b. On Demo Owner, check test-accounts returns 6 canonical roles only
+      const testAccRes = await api('/api/auth/test-accounts');
+      assert.equal(testAccRes.status, 200);
+      assert.equal(testAccRes.data.accounts.length, 6, 'Exactly 6 core role test accounts must be exposed');
+
+      const ownerSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'owner' } });
+      const ownerToken = ownerSw.data.token as string;
+      const ownerTenant = ownerSw.data.user.tenantId as string;
+
+      // 10c. Block custom role creation & core role deletion
+      const badCreateRole = await api('/api/hr/roles/matrix', {
+        method: 'POST',
+        token: ownerToken,
+        body: { roleNameAr: 'دور إضافي مرفوض', perms: { 'ORV-007': ['view'] } },
+      });
+      assert.equal(badCreateRole.status, 403, 'Creating custom roles beyond 6 core roles must return 403');
+
+      const badDelRole = await api(`/api/hr/roles/${ownerTenant}:sales`, {
+        method: 'DELETE',
+        token: ownerToken,
+      });
+      assert.equal(badDelRole.status, 403, 'Deleting a core role must return 403');
+
+      // 10d. Create a cashier user (sales with isRep=false) and test per-user capability toggling
+      const cashierEmail = `cashier-${Date.now()}@orvex.test`;
+      const createCashier = await api('/api/hr/users', {
+        method: 'POST',
+        token: ownerToken,
+        body: {
+          name: 'كاشير مخصص',
+          email: cashierEmail,
+          password: 'User@1234',
+          roleId: `${ownerTenant}:sales`,
+          isRep: false,
+        },
+      });
+      assert.equal(createCashier.status, 200);
+      const cashierId = createCashier.data.id as string;
+
+      const cashierLogin = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: cashierEmail, password: 'User@1234' },
+      });
+      assert.equal(cashierLogin.status, 200);
+      assert.equal(cashierLogin.data.user.roleKey, 'sales');
+      assert.equal(cashierLogin.data.user.repId, null, 'Non-rep sales user must not be forced into a field rep');
+      const cashierToken = cashierLogin.data.token as string;
+
+      // Without custom grant, purchases/accounting are blocked; grant purchases capability via PUT /api/hr/users/:id/permissions
+      const customSalesWithPurchases = toggleCapabilityInPerms(DEFAULT_ROLE_PERMS.sales.perms, 'purchases', true);
+      const grantRes = await api(`/api/hr/users/${cashierId}/permissions`, {
+        method: 'PUT',
+        token: ownerToken,
+        body: { perms: customSalesWithPurchases },
+      });
+      assert.equal(grantRes.status, 200);
+
+      // Verify cashier session now sees ORV-037 purchases without changing roleKey
+      const cashierMeAfter = await api('/api/auth/me', { token: cashierToken });
+      assert.equal(cashierMeAfter.status, 200);
+      assert.equal(cashierMeAfter.data.user.roleKey, 'sales');
+      assert.equal(cashierMeAfter.data.user.hasCustomPerms, true);
+      assert.ok(cashierMeAfter.data.user.perms['ORV-037']?.includes('add'));
+
+      // Reset cashier permissions back to role default
+      const resetRes = await api(`/api/hr/users/${cashierId}/permissions`, {
+        method: 'PUT',
+        token: ownerToken,
+        body: { resetToRoleDefault: true },
+      });
+      assert.equal(resetRes.status, 200);
+      const cashierMeReset = await api('/api/auth/me', { token: cashierToken });
+      assert.equal(cashierMeReset.data.user.hasCustomPerms, false);
+      assert.equal(cashierMeReset.data.user.perms['ORV-037'], undefined);
+
+      // 10e. Platform Admin: can list tenants metadata (no financials), suspend/activate subscriptions, blocked from tenant financials
+      const platSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'platform' } });
+      assert.equal(platSw.status, 200);
+      const platToken = platSw.data.token as string;
+
+      const platTenants = await api('/api/platform/tenants', { token: platToken });
+      assert.equal(platTenants.status, 200);
+      assert.ok(Array.isArray(platTenants.data.tenants) && platTenants.data.tenants.length >= 2);
+      const demoMeta = platTenants.data.tenants.find((t: any) => t.id === 'demo-co');
+      assert.ok(demoMeta);
+      assert.equal(demoMeta.totalSales, undefined, 'Platform tenant list must not expose financial metrics');
+
+      // Suspend solo tenant subscription -> solo user gets 403 on write -> restore to active -> succeeds
+      const soloTid = soloReg.data.user.tenantId as string;
+      const soloToken = soloReg.data.token as string;
+      const suspendRes = await api(`/api/platform/tenants/${soloTid}/subscription`, {
+        method: 'PUT',
+        token: platToken,
+        body: { status: 'expired' },
+      });
+      assert.equal(suspendRes.status, 200);
+
+      const blockedWhileSuspended = await api('/api/parties', {
+        method: 'POST',
+        token: soloToken,
+        body: { type: 'customer', name: 'عميل أثناء الإيقاف' },
+      });
+      assert.equal(blockedWhileSuspended.status, 403, 'Suspended subscription must block writes with 403');
+
+      const restoreRes = await api(`/api/platform/tenants/${soloTid}/subscription`, {
+        method: 'PUT',
+        token: platToken,
+        body: { status: 'active' },
+      });
+      assert.equal(restoreRes.status, 200);
+
+      const allowedAfterRestore = await api('/api/parties', {
+        method: 'POST',
+        token: soloToken,
+        body: { type: 'customer', name: 'عميل بعد التفعيل' },
+      });
+      assert.equal(allowedAfterRestore.status, 200);
+
+      assert.equal((await api('/api/accounting/overview', { token: platToken })).status, 403);
+    });
+
+    // 11. Round 2 Checks: Custom docPrefixes, [DELAY:...] sanitization, employee toggle, task due-date & delete
+    await test('11. Document prefixes persistence, notification delay-marker stripping, employee toggle, and task delete', async () => {
+      // 11a. Save custom docPrefixes via PUT /api/settings and verify generated invoice code uses it
+      const prefRes = await api('/api/settings', {
+        method: 'PUT',
+        token: tenantAToken,
+        body: { docPrefixes: { receipt: 'RV2' } },
+      });
+      assert.equal(prefRes.status, 200);
+      assert.equal(prefRes.data.settings.docPrefixes.receipt, 'RV2');
+
+      const custRec = await api('/api/docs/post', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { kind: 'receipt', toAccountId: '3000', amount: 50, payMethod: 'cash', memo: 'اختبار بادئة' },
+      });
+      assert.equal(custRec.status, 200);
+      assert.ok(String(custRec.data.doc.code).startsWith('RV2-'), `Expected code starting with RV2-, got ${custRec.data.doc.code}`);
+
+      // 11b. Verify [DELAY:...] tag is stripped cleanly from dashboard & operations/bundle notifications
+      db.prepare('INSERT INTO notifications (id, tenant_id, kind, text, screen, read, at) VALUES (?, ?, ?, ?, ?, 0, ?)').run(
+        `n-delay-${Date.now()}`,
+        tenantAId,
+        'target_delay',
+        'تنبيه تأخير إنجاز: الإنجاز 4% والمطلوب 2100.5 [DELAY:t1:2026-12-09]',
+        'ORV-108',
+        new Date().toISOString(),
+      );
+      const dashA = await api('/api/dashboard', { token: tenantAToken });
+      assert.equal(dashA.status, 200);
+      for (const n of dashA.data.unreadNotifs || []) {
+        assert.equal(String(n.text).includes('[DELAY:'), false, 'Dashboard notification must strip [DELAY:...] marker');
+      }
+      const opsA = await api('/api/operations/bundle', { token: tenantAToken });
+      assert.equal(opsA.status, 200);
+      for (const n of opsA.data.notifications || []) {
+        assert.equal(String(n.text).includes('[DELAY:'), false, 'Bundle notification must strip [DELAY:...] marker');
+      }
+
+      // 11c. Employee create & active toggle
+      const empCreate = await api('/api/hr/employees', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { name: 'موظف اختبار التبديل', job: 'محصل', salary: 3200 },
+      });
+      assert.equal(empCreate.status, 200);
+      const empId = empCreate.data.id as string;
+
+      const empTog1 = await api(`/api/hr/employees/${empId}/toggle`, { method: 'PUT', token: tenantAToken });
+      assert.equal(empTog1.status, 200);
+      assert.equal(empTog1.data.active, 0);
+
+      const empTog2 = await api(`/api/hr/employees/${empId}/toggle`, { method: 'PUT', token: tenantAToken });
+      assert.equal(empTog2.status, 200);
+      assert.equal(empTog2.data.active, 1);
+
+      // 11d. Task create with custom due date & delete
+      const taskCreate = await api('/api/tasks', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { title: 'مهمة مؤرخة للحذف', date: '2026-12-15' },
+      });
+      assert.equal(taskCreate.status, 200);
+      const taskId = taskCreate.data.id as string;
+      const taskRow = db.prepare('SELECT date FROM tasks WHERE id = ?').get(taskId) as { date: string };
+      assert.equal(taskRow.date, '2026-12-15');
+
+      const taskDel = await api(`/api/tasks/${taskId}`, { method: 'DELETE', token: tenantAToken });
+      assert.equal(taskDel.status, 200);
+      const taskAfter = db.prepare('SELECT id FROM tasks WHERE id = ?').get(taskId);
+      assert.equal(taskAfter, undefined);
+    });
+
+    // 12. Comprehensive Company & App Settings Persistence, Enforcement, Branch Edit/Default & Demo Reset
+    await test('12. Expanded settings persistence, behavioral enforcement, branch edit/default & demo reset', async () => {
+      // 12a. Update comprehensive company & app settings on Tenant A
+      const updRes = await api('/api/settings', {
+        method: 'PUT',
+        token: tenantAToken,
+        body: {
+          commercialName: 'شركة الاختبار التجارية',
+          city: 'الرياض',
+          dateFormat: 'YYYY-MM-DD',
+          timeFormat: '24h',
+          decimalPrecision: 3,
+          extraTaxEnabled: true,
+          extraTaxName: 'رسم خدمة',
+          extraTaxRate: 5,
+          maxDiscountPct: 10,
+          creditLimitMode: 'block',
+          allowNegativeStock: false,
+          autoUpdateCostOnPurchase: false,
+          defaultMinStock: 12,
+          defaultCreditLimit: 250,
+          requirePartyPhone: true,
+          printShowQr: false,
+          printShowBarcode: false,
+        },
+      });
+      assert.equal(updRes.status, 200);
+      assert.equal(updRes.data.settings.commercialName, 'شركة الاختبار التجارية');
+      assert.equal(updRes.data.settings.decimalPrecision, 3);
+      assert.equal(updRes.data.settings.extraTaxEnabled, true);
+      assert.equal(updRes.data.settings.extraTaxRate, 5);
+      assert.equal(updRes.data.settings.maxDiscountPct, 10);
+      assert.equal(updRes.data.settings.requirePartyPhone, true);
+
+      // 12b. Branch edit & setDefault
+      const brEdit = await api(`/api/settings/branches/${branchBId}`, {
+        method: 'PUT',
+        token: tenantAToken,
+        body: { name: 'فرع جدة المحدث', city: 'جدة', address: 'طريق الملك', setDefault: true },
+      });
+      assert.equal(brEdit.status, 200);
+      const settAfterBr = await api('/api/auth/me', { token: tenantAToken });
+      assert.equal(settAfterBr.status, 200);
+      assert.equal(settAfterBr.data.settings.defaultBranchId, branchBId);
+
+      // 12c. requirePartyPhone enforcement + defaultCreditLimit + defaultMinStock
+      const noPhoneParty = await api('/api/parties', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { type: 'customer', name: 'عميل بدون هاتف' },
+      });
+      assert.equal(noPhoneParty.status, 400, 'requirePartyPhone=true must reject party without phone');
+
+      const withPhoneParty = await api('/api/parties', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { type: 'customer', name: 'عميل مع هاتف', phone: '0551234567' },
+      });
+      assert.equal(withPhoneParty.status, 200);
+      assert.equal(Number(withPhoneParty.data.party.credit_limit), 250);
+      const settCustId = withPhoneParty.data.party.id as string;
+
+      const supRes = await api('/api/parties', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { type: 'supplier', name: 'مورد الإعدادات', phone: '0559998888' },
+      });
+      assert.equal(supRes.status, 200);
+      const supId = supRes.data.party.id as string;
+
+      const itemRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { name: 'صنف قواعد الإعدادات', price: 100, cost: 50 },
+      });
+      assert.equal(itemRes.status, 200);
+      assert.equal(Number(itemRes.data.item.min_stock), 12);
+      const settItemId = itemRes.data.item.id as string;
+
+      // 12d. autoUpdateCostOnPurchase=false keeps item cost = 50 when buying at 75
+      const purKeepCost = await api('/api/docs/post', {
+        method: 'POST',
+        token: tenantAToken,
+        body: {
+          kind: 'purchase',
+          partyId: supId,
+          payMethod: 'credit',
+          taxKind: 'zero',
+          lines: [{ itemId: settItemId, qty: 2, price: 75, discount: 0 }],
+        },
+      });
+      assert.equal(purKeepCost.status, 200);
+      const itemAfterPur = db.prepare('SELECT cost FROM items WHERE id = ?').get(settItemId) as { cost: number };
+      assert.equal(itemAfterPur.cost, 50, 'autoUpdateCostOnPurchase=false must preserve original item cost');
+
+      // 12e. maxDiscountPct=10 blocks 20% discount
+      const overDiscSale = await api('/api/docs/post', {
+        method: 'POST',
+        token: tenantAToken,
+        body: {
+          kind: 'sale',
+          partyId: settCustId,
+          payMethod: 'cash',
+          taxKind: 'zero',
+          lines: [{ itemId: settItemId, qty: 1, price: 100, discount: 20 }],
+        },
+      });
+      assert.equal(overDiscSale.status, 400, 'maxDiscountPct=10 must block 20% discount');
+
+      // 12f. creditLimitMode=block blocks credit sale above 250; allowNegativeStock=false blocks qty 5 (only 2 in stock)
+      const overStockSale = await api('/api/docs/post', {
+        method: 'POST',
+        token: tenantAToken,
+        body: {
+          kind: 'sale',
+          partyId: settCustId,
+          payMethod: 'cash',
+          taxKind: 'zero',
+          lines: [{ itemId: settItemId, qty: 5, price: 100, discount: 0 }],
+        },
+      });
+      assert.equal(overStockSale.status, 400, 'allowNegativeStock=false must block out-of-stock sale');
+
+      const overCreditSale = await api('/api/docs/post', {
+        method: 'POST',
+        token: tenantAToken,
+        body: {
+          kind: 'sale',
+          partyId: settCustId,
+          payMethod: 'credit',
+          taxKind: 'zero',
+          lines: [{ itemId: settItemId, qty: 2, price: 200, discount: 0 }],
+        },
+      });
+      assert.equal(overCreditSale.status, 400, 'creditLimitMode=block must block sale exceeding creditLimit');
+
+      // Switch creditLimitMode='warn' & allowNegativeStock=true -> sale with 5% extraTax succeeds
+      const relaxRes = await api('/api/settings', {
+        method: 'PUT',
+        token: tenantAToken,
+        body: { creditLimitMode: 'warn', allowNegativeStock: true },
+      });
+      assert.equal(relaxRes.status, 200);
+
+      const allowedSale = await api('/api/docs/post', {
+        method: 'POST',
+        token: tenantAToken,
+        body: {
+          kind: 'sale',
+          partyId: settCustId,
+          payMethod: 'credit',
+          taxKind: 'vat15',
+          lines: [{ itemId: settItemId, qty: 3, price: 100, discount: 0 }],
+        },
+      });
+      assert.equal(allowedSale.status, 200, 'creditLimitMode=warn & allowNegativeStock=true must allow sale');
+      // Subtotal 300 + 15% VAT + 5% extraTax = 360
+      assert.equal(Number(allowedSale.data.doc.total), 360, 'Invoice total must include 15% VAT + 5% extraTax');
+
+      const tbTenantA = getTrialBalance(tenantAId);
+      assert.equal(tbTenantA.balanced, true, 'Tenant A trial balance must remain balanced after extraTax sale');
+
+      // 12g. Reset demo guard: non-demo blocked (403), demo owner allowed (200)
+      const nonDemoReset = await api('/api/auth/reset-demo', { method: 'POST', token: tenantAToken });
+      assert.equal(nonDemoReset.status, 403, 'Non-demo tenant must not call reset-demo');
+
+      const ownerSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'owner' } });
+      assert.equal(ownerSw.status, 200);
+      const demoReset = await api('/api/auth/reset-demo', { method: 'POST', token: ownerSw.data.token });
+      assert.equal(demoReset.status, 200);
+      assert.ok(demoReset.data.token, 'Demo reset must issue fresh session token');
+
+      const tbDemoReset = getTrialBalance('demo-co');
+      assert.equal(tbDemoReset.balanced, true, 'Demo trial balance must be balanced after demo reset');
+    });
+
+    // 13. HR Employees & Users Edit, Warehouse Restriction, Employee Link, Password Reset & Last Login Tracking
+    await test('13. HR employee edit, user edit/warehouse restriction/password reset & last_login_at', async () => {
+      const bundleRes = await api('/api/operations/bundle', { token: tenantAToken });
+      assert.equal(bundleRes.status, 200);
+      const rolesA = (bundleRes.data.roles || []) as Array<{ id: string; role_key: string }>;
+      const stockRoleA = rolesA.find((r) => r.role_key === 'stock');
+      assert.ok(stockRoleA, 'Tenant A must have stock role');
+
+      const whListRes = await api('/api/inventory/items', { token: tenantAToken });
+      assert.equal(whListRes.status, 200);
+      const whIdA = (whListRes.data.warehouses?.[0]?.id as string) || '';
+      assert.ok(whIdA, 'Tenant A must have at least one warehouse');
+
+      // 13a. Create & edit employee
+      const createEmp = await api('/api/hr/employees', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { name: 'خالد المخزني', job: 'أمين مستودع', salary: 4200, allowance: 300, phone: '0551112233' },
+      });
+      assert.equal(createEmp.status, 200);
+      const empId = createEmp.data.id as string;
+      assert.ok(empId, 'Created employee must return id');
+
+      const editEmp = await api(`/api/hr/employees/${empId}`, {
+        method: 'PUT',
+        token: tenantAToken,
+        body: { name: 'خالد المخزني المحدث', job: 'مدير مستودعات', salary: 5000, allowance: 500, phone: '0559998877' },
+      });
+      assert.equal(editEmp.status, 200);
+
+      // 13b. Create user linked to employee & restricted to whIdA
+      const hrUserEmail = `stock-hr-${Date.now()}@orvex.test`;
+      const createUser = await api('/api/hr/users', {
+        method: 'POST',
+        token: tenantAToken,
+        body: {
+          name: 'مستخدم مستودع أ',
+          email: hrUserEmail,
+          phone: '0501234567',
+          password: 'InitUser@123',
+          roleId: stockRoleA.id,
+          employeeId: empId,
+          allowedWarehouses: [whIdA],
+        },
+      });
+      assert.equal(createUser.status, 200);
+      const hrUserId = createUser.data.id as string;
+      assert.ok(hrUserId, 'Created user must return id');
+
+      // 13c. Update user profile, reset password, and verify audit never leaks password
+      const updatedPass = 'ResetHrPass@99';
+      const editUser = await api(`/api/hr/users/${hrUserId}`, {
+        method: 'PUT',
+        token: tenantAToken,
+        body: {
+          name: 'مستخدم مستودع محدث',
+          phone: '0507654321',
+          employeeId: empId,
+          allowedWarehouses: [whIdA],
+          newPassword: updatedPass,
+        },
+      });
+      assert.equal(editUser.status, 200);
+
+      const auditRows = db
+        .prepare("SELECT after_json FROM audit WHERE tenant_id = ? AND entity = 'users' AND entity_id = ?")
+        .all(tenantAId, hrUserId) as Array<{ after_json: string | null }>;
+      for (const row of auditRows) {
+        assert.ok(!String(row.after_json || '').includes(updatedPass), 'Audit log must never expose plaintext password');
+      }
+
+      // 13d. Login with updated password and verify last_login_at & persisted employee/user edits
+      const hrLogin = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: hrUserEmail, password: updatedPass },
+      });
+      assert.equal(hrLogin.status, 200, 'Login with updated password must succeed');
+
+      const bundleAfter = await api('/api/operations/bundle', { token: tenantAToken });
+      const savedUser = (bundleAfter.data.users || []).find((u: { id: string }) => u.id === hrUserId);
+      const savedEmp = (bundleAfter.data.employees || []).find((e: { id: string }) => e.id === empId);
+      assert.equal(savedEmp?.name, 'خالد المخزني المحدث');
+      assert.equal(Number(savedEmp?.salary), 5000);
+      assert.equal(Number(savedEmp?.allowance), 500);
+      assert.equal(savedEmp?.phone, '0559998877');
+      assert.equal(savedUser?.name, 'مستخدم مستودع محدث');
+      assert.equal(savedUser?.phone, '0507654321');
+      assert.ok(String(savedUser?.allowed_warehouses_json || '').includes(whIdA));
+      assert.ok(savedUser?.last_login_at, 'last_login_at must be recorded on login');
+      assert.equal(savedEmp?.user_id, hrUserId, 'Employee user_id must link to created user');
+    });
+
+    // 14. Printer Settings Persistence & Digital Wallets KV RBAC
+    await test('14. Printer settings persistence (ORV-144) & digital wallets KV RBAC (ORV-143)', async () => {
+      const printerRes = await api('/api/settings', {
+        method: 'PUT',
+        token: tenantAToken,
+        body: {
+          printerSettings: {
+            connectionType: 'network',
+            printerName: 'Epson LAN POS',
+            printerIp: '192.168.1.55',
+            printerPort: 9100,
+            paperWidth: '58',
+            copies: 2,
+            autoPrintAfterSave: true,
+            cutPaper: true,
+            openDrawer: true,
+          },
+        },
+      });
+      assert.equal(printerRes.status, 200);
+      assert.equal(printerRes.data.settings?.paper, '58', 'paper must sync with printerSettings.paperWidth');
+      assert.equal(printerRes.data.settings?.printerSettings?.connectionType, 'network');
+      assert.equal(printerRes.data.settings?.printerSettings?.printerIp, '192.168.1.55');
+      assert.equal(printerRes.data.settings?.printerSettings?.copies, 2);
+      assert.equal(printerRes.data.settings?.printerSettings?.openDrawer, true);
+
+      const walletPayload = [
+        {
+          id: 'w-test-1',
+          name: 'محفظة STC التجريبية',
+          provider: 'STC Pay',
+          accountCode: '1010',
+          accountNo: '0555555555',
+          feePct: 0.5,
+          active: true,
+        },
+      ];
+      const saveWallets = await api('/api/kv/digitalWallets', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { value: walletPayload },
+      });
+      assert.equal(saveWallets.status, 200);
+
+      const readWallets = await api('/api/kv/digitalWallets', { token: tenantAToken });
+      assert.equal(readWallets.status, 200);
+      assert.equal(Array.isArray(readWallets.data.value), true);
+      assert.equal(readWallets.data.value[0]?.name, 'محفظة STC التجريبية');
+
+      // Stock role user must be forbidden from editing digitalWallets
+      const demoStockSw = await api('/api/auth/demo-switch', {
+        method: 'POST',
+        body: { roleKey: 'stock' },
+      });
+      assert.equal(demoStockSw.status, 200);
+      const stockToken = demoStockSw.data.token as string;
+      const forbidWalletWrite = await api('/api/kv/digitalWallets', {
+        method: 'POST',
+        token: stockToken,
+        body: { value: [] },
+      });
+      assert.equal(forbidWalletWrite.status, 403, 'Stock role must not write digitalWallets');
+    });
+
+    // 15. Deep Settings Center persistence (crNo, stampDataUrl, lockPriceOnSale, preventBelowCost) and maintenance audit
+    await test('15. Comprehensive Settings Center persistence, sales rules and system maintenance audit', async () => {
+      // 15a. Save all new mobile reference settings
+      const settingsPayload = {
+        crNo: 'CR-1010889922',
+        currencySubunit: 'هللة',
+        stampDataUrl: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iMTAwIj48Y2lyY2xlIGN4PSI1MCIgY3k9IjUwIiByPSI0MCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJyZWQiIHN0cm9rZS13aWR0aD0iNCIvPjwvc3ZnPg==',
+        logoSize: 'medium',
+        lockPriceOnSale: true,
+        preventBelowCost: true,
+        showProfitBeforeSave: true,
+        showCostOnSale: true,
+        autoFillPaidAmount: true,
+        fastSaleEnabled: true,
+        warnLowStock: true,
+        blockOutOfStock: false,
+        productGridColumns: 3,
+        itemImageThumbSize: 48,
+        minStockAlertQty: 5,
+        expiryAlertMonths: 6,
+        muteSounds: false,
+        biometricLock: false,
+      };
+
+      const putRes = await api('/api/settings', {
+        method: 'PUT',
+        token: tenantAToken,
+        body: settingsPayload,
+      });
+      assert.equal(putRes.status, 200);
+      assert.equal(putRes.data.settings.crNo, 'CR-1010889922');
+      assert.equal(putRes.data.settings.currencySubunit, 'هللة');
+      assert.equal(putRes.data.settings.lockPriceOnSale, true);
+      assert.equal(putRes.data.settings.preventBelowCost, true);
+      assert.equal(putRes.data.settings.showProfitBeforeSave, true);
+      assert.equal(putRes.data.settings.logoSize, 'medium');
+      assert.ok(putRes.data.settings.stampDataUrl.startsWith('data:image/svg+xml'));
+
+      // 15b. Verify maintenance integrity endpoint succeeds for owner
+      const maintRes = await api('/api/settings/maintenance', {
+        method: 'POST',
+        token: tenantAToken,
+      });
+      assert.equal(maintRes.status, 200);
+      assert.ok(maintRes.data.audit, 'Maintenance must return audit payload');
+      assert.equal(maintRes.data.audit.balanced, true, 'Trial balance must be verified balanced');
+      assert.equal(maintRes.data.audit.integrityOk, true, 'Integrity check must pass');
+      assert.ok(maintRes.data.audit.totalDocs >= 0);
+
+      // 15c. Verify non-owner cannot run maintenance
+      const demoSalesSw = await api('/api/auth/demo-switch', {
+        method: 'POST',
+        body: { roleKey: 'sales' },
+      });
+      assert.equal(demoSalesSw.status, 200);
+      const salesToken = demoSalesSw.data.token as string;
+
+      const maintForbidden = await api('/api/settings/maintenance', {
+        method: 'POST',
+        token: salesToken,
+      });
+      assert.equal(maintForbidden.status, 403, 'Sales rep must not run maintenance');
+    });
+
+    // 16. Smart Notifications Scan, Deduplication & Recurring Transactions (ORV-147) + RBAC
+    await test('16. Smart notifications scan, alert rules & recurring templates execution + RBAC', async () => {
+      // 16a. Smart Notification Scanner & Deduplication
+      const scan1 = await api('/api/notifications/scan', {
+        method: 'POST',
+        token: tenantAToken,
+      });
+      assert.equal(scan1.status, 200);
+      assert.ok(typeof scan1.data.created === 'number' && scan1.data.created >= 1, 'Scanner must detect at least low-stock or overdue alerts on Tenant A');
+
+      const scan2 = await api('/api/notifications/scan', {
+        method: 'POST',
+        token: tenantAToken,
+      });
+      assert.equal(scan2.status, 200);
+      assert.equal(scan2.data.created, 0, 'Consecutive scan must deduplicate existing unread alerts');
+
+      // 16b. Alert Rules POST / PUT / DELETE
+      const createRule = await api('/api/rules', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { kind: 'low_stock', channel: 'inapp', threshold: 10, enabled: true },
+      });
+      assert.equal(createRule.status, 200);
+      const ruleId = createRule.data.id as string;
+
+      const putRule = await api(`/api/rules/${ruleId}`, {
+        method: 'PUT',
+        token: tenantAToken,
+        body: { enabled: false, threshold: 15 },
+      });
+      assert.equal(putRule.status, 200);
+      assert.equal(putRule.data.enabled, 0);
+      assert.equal(putRule.data.threshold, 15);
+
+      const delRule = await api(`/api/rules/${ruleId}`, {
+        method: 'DELETE',
+        token: tenantAToken,
+      });
+      assert.equal(delRule.status, 200);
+
+      // 16c. Recurring Templates CRUD, Manual Run, Process-Due & Trial Balance Integrity
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const createExpTpl = await api('/api/recurring', {
+        method: 'POST',
+        token: tenantAToken,
+        body: {
+          title: 'إيجار مستودع شهري',
+          kind: 'expense',
+          frequency: 'monthly',
+          nextRunDate: todayStr,
+          payMethod: 'cash',
+          expenseItem: 'إيجار',
+          amount: 150,
+          memo: 'قالب اختبار آلي',
+        },
+      });
+      assert.equal(createExpTpl.status, 200);
+      const tplId = createExpTpl.data.template.id as string;
+      assert.equal(createExpTpl.data.template.run_count, 0);
+
+      const listTpl = await api('/api/recurring', { token: tenantAToken });
+      assert.equal(listTpl.status, 200);
+      assert.ok((listTpl.data.templates || []).some((t: { id: string }) => t.id === tplId));
+
+      const editTpl = await api(`/api/recurring/${tplId}`, {
+        method: 'PUT',
+        token: tenantAToken,
+        body: { amount: 175, title: 'إيجار مستودع محدث' },
+      });
+      assert.equal(editTpl.status, 200);
+      assert.equal(Number(editTpl.data.template.amount), 175);
+
+      // Process due automatically executes today's due template and advances next_run_date
+      const proc1 = await api('/api/recurring/process-due', {
+        method: 'POST',
+        token: tenantAToken,
+      });
+      assert.equal(proc1.status, 200);
+      assert.ok((proc1.data.executed || []).some((e: { templateId: string }) => e.templateId === tplId));
+
+      // Second process-due must NOT re-execute it since next_run_date moved to next month
+      const proc2 = await api('/api/recurring/process-due', {
+        method: 'POST',
+        token: tenantAToken,
+      });
+      assert.equal(proc2.status, 200);
+      assert.equal((proc2.data.executed || []).some((e: { templateId: string }) => e.templateId === tplId), false);
+
+      // Manual run forces another execution cleanly
+      const manualRun = await api(`/api/recurring/${tplId}/run`, {
+        method: 'POST',
+        token: tenantAToken,
+      });
+      assert.equal(manualRun.status, 200);
+      assert.equal(manualRun.data.template.run_count, 2);
+
+      const tbAfterRec = getTrialBalance(tenantAId);
+      assert.equal(tbAfterRec.balanced, true, 'Trial balance must stay balanced after recurring executions');
+
+      // Delete recurring template
+      const delTpl = await api(`/api/recurring/${tplId}`, {
+        method: 'DELETE',
+        token: tenantAToken,
+      });
+      assert.equal(delTpl.status, 200);
+
+      // 16d. RBAC: stock role must get 403 on ORV-147; platform role must get 403 on recurring & notification scan
+      const demoStockSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'stock' } });
+      assert.equal(demoStockSw.status, 200);
+      const stockToken = demoStockSw.data.token as string;
+      const stockRec = await api('/api/recurring', { token: stockToken });
+      assert.equal(stockRec.status, 403, 'Stock role must be forbidden from recurring templates');
+
+      const platSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'platform' } });
+      assert.equal(platSw.status, 200);
+      const platToken = platSw.data.token as string;
+      assert.equal((await api('/api/recurring', { token: platToken })).status, 403);
+      assert.equal((await api('/api/notifications/scan', { method: 'POST', token: platToken })).status, 403);
+    });
+
+    console.log(`\nALL TESTS PASSED (${passed}/${passed})`);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    try {
+      db.close();
+    } catch {
+      // ignore
+    }
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

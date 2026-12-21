@@ -1,0 +1,8 @@
+{
+  "name": "Remix ORVEX | أورفكس",
+  "description": "منصة أورفكس المتكاملة لإدارة الأعمال والمحاسبة والتشغيل والمخزون والعهدة ونقاط البيع — مع عمل دون اتصال ومزامنة آمنة.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

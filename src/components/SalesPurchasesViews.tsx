@@ -1,0 +1,1789 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Barcode,
+  Bluetooth,
+  CalendarClock,
+  Camera,
+  CheckCircle2,
+  Copy,
+  CreditCard,
+  Edit3,
+  FileText,
+  MessageCircle,
+  Minus,
+  Plus,
+  RotateCcw,
+  Save,
+  Search,
+  ShoppingBag,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
+import QRCode from 'qrcode';
+import { apiFetch } from '../lib/api';
+import type { AppCtx, DocRow } from '../lib/appTypes';
+import { exportInvoicePDF } from '../lib/exportPdfExcel';
+import { formatDateAr, formatMoney, formatNum, labelKind } from '../lib/i18n';
+import { useDraftState } from '../lib/navContext';
+import { printThermalReceipt } from '../lib/thermalPrint';
+import { buildInvoiceWhatsAppText } from '../lib/whatsapp';
+import { CURRENCIES } from '../shared/catalog';
+import { generateZatcaTlv } from '../shared/zatca';
+import { BarcodeScannerSheet } from './BarcodeScannerSheet';
+import { WhatsAppShareSheet } from './WhatsAppShareSheet';
+import {
+  BottomSheet,
+  Chip,
+  ConfirmSheet,
+  EmptyState,
+  OrvexLogo,
+  PrintButton,
+  ScreenHeader,
+  SectionTabs,
+  btnDanger,
+  btnEmerald,
+  btnPrimary,
+  btnSecondary,
+  cardCls,
+  inputCls,
+} from './UiPrimitives';
+
+import { SalesInvoiceScreen, type SalesDraftLine } from './SalesInvoiceScreen';
+
+type DraftLine = SalesDraftLine;
+
+export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
+  const sc = ctx.screen;
+  const curr = ctx.settings.currency || 'SAR';
+  const [search, setSearch] = useDraftState(ctx, 'sales_search', '');
+  const [statusFilter, setStatusFilter] = useDraftState(ctx, 'sales_status_filter', 'all');
+
+  // Confirmation dialogs & invoice action sheets
+  const [pendingDeleteDraft, setPendingDeleteDraft] = useState<{ id: string; code: string } | null>(null);
+  const [pendingVoidDoc, setPendingVoidDoc] = useState<{ id: string; code: string } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [composerCamOpen, setComposerCamOpen] = useState(false);
+  const [waOpen, setWaOpen] = useState(false);
+  const [btPrinting, setBtPrinting] = useState(false);
+
+  // Active document inspector (ORV-016/017/018)
+  const selectedDocId = ctx.screenParam?.docId || ctx.docs.find((d) => ['sale', 'pos', 'purchase', 'quote'].includes(d.kind))?.id || '';
+  const selectedDoc = ctx.docs.find((d) => d.id === selectedDocId) || null;
+  const [voidReason, setVoidReason] = useDraftState(ctx, 'doc_void_reason', '');
+  const [paperSize, setPaperSize] = useDraftState<'a4' | '80' | '58'>(ctx, 'doc_paper_size', ctx.settings.paper || 'a4');
+
+  // Composer state (ORV-013/014/015, ORV-019, ORV-037, ORV-038, ORV-041)
+  const [partyId, setPartyId] = useDraftState(ctx, 'composer_party_id', '');
+  const [repId, setRepId] = useDraftState(ctx, 'composer_rep_id', ctx.user.repId || '');
+  const [docDate, setDocDate] = useDraftState(ctx, 'composer_doc_date', new Date().toISOString().slice(0, 10));
+  const [payMethod, setPayMethod] = useDraftState<'cash' | 'credit' | 'bank' | 'partial'>(ctx, 'composer_pay_method', 'cash');
+  const [paidAmount, setPaidAmount] = useDraftState(ctx, 'composer_paid_amount', 0);
+  const [currency, setCurrency] = useDraftState(ctx, 'composer_currency', curr);
+  const [taxMode, setTaxMode] = useDraftState<'exclusive' | 'inclusive'>(ctx, 'composer_tax_mode', ctx.settings.taxMode || 'exclusive');
+  const [taxKind, setTaxKind] = useDraftState<'standard' | 'zero' | 'exempt'>(ctx, 'composer_tax_kind', 'standard');
+  const [memo, setMemo] = useDraftState(ctx, 'composer_memo', '');
+  const [barcodeInput, setBarcodeInput] = useDraftState(ctx, 'composer_barcode', '');
+  const [lines, setLines] = useDraftState<DraftLine[]>(ctx, 'composer_lines', []);
+  const [editingDraftId, setEditingDraftId] = useDraftState<string | null>(ctx, 'composer_editing_draft_id', null);
+  const [submitting, setSubmitting] = useState(false);
+
+  // Return / Conversion state (ORV-021 / ORV-039 / ORV-019 / ORV-041)
+  const [origDocId, setOrigDocId] = useDraftState(ctx, 'return_orig_doc_id', '');
+  const [returnReason, setReturnReason] = useDraftState(ctx, 'return_reason', '');
+  const [quoteExpiresAt, setQuoteExpiresAt] = useDraftState(
+    ctx,
+    'quote_expires_at',
+    new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+  );
+  const [zatcaQrDataUrl, setZatcaQrDataUrl] = useState<string>('');
+
+  const zatcaTlv = useMemo(() => {
+    if (!selectedDoc) return '';
+    return generateZatcaTlv(
+      ctx.settings.name || 'ORVEX',
+      ctx.settings.taxNo || '300000000000003',
+      selectedDoc.posted_at || selectedDoc.created_at || selectedDoc.date,
+      selectedDoc.total,
+      selectedDoc.tax_amount,
+    );
+  }, [selectedDoc, ctx.settings.name, ctx.settings.taxNo]);
+
+  useEffect(() => {
+    if (!zatcaTlv || !['ORV-016', 'ORV-017', 'ORV-018'].includes(sc)) {
+      setZatcaQrDataUrl('');
+      return;
+    }
+    QRCode.toDataURL(zatcaTlv, { width: 120, margin: 1 })
+      .then((url) => setZatcaQrDataUrl(url))
+      .catch(() => setZatcaQrDataUrl(''));
+  }, [zatcaTlv, sc]);
+
+  const customers = ctx.parties.filter((p) => p.type === 'customer');
+  const suppliers = ctx.parties.filter((p) => p.type === 'supplier');
+  const employees = ctx.ops?.employees || [];
+
+  const rateObj = ctx.ops?.exchangeRates?.find((r) => r.currency === currency);
+  const exchangeRate = rateObj?.rate_to_base || CURRENCIES.find((c) => c.code === currency)?.defaultRate || 1;
+
+  // Top sub-tabs for Sales domain (excluding actions already in the top header bar)
+  const salesTabs = useMemo(
+    () =>
+      [
+        { id: 'ORV-012', label: 'فواتير المبيعات' },
+        { id: 'ORV-019', label: 'عروض الأسعار' },
+        { id: 'ORV-021', label: 'مرتجع المبيعات' },
+      ].filter((t) => ctx.can(t.id, 'view')),
+    [ctx],
+  );
+
+  const purchasesTabs = useMemo(
+    () =>
+      [
+        { id: 'ORV-036', label: 'فواتير الشراء' },
+        { id: 'ORV-041', label: 'طلبات الشراء' },
+        { id: 'ORV-039', label: 'مرتجع شراء' },
+        { id: 'ORV-040', label: 'متوسط التكلفة' },
+      ].filter((t) => ctx.can(t.id, 'view')),
+    [ctx],
+  );
+
+  const isSalesFamily = ['ORV-012', 'ORV-013', 'ORV-014', 'ORV-015', 'ORV-016', 'ORV-017', 'ORV-018', 'ORV-019', 'ORV-020', 'ORV-021'].includes(sc);
+
+  useEffect(() => {
+    if (lines.length === 0 && !editingDraftId) {
+      if (sc === 'ORV-037') {
+        setPayMethod(ctx.settings.defaultPurchasePayMethod || 'cash');
+      } else if (sc === 'ORV-013') {
+        setPayMethod(ctx.settings.defaultSalePayMethod || 'cash');
+      }
+    }
+  }, [sc, lines.length, editingDraftId, ctx.settings.defaultPurchasePayMethod, ctx.settings.defaultSalePayMethod, setPayMethod]);
+
+  const totals = useMemo(() => {
+    const sub = lines.reduce((s, l) => s + Math.max(0, l.qty * l.price - l.discount), 0);
+    const extraRate =
+      ctx.settings.taxEnabled && taxKind === 'standard' && ctx.settings.extraTaxEnabled
+        ? Number(ctx.settings.extraTaxRate || 0)
+        : 0;
+    const rate = (ctx.settings.taxEnabled && taxKind === 'standard' ? ctx.settings.taxRate : 0) + extraRate;
+    let tax = 0;
+    let total = sub;
+    if (rate > 0) {
+      if (taxMode === 'inclusive') {
+        tax = sub - sub / (1 + rate / 100);
+        total = sub;
+      } else {
+        tax = (sub * rate) / 100;
+        total = sub + tax;
+      }
+    }
+    const paid = payMethod === 'cash' || payMethod === 'bank' ? total : payMethod === 'credit' ? 0 : Math.min(paidAmount, total);
+    const remaining = Math.max(0, total - paid);
+    return {
+      sub: Math.round(sub * 100) / 100,
+      tax: Math.round(tax * 100) / 100,
+      total: Math.round(total * 100) / 100,
+      paid: Math.round(paid * 100) / 100,
+      remaining: Math.round(remaining * 100) / 100,
+    };
+  }, [
+    lines,
+    ctx.settings.taxEnabled,
+    ctx.settings.taxRate,
+    ctx.settings.extraTaxEnabled,
+    ctx.settings.extraTaxRate,
+    taxKind,
+    taxMode,
+    payMethod,
+    paidAmount,
+  ]);
+
+  function addItemToLines(itemId: string, useCost = false) {
+    const it = ctx.items.find((x) => x.id === itemId);
+    if (!it) return;
+    const defaultFactor = Number(it.unit_factor || 1) > 0 ? Number(it.unit_factor || 1) : 1;
+    const baseUnitVal = useCost ? it.cost : it.price;
+    setLines((prev) => {
+      const idx = prev.findIndex((l) => l.itemId === it.id && l.unitFactor === defaultFactor);
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = { ...copy[idx], qty: copy[idx].qty + 1 };
+        return copy;
+      }
+      return [
+        ...prev,
+        {
+          itemId: it.id,
+          name: it.name,
+          itemName: it.name,
+          barcode: it.barcode || '',
+          qty: 1,
+          unitFactor: defaultFactor,
+          unitName: it.unit_name || 'حبة',
+          price: Math.round(baseUnitVal * defaultFactor * 100) / 100,
+          discount: 0,
+          condition: 'good',
+        },
+      ];
+    });
+  }
+
+  function updateLineUnit(idx: number, factor: number, useCost: boolean) {
+    setLines((prev) =>
+      prev.map((row, rIdx) => {
+        if (rIdx !== idx) return row;
+        const it = ctx.items.find((x) => x.id === row.itemId);
+        const u = ctx.units.find((x) => x.factor === factor);
+        const baseUnitVal = it ? (useCost ? it.cost : it.price) : row.unitFactor > 0 ? row.price / row.unitFactor : row.price;
+        const unitLabel = factor === 1 ? 'حبة' : u?.name || (it && it.unit_factor === factor ? it.unit_name : row.unitName);
+        return {
+          ...row,
+          unitFactor: factor,
+          unitName: unitLabel,
+          price: Math.round(baseUnitVal * factor * 100) / 100,
+        };
+      }),
+    );
+  }
+
+  function stepLineQty(idx: number, delta: number) {
+    setLines((prev) =>
+      prev
+        .map((r, i) => (i === idx ? { ...r, qty: Math.max(0, Math.round((r.qty + delta) * 100) / 100) } : r))
+        .filter((r) => r.qty > 0),
+    );
+  }
+
+  function handleBarcodeAdd(useCost = false) {
+    const q = barcodeInput.trim();
+    if (!q) return;
+    const found = ctx.items.find((i) => i.barcode === q || i.sku === q || i.name.includes(q));
+    if (!found) {
+      ctx.notify(`لم يتم العثور على صنف بالباركود "${q}"`, 'warn');
+      return;
+    }
+    addItemToLines(found.id, useCost);
+    setBarcodeInput('');
+  }
+
+  function loadDraftToComposer(doc: DocRow) {
+    try {
+      const parsed = JSON.parse(doc.lines_json || '[]') as DraftLine[];
+      setEditingDraftId(doc.id);
+      setPartyId(doc.party_id || '');
+      setRepId(doc.rep_id || ctx.user.repId || '');
+      setDocDate(doc.date || new Date().toISOString().slice(0, 10));
+      setPayMethod((doc.pay_method as 'cash' | 'credit' | 'bank' | 'partial') || 'cash');
+      setPaidAmount(Number(doc.paid || 0));
+      setCurrency(doc.currency || curr);
+      setTaxMode((doc.tax_mode as 'exclusive' | 'inclusive') || ctx.settings.taxMode || 'exclusive');
+      setTaxKind((doc.tax_kind as 'standard' | 'zero' | 'exempt') || 'standard');
+      setMemo(doc.memo || '');
+      setLines(
+        parsed.map((l) => {
+          const it = ctx.items.find((x) => x.id === l.itemId);
+          const resolvedName = (l.name || l.itemName || it?.name || '').trim() || 'صنف';
+          return {
+            itemId: l.itemId,
+            name: resolvedName,
+            itemName: resolvedName,
+            barcode: l.barcode || it?.barcode || it?.sku || '',
+            note: l.note || '',
+            qty: Number(l.qty || 1),
+            unitFactor: Number(l.unitFactor || 1),
+            unitName: l.unitName || 'حبة',
+            price: Number(l.price || 0),
+            discount: Number(l.discount || 0),
+            discountType: l.discountType || 'amount',
+            discountInput: l.discountInput !== undefined ? Number(l.discountInput) : Number(l.discount || 0),
+            priceTier: l.priceTier || 1,
+            total: l.total,
+            condition: l.condition || 'good',
+          };
+        }),
+      );
+      ctx.go(doc.kind === 'purchase' ? 'ORV-037' : 'ORV-013');
+    } catch {
+      ctx.notify('تعذر تحميل بنود المسودة', 'err');
+    }
+  }
+
+  async function submitDraft(kind: string) {
+    if (lines.length === 0) {
+      ctx.notify('أضف صنفاً واحداً على الأقل لحفظ المسودة.', 'warn');
+      return;
+    }
+    const enrichedLines = lines.map((l) => {
+      const it = ctx.items.find((x) => x.id === l.itemId);
+      const resolvedName = l.name || l.itemName || it?.name || l.itemId || 'صنف';
+      const lineTotal = Math.max(0, Number(l.qty || 0) * Number(l.price || 0) - Number(l.discount || 0));
+      return { ...l, name: resolvedName, itemName: resolvedName, barcode: l.barcode || it?.barcode || '', total: lineTotal };
+    });
+    setSubmitting(true);
+    try {
+      await ctx.saveDraft(
+        {
+          kind,
+          date: docDate,
+          partyId: partyId || null,
+          repId: repId || null,
+          shiftId: null,
+          payMethod,
+          paid: totals.paid,
+          currency,
+          exchangeRate,
+          taxMode,
+          taxKind,
+          memo,
+          lines: enrichedLines,
+        },
+        editingDraftId || undefined,
+      );
+      setEditingDraftId(null);
+      setLines([]);
+      setMemo('');
+      ctx.go(kind === 'purchase' ? 'ORV-036' : 'ORV-012');
+    } catch (err) {
+      ctx.notify(err instanceof Error ? err.message : 'فشل حفظ المسودة', 'err');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function submitDoc(kind: string, overridePayMethod?: 'cash' | 'bank') {
+    if (lines.length === 0) {
+      ctx.notify('أضف صنفاً واحداً على الأقل.', 'warn');
+      return;
+    }
+    const maxDiscPct = Number(ctx.settings.maxDiscountPct ?? 100);
+    if ((kind === 'sale' || kind === 'pos') && maxDiscPct < 100) {
+      for (const l of lines) {
+        const gross = Math.max(0, Number(l.qty || 0) * Number(l.price || 0));
+        const pct = gross > 0 ? (Number(l.discount || 0) / gross) * 100 : 0;
+        if (pct > maxDiscPct + 0.01) {
+          ctx.notify(`تجاوز الخصم الحد المسموح به في إعدادات المبيعات (${maxDiscPct}%)`, 'err');
+          return;
+        }
+      }
+    }
+    if ((kind === 'sale' || kind === 'pos') && ctx.settings.preventBelowCost) {
+      for (const l of lines) {
+        const it = ctx.items.find((x) => x.id === l.itemId);
+        if (it && !it.is_service && Number(it.cost || 0) > 0) {
+          const unitCost = Number(it.cost || 0) * (Number(l.unitFactor) || 1);
+          const effectiveLinePrice = Number(l.price || 0) - (Number(l.qty) > 0 ? Number(l.discount || 0) / Number(l.qty) : 0);
+          if (effectiveLinePrice < unitCost) {
+            ctx.notify(`لا يُسمح بالبيع بأقل من سعر التكلفة للصنف (${it.name}). سعر التكلفة: ${unitCost} والمحدد: ${effectiveLinePrice}`, 'err');
+            return;
+          }
+        }
+      }
+    }
+    const effectivePay = overridePayMethod || payMethod;
+    const effectivePaid = effectivePay === 'cash' || effectivePay === 'bank' ? totals.total : totals.paid;
+    const enrichedLines = lines.map((l) => {
+      const it = ctx.items.find((x) => x.id === l.itemId);
+      const resolvedName = l.name || l.itemName || it?.name || l.itemId || 'صنف';
+      const lineTotal = Math.max(0, Number(l.qty || 0) * Number(l.price || 0) - Number(l.discount || 0));
+      return { ...l, name: resolvedName, itemName: resolvedName, barcode: l.barcode || it?.barcode || '', total: lineTotal };
+    });
+    setSubmitting(true);
+    try {
+      const res = await ctx.postDoc(
+        {
+          id: editingDraftId || undefined,
+          kind,
+          date: docDate,
+          partyId: partyId || null,
+          repId: repId || null,
+          shiftId: null,
+          payMethod: effectivePay,
+          paid: effectivePaid,
+          currency,
+          exchangeRate,
+          taxMode,
+          taxKind,
+          memo,
+          reason: returnReason,
+          origDocId: origDocId || null,
+          expiresAt: kind === 'quote' || kind === 'order' ? quoteExpiresAt : undefined,
+          lines: enrichedLines,
+        },
+        `${labelKind(kind, ctx.lang)} (${formatMoney(totals.total, currency, ctx.lang)})`,
+      );
+      setEditingDraftId(null);
+      setOrigDocId('');
+      setLines([]);
+      setMemo('');
+      setReturnReason('');
+      const docObj = res.doc as { id?: string } | undefined;
+      if (docObj?.id && (kind === 'sale' || kind === 'pos')) {
+        ctx.go('ORV-016', { docId: docObj.id });
+      } else if (kind === 'purchase') {
+        ctx.go('ORV-036');
+      } else if (kind === 'quote') {
+        ctx.go('ORV-019');
+      }
+    } catch (err) {
+      ctx.notify(err instanceof Error ? err.message : 'فشل الترحيل', 'err');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  // ==================== ORV-012 SALES LIST / ORV-036 PURCHASES LIST ====================
+  if (sc === 'ORV-012' || sc === 'ORV-036') {
+    const isPur = sc === 'ORV-036';
+    const rawList = ctx.docs.filter((d) => (isPur ? d.kind === 'purchase' : ['sale', 'pos', 'sale_return'].includes(d.kind)));
+    const list = rawList.filter((d) => {
+      if (statusFilter !== 'all' && d.status !== statusFilter) return false;
+      if (search.trim()) {
+        const q = search.trim().toLowerCase();
+        return d.code.toLowerCase().includes(q) || (d.party_name || '').toLowerCase().includes(q);
+      }
+      return true;
+    });
+    const postedSum = rawList.filter((d) => d.status === 'posted').reduce((s, d) => s + Number(d.total || 0), 0);
+    const remainingSum = rawList.filter((d) => d.status === 'posted').reduce((s, d) => s + Number(d.remaining || 0), 0);
+    const draftsCount = rawList.filter((d) => d.status === 'draft').length;
+
+    return (
+      <div className="space-y-3">
+        <ScreenHeader
+          code={sc}
+          lang={ctx.lang}
+          title={isPur ? 'فواتير المشتريات' : 'المبيعات والفواتير'}
+          subtitle={`${rawList.length} فاتورة · المرحل ${formatMoney(postedSum, curr, ctx.lang)} · مسودات: ${draftsCount}`}
+          actions={
+            <div className="flex flex-wrap gap-1.5">
+              <button type="button" onClick={() => ctx.go(isPur ? 'ORV-037' : 'ORV-013')} className={btnPrimary}>
+                <Plus className="w-4 h-4" />
+                <span>{isPur ? 'فاتورة شراء' : 'فاتورة بيع'}</span>
+              </button>
+            </div>
+          }
+        />
+
+        {isPur ? (
+          <SectionTabs tabs={purchasesTabs} activeId="ORV-036" onSelect={(id) => ctx.go(id)} />
+        ) : (
+          <SectionTabs tabs={salesTabs} activeId="ORV-012" onSelect={(id) => ctx.go(id)} />
+        )}
+
+        {/* Quick Summary KPI Strip */}
+        <div className="grid grid-cols-3 gap-2">
+          <div className={`${cardCls} p-2.5`}>
+            <div className="text-[10.5px] font-semibold text-[var(--text-muted)]">الإجمالي المرحّل</div>
+            <div className="text-[13.5px] sm:text-[15px] font-bold tabular-nums text-[var(--brand)] mt-0.5 amt">
+              {formatMoney(postedSum, curr, ctx.lang)}
+            </div>
+          </div>
+          <div className={`${cardCls} p-2.5`}>
+            <div className="text-[10.5px] font-semibold text-[var(--text-muted)]">ذمم متبقية</div>
+            <div className={`text-[13.5px] sm:text-[15px] font-bold tabular-nums mt-0.5 amt ${remainingSum > 0 ? 'text-[var(--warning)]' : 'text-[var(--income)]'}`}>
+              {formatMoney(remainingSum, curr, ctx.lang)}
+            </div>
+          </div>
+          <div className={`${cardCls} p-2.5`}>
+            <div className="text-[10.5px] font-semibold text-[var(--text-muted)]">قيد المراجعة</div>
+            <div className="text-[13.5px] sm:text-[15px] font-bold tabular-nums text-[var(--text)] mt-0.5">
+              {draftsCount} <span className="text-[10.5px] font-normal text-[var(--text-muted)]">مسودة</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Compact Filter Toolbar */}
+        <div className={`${cardCls} p-2 flex flex-col gap-2`}>
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="بحث برقم الفاتورة أو اسم الطرف..."
+              className={`${inputCls} min-h-[40px] py-1.5 ps-9 text-[13px]`}
+            />
+          </div>
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
+            {[
+              { k: 'all', l: 'الكل' },
+              { k: 'posted', l: 'مرحلة' },
+              { k: 'draft', l: `مسودات (${draftsCount})` },
+              { k: 'void', l: 'ملغاة' },
+            ].map((st) => (
+              <button
+                key={st.k}
+                type="button"
+                onClick={() => setStatusFilter(st.k)}
+                className={`min-h-[32px] px-3 rounded-[var(--r-sm)] text-[11.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                  statusFilter === st.k
+                    ? 'orvex-pri-grad font-bold'
+                    : 'bg-[var(--surface-2)] text-[var(--text-muted)] active:text-[var(--text)]'
+                }`}
+              >
+                {st.l}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Responsive Invoice Cards Grid */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {list.map((d) => (
+            <div key={d.id} className={`${cardCls} p-3.5 space-y-2.5 hover:border-[var(--primary)]/40 transition-colors flex flex-col justify-between`}>
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono-num font-bold text-[13.5px] text-[var(--brand)]">{d.code}</span>
+                    <Chip
+                      tone={d.status === 'void' ? 'expense' : d.status === 'draft' ? 'warning' : 'income'}
+                      label={d.status === 'void' ? 'ملغاة' : d.status === 'draft' ? 'مسودة' : 'مرحلة'}
+                    />
+                  </div>
+                  <div className="font-semibold text-[13.5px] text-[var(--text)] mt-1 leading-snug truncate">{d.party_name || 'عميل نقدي'}</div>
+                  <div className="text-[11px] text-[var(--text-muted)] font-mono-num mt-0.5">
+                    {formatDateAr(d.date, ctx.lang)} · {labelKind(d.kind, ctx.lang)}
+                  </div>
+                </div>
+                <div className="text-end shrink-0">
+                  <div className="font-mono-num font-bold text-[15px] text-[var(--text)] amt">
+                    {formatMoney(d.total, d.currency || curr, ctx.lang)}
+                  </div>
+                  {d.remaining > 0 && (
+                    <div className="text-[11px] font-mono-num text-[var(--warning)] font-semibold mt-0.5">متبقي: {formatNum(d.remaining)}</div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5 pt-2.5 border-t border-[var(--border)]">
+                {d.status === 'draft' ? (
+                  <>
+                    {ctx.can(isPur ? 'ORV-037' : 'ORV-013', 'edit') && (
+                      <button type="button" onClick={() => loadDraftToComposer(d)} className={`${btnSecondary} min-h-[42px] flex-1 text-xs`}>
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>تعديل</span>
+                      </button>
+                    )}
+                    {ctx.can(isPur ? 'ORV-037' : 'ORV-013', 'post') && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const parsed = JSON.parse(d.lines_json || '[]') as DraftLine[];
+                            await ctx.postDoc({
+                              id: d.id,
+                              kind: d.kind,
+                              date: d.date,
+                              partyId: d.party_id || null,
+                              repId: d.rep_id || null,
+                              shiftId: d.shift_id || null,
+                              payMethod: d.pay_method,
+                              paid: d.paid,
+                              currency: d.currency,
+                              exchangeRate: d.exchange_rate,
+                              taxMode: d.tax_mode,
+                              taxKind: d.tax_kind,
+                              memo: d.memo,
+                              lines: parsed,
+                            });
+                          } catch (err) {
+                            ctx.notify(err instanceof Error ? err.message : 'تعذر ترحيل المسودة', 'err');
+                          }
+                        }}
+                        className={`${btnEmerald} min-h-[42px] flex-1 text-xs`}
+                      >
+                        ترحيل
+                      </button>
+                    )}
+                    {ctx.can(isPur ? 'ORV-037' : 'ORV-013', 'delete') && (
+                      <button
+                        type="button"
+                        onClick={() => setPendingDeleteDraft({ id: d.id, code: d.code })}
+                        className={`${btnDanger} min-h-[42px] text-xs px-3`}
+                      >
+                        حذف
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <button type="button" onClick={() => ctx.go('ORV-016', { docId: d.id })} className={`${btnSecondary} min-h-[42px] flex-1 text-xs`}>
+                      عرض التفاصيل
+                    </button>
+                    <button type="button" onClick={() => ctx.go('ORV-017', { docId: d.id })} className={`${btnPrimary} min-h-[42px] flex-1 text-xs`}>
+                      طباعة / PDF
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          ))}
+          {list.length === 0 && (
+            <div className="md:col-span-2">
+              <EmptyState text="لا توجد فواتير مطابقة للبحث." />
+            </div>
+          )}
+        </div>
+
+        <ConfirmSheet
+          open={Boolean(pendingDeleteDraft)}
+          title="تأكيد حذف المسودة"
+          message={`هل تريد حذف المسودة (${pendingDeleteDraft?.code || ''})؟ لن يؤثر ذلك على الحسابات لأنها غير مرحلة.`}
+          confirmLabel="حذف المسودة"
+          tone="danger"
+          busy={confirmBusy}
+          onCancel={() => setPendingDeleteDraft(null)}
+          onConfirm={async () => {
+            if (!pendingDeleteDraft) return;
+            setConfirmBusy(true);
+            try {
+              await ctx.deleteDraft(pendingDeleteDraft.id);
+              setPendingDeleteDraft(null);
+            } catch (err) {
+              ctx.notify(err instanceof Error ? err.message : 'تعذر حذف المسودة', 'err');
+            } finally {
+              setConfirmBusy(false);
+            }
+          }}
+        />
+      </div>
+    );
+  }
+
+  // ==================== ORV-013 / ORV-014 / ORV-015 / ORV-037 REDESIGNED SALES & PURCHASE INVOICE ====================
+  if (['ORV-013', 'ORV-014', 'ORV-015', 'ORV-037'].includes(sc)) {
+    return (
+      <SalesInvoiceScreen
+        mode={sc === 'ORV-037' ? 'purchase' : 'sale'}
+        ctx={ctx}
+        partyId={partyId}
+        setPartyId={setPartyId}
+        repId={repId}
+        docDate={docDate}
+        payMethod={payMethod}
+        setPayMethod={setPayMethod}
+        paidAmount={paidAmount}
+        setPaidAmount={setPaidAmount}
+        currency={currency}
+        exchangeRate={exchangeRate}
+        taxMode={taxMode}
+        taxKind={taxKind}
+        memo={memo}
+        setMemo={setMemo}
+        lines={lines}
+        setLines={setLines}
+        editingDraftId={editingDraftId}
+        setEditingDraftId={setEditingDraftId}
+        submitting={submitting}
+        setSubmitting={setSubmitting}
+      />
+    );
+  }
+
+  // ==================== ORV-038 / ORV-062 LOAD COMPOSER ====================
+  if (['ORV-038', 'ORV-062'].includes(sc)) {
+    const isPurchase = false;
+    const isLoad = true;
+    const partiesList = isPurchase ? suppliers : customers;
+
+    return (
+      <div className="space-y-3">
+        <ScreenHeader
+          code={sc}
+          lang={ctx.lang}
+          title={editingDraftId ? 'تعديل مسودة فاتورة' : isPurchase ? 'فاتورة شراء جديدة' : isLoad ? 'تحميل بضاعة عهدة' : 'إنشاء فاتورة بيع'}
+          actions={
+            <button type="button" onClick={() => ctx.go(isPurchase ? 'ORV-036' : 'ORV-012')} className={btnSecondary}>
+              سجل الفواتير
+            </button>
+          }
+        />
+
+        {isPurchase ? (
+          <SectionTabs tabs={purchasesTabs} activeId="ORV-037" onSelect={(id) => ctx.go(id)} />
+        ) : !isLoad ? (
+          <SectionTabs tabs={salesTabs} activeId="ORV-013" onSelect={(id) => ctx.go(id)} />
+        ) : null}
+
+        {editingDraftId && (
+          <div className="px-3 py-2.5 rounded-[var(--r-tile)] bg-[var(--warning-soft)] border border-[var(--warning)]/35 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-[var(--warning)]">
+              وضع تحرير المسودة: عدّل الأصناف والأسعار ثم احفظ أو رحّل.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingDraftId(null);
+                setLines([]);
+                setMemo('');
+              }}
+              className="text-[var(--warning)] font-semibold underline cursor-pointer"
+            >
+              إلغاء التحرير
+            </button>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
+          {/* Right Main Column: Metadata + Item Picker + Lines */}
+          <div className="lg:col-span-7 xl:col-span-8 space-y-3">
+            {/* Invoice Header Metadata */}
+            <div className={`${cardCls} p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5`}>
+              {!isLoad && (
+                <div>
+                  <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">{isPurchase ? 'المورد' : 'العميل'}</label>
+                  <select className={inputCls} value={partyId} onChange={(e) => setPartyId(e.target.value)}>
+                    <option value="">{isPurchase ? 'مورد نقدي عام' : 'عميل نقدي مباشر'}</option>
+                    {partiesList.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} {p.shop_name ? `(${p.shop_name})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              {(isLoad || !isPurchase) && (
+                <div>
+                  <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">المندوب / المخزن</label>
+                  <select
+                    className={inputCls}
+                    value={repId}
+                    disabled={Boolean(ctx.user.repId) && !ctx.user.isIndependent}
+                    onChange={(e) => setRepId(e.target.value)}
+                  >
+                    <option value="">المستودع الرئيسي</option>
+                    {employees.map((e) => (
+                      <option key={e.id} value={e.id}>
+                        عهدة: {e.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div>
+                <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">التاريخ</label>
+                <input type="date" className={`${inputCls} font-mono-num`} value={docDate} onChange={(e) => setDocDate(e.target.value)} />
+              </div>
+              <div>
+                <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">العملة</label>
+                <select className={inputCls} value={currency} onChange={(e) => setCurrency(e.target.value)}>
+                  {CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code} — {c.symbol}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Barcode & Item Picker */}
+            <div className={`${cardCls} p-3.5 space-y-3`}>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <div className="flex gap-2 flex-1 min-w-0">
+                  <div className="relative flex-1 min-w-0">
+                    <Barcode className="w-4 h-4 text-[var(--text-muted)] absolute top-3.5 start-3 pointer-events-none" />
+                    <input
+                      value={barcodeInput}
+                      onChange={(e) => setBarcodeInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleBarcodeAdd(isPurchase || isLoad);
+                        }
+                      }}
+                      placeholder="امسح أو أدخل الباركود أو اسم الصنف..."
+                      className={`${inputCls} ps-9`}
+                    />
+                  </div>
+                  <button type="button" onClick={() => handleBarcodeAdd(isPurchase || isLoad)} className={btnSecondary}>
+                    إضافة
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="مسح باركود بالكاميرا"
+                    onClick={() => setComposerCamOpen(true)}
+                    className={`${btnSecondary} min-w-[44px] px-3`}
+                  >
+                    <Camera className="w-4 h-4 text-[var(--brand)]" />
+                  </button>
+                </div>
+                <select
+                  value=""
+                  onChange={(e) => e.target.value && addItemToLines(e.target.value, isPurchase || isLoad)}
+                  className={`${inputCls} sm:w-[240px] shrink-0`}
+                >
+                  <option value="">+ اختيار صنف أو خدمة...</option>
+                  {ctx.items.map((it) => (
+                    <option key={it.id} value={it.id}>
+                      {it.name} — {it.is_service ? 'خدمة' : `متاح ${it.stockQty}`} ({formatMoney(isPurchase ? it.cost : it.price, curr, ctx.lang)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <BarcodeScannerSheet
+                open={composerCamOpen}
+                muteSound={ctx.settings.muteSounds}
+                onDetected={(code) => {
+                  const q = code.trim().toLowerCase();
+                  const found = ctx.items.find(
+                    (it) => (it.barcode || '').toLowerCase() === q || (it.sku || '').toLowerCase() === q,
+                  );
+                  if (found) {
+                    addItemToLines(found.id, isPurchase || isLoad);
+                    ctx.notify(`تمت إضافة: ${found.name}`, 'ok');
+                  } else {
+                    setBarcodeInput(code);
+                    ctx.notify(`لم يُعثر على صنف بالباركود: ${code}`, 'warn');
+                  }
+                }}
+                onClose={() => setComposerCamOpen(false)}
+              />
+
+              {/* Line Items with Fast Quantity Stepper */}
+              <div className="space-y-2.5">
+                {lines.map((l, idx) => {
+                  const it = ctx.items.find((x) => x.id === l.itemId);
+                  const rowTotal = Math.max(0, l.qty * l.price - l.discount);
+                  const priceLocked =
+                    !isPurchase && !isLoad && ctx.user.roleKey !== 'owner' && (Boolean(ctx.settings.lockPriceOnSale) || !ctx.can(ctx.screen, 'edit'));
+                  return (
+                    <div key={`${l.itemId}-${idx}`} className="p-3 rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/50 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-bold text-[13.5px] text-[var(--text)] leading-snug">
+                            {it?.name || l.itemId}
+                            {it?.is_service ? <span className="text-[11px] text-[var(--brand)] ms-1">(خدمة)</span> : null}
+                          </div>
+                          {it && !it.is_service && (
+                            <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
+                              المتاح بالمخزون: {formatNum(it.stockQty)} {it.unit_name}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          aria-label="حذف السطر"
+                          onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                          className="w-9 h-9 inline-flex items-center justify-center text-[var(--expense)] bg-[var(--expense-soft)] hover:bg-[var(--expense)]/15 rounded-[var(--r-sm)] cursor-pointer shrink-0 transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">الوحدة</label>
+                          <select
+                            className={`${inputCls} text-xs`}
+                            value={l.unitFactor}
+                            onChange={(e) => updateLineUnit(idx, Number(e.target.value), isPurchase || isLoad)}
+                          >
+                            <option value={1}>حبة (×1)</option>
+                            {ctx.units
+                              .filter((u) => u.factor !== 1)
+                              .map((u) => (
+                                <option key={u.id} value={u.factor}>
+                                  {u.name} (×{u.factor})
+                                </option>
+                              ))}
+                            {it && it.unit_factor > 1 && !ctx.units.some((u) => u.factor === it.unit_factor) && (
+                              <option value={it.unit_factor}>
+                                {it.unit_name} (×{it.unit_factor})
+                              </option>
+                            )}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">الكمية</label>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              aria-label="إنقاص الكمية"
+                              onClick={() => stepLineQty(idx, -1)}
+                              className="w-10 h-11 rounded-[var(--r-sm)] border border-[var(--border-strong)] bg-[var(--card)] text-[var(--text)] hover:border-[var(--primary)] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <input
+                              type="number"
+                              min={0.01}
+                              step="any"
+                              className={`${inputCls} text-center font-mono-num px-1.5`}
+                              value={l.qty}
+                              onChange={(e) => setLines((prev) => prev.map((r, i) => (i === idx ? { ...r, qty: Number(e.target.value) } : r)))}
+                            />
+                            <button
+                              type="button"
+                              aria-label="زيادة الكمية"
+                              onClick={() => stepLineQty(idx, 1)}
+                              className="w-10 h-11 rounded-[var(--r-sm)] border border-[var(--border-strong)] bg-[var(--card)] text-[var(--text)] hover:border-[var(--primary)] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:col-span-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                              {isPurchase || isLoad ? 'التكلفة' : 'السعر'}
+                              {!isPurchase && !isLoad && ctx.settings.showCostOnSale && it?.cost ? (
+                                <span className="ms-1 text-[10px] text-[var(--brand)] font-mono-num" title="سعر التكلفة">
+                                  (ت: {formatNum(Number(it.cost) * (l.unitFactor || 1))})
+                                </span>
+                              ) : null}
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              step="any"
+                              disabled={priceLocked}
+                              title={priceLocked ? 'تعديل السعر غير متاح حسب الإعدادات أو الصلاحيات' : ''}
+                              className={`${inputCls} text-center font-mono-num ${
+                                priceLocked ? 'opacity-70 cursor-not-allowed bg-[var(--surface-2)]' : ''
+                              }`}
+                              value={l.price}
+                              onChange={(e) => setLines((prev) => prev.map((r, i) => (i === idx ? { ...r, price: Number(e.target.value) } : r)))}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">الخصم</label>
+                            <input
+                              type="number"
+                              min={0}
+                              step="any"
+                              className={`${inputCls} text-center font-mono-num`}
+                              value={l.discount}
+                              onChange={(e) => setLines((prev) => prev.map((r, i) => (i === idx ? { ...r, discount: Number(e.target.value) } : r)))}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between text-xs pt-2 border-t border-[var(--border)]">
+                        <span className="text-[var(--text-muted)]">صافي البند</span>
+                        <span className="font-mono-num font-bold text-[13.5px] text-[var(--brand)]">{formatMoney(rowTotal, currency, ctx.lang)}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {lines.length === 0 && (
+                <div className="py-8 text-center text-xs text-[var(--text-muted)] rounded-[var(--r-tile)] border border-dashed border-[var(--border-strong)]">
+                  <ShoppingBag className="w-6 h-6 mx-auto mb-1.5 text-[var(--brand)]/60" />
+                  اختر أصنافاً من القائمة أو امسح الباركود لإضافتها للفاتورة.
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Sticky Left Payment & Tax Summary Panel */}
+          <div className={`${cardCls} p-4 space-y-3 lg:col-span-5 xl:col-span-4 lg:sticky lg:top-[76px]`}>
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
+              <h2 className="font-bold text-[14.5px] text-[var(--text)] flex items-center gap-1.5">
+                <CreditCard className="w-4 h-4 text-[var(--brand)]" />
+                <span>السداد والضريبة والترحيل</span>
+              </h2>
+              <span className="text-[11px] font-semibold text-[var(--text-muted)] tabular-nums">{lines.length} بنود</span>
+            </div>
+
+            {!isLoad && (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">نمط الضريبة</label>
+                    <select className={inputCls} value={taxMode} onChange={(e) => setTaxMode(e.target.value as 'exclusive' | 'inclusive')}>
+                      <option value="exclusive">غير شامل</option>
+                      <option value="inclusive">شامل الضريبة</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">خضوع البند</label>
+                    <select className={inputCls} value={taxKind} onChange={(e) => setTaxKind(e.target.value as 'standard' | 'zero' | 'exempt')}>
+                      <option value="standard">قياسية ({ctx.settings.taxRate}%)</option>
+                      <option value="zero">صفري (0%)</option>
+                      <option value="exempt">معفى</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">طريقة السداد</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {[
+                      { k: 'cash', l: 'نقدي كامل' },
+                      { k: 'bank', l: 'تحويل / شبكة' },
+                      { k: 'credit', l: 'آجل بالكامل' },
+                      { k: 'partial', l: 'سداد جزئي' },
+                    ].map((pm) => (
+                      <button
+                        key={pm.k}
+                        type="button"
+                        onClick={() => setPayMethod(pm.k as typeof payMethod)}
+                        className={`min-h-[42px] px-2.5 rounded-[var(--r-sm)] border text-xs font-semibold cursor-pointer transition-colors ${
+                          payMethod === pm.k
+                            ? 'border-[var(--pri)] orvex-pri-grad font-bold'
+                            : 'border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text)] hover:border-[var(--brand)]'
+                        }`}
+                      >
+                        {pm.l}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {payMethod === 'partial' && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">المبلغ المدفوع الآن</label>
+                    <input
+                      type="number"
+                      className={`${inputCls} font-mono-num`}
+                      value={paidAmount}
+                      onChange={(e) => setPaidAmount(Number(e.target.value))}
+                    />
+                  </div>
+                )}
+
+                {(payMethod === 'credit' || payMethod === 'partial') && (
+                  <div className="text-[11px] text-[var(--text-muted)] bg-[var(--surface-2)] border border-[var(--border)] rounded-[var(--r-sm)] px-2.5 py-1.5 tabular-nums">
+                    شروط السداد الافتراضية: استحقاق خلال {ctx.settings.defaultPaymentTermsDays ?? 30} يوماً
+                  </div>
+                )}
+              </>
+            )}
+
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">ملاحظات المستند</label>
+              <input className={inputCls} value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="بيان اختياري..." />
+            </div>
+
+            <div className="p-3 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)] space-y-1.5 text-xs">
+              <div className="flex justify-between">
+                <span className="text-[var(--text-muted)]">المجموع الفرعي</span>
+                <span className="font-mono-num font-semibold">{formatMoney(totals.sub, currency, ctx.lang)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--text-muted)]">الضريبة</span>
+                <span className="font-mono-num font-semibold">{formatMoney(totals.tax, currency, ctx.lang)}</span>
+              </div>
+              <div className="flex justify-between items-center text-[15px] font-bold pt-2 border-t border-[var(--border)]">
+                <span>الإجمالي النهائي</span>
+                <span className="font-mono-num text-[17px] text-[var(--brand)]">{formatMoney(totals.total, currency, ctx.lang)}</span>
+              </div>
+              {!isLoad && (
+                <div className="flex justify-between text-[11px] text-[var(--text-muted)] font-mono-num pt-0.5">
+                  <span>المدفوع: {formatNum(totals.paid)}</span>
+                  <span className={totals.remaining > 0 ? 'text-[var(--warning)] font-semibold' : ''}>المتبقي ذمة: {formatNum(totals.remaining)}</span>
+                </div>
+              )}
+              {!isPurchase && !isLoad && Boolean(ctx.settings.showProfitBeforeSave) && (
+                <div className="flex justify-between text-xs py-1.5 px-2.5 mt-1 rounded-[var(--r-sm)] bg-[var(--income-soft)] text-[var(--income)] font-semibold border border-[var(--income)]/20">
+                  <span>هامش الربح المتوقع</span>
+                  <span className="font-mono-num">
+                    {(() => {
+                      const estProfit = lines.reduce((acc, l) => {
+                        const it = ctx.items.find((x) => x.id === l.itemId);
+                        const cost = (Number(it?.cost) || 0) * (Number(l.unitFactor) || 1);
+                        const netPrice = Number(l.price || 0) - (Number(l.qty) > 0 ? Number(l.discount || 0) / Number(l.qty) : 0);
+                        return acc + (netPrice - cost) * Number(l.qty || 0);
+                      }, 0);
+                      const pct = totals.sub > 0 ? Math.round((estProfit / totals.sub) * 100) : 0;
+                      return `${formatMoney(estProfit, currency, ctx.lang)} (${pct}%)`;
+                    })()}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => submitDoc(isPurchase ? 'purchase' : isLoad ? 'load' : 'sale')}
+                className={`${btnPrimary} w-full`}
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{submitting ? 'جاري الترحيل...' : isPurchase ? 'اعتماد فاتورة الشراء' : isLoad ? 'اعتماد تحميل العهدة' : 'اعتماد وترحيل الفاتورة'}</span>
+              </button>
+              {!isLoad && (
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => submitDraft(isPurchase ? 'purchase' : 'sale')}
+                  className={`${btnSecondary} w-full`}
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{editingDraftId ? 'تحديث المسودة (بدون أثر مالي)' : 'حفظ كمسودة قيد المراجعة'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== ORV-016 / ORV-017 / ORV-018 DOCUMENT DETAIL, PRINT, VOID ====================
+  if (sc === 'ORV-016' || sc === 'ORV-017' || sc === 'ORV-018') {
+    const doc = selectedDoc;
+    if (!doc) {
+      return (
+        <EmptyState
+          text="لا يوجد مستند محدد للعرض."
+          action={
+            <button type="button" onClick={() => ctx.go('ORV-012')} className={btnPrimary}>
+              فتح المبيعات
+            </button>
+          }
+        />
+      );
+    }
+    const docLines = JSON.parse(doc.lines_json || '[]') as DraftLine[];
+    const resolvedDocLines = docLines.map((l) => {
+      const it = ctx.items.find((x) => x.id === l.itemId);
+      const resolvedName = l.name || l.itemName || it?.name || l.itemId || 'صنف';
+      const resolvedBarcode = l.barcode || it?.barcode || '';
+      const lineNet = l.total ?? Math.max(0, Number(l.qty || 0) * Number(l.price || 0) - Number(l.discount || 0));
+      return { ...l, name: resolvedName, itemName: resolvedName, barcode: resolvedBarcode, total: lineNet };
+    });
+    const enrichedDoc: DocRow = { ...doc, lines_json: JSON.stringify(resolvedDocLines) };
+
+    return (
+      <div className="space-y-3">
+        <ScreenHeader
+          code={sc}
+          lang={ctx.lang}
+          title={`تفاصيل المستند ${doc.code}`}
+          actions={
+            <div className="flex flex-wrap items-center gap-1.5 no-print">
+              <select value={paperSize} onChange={(e) => setPaperSize(e.target.value as 'a4' | '80' | '58')} className={`${inputCls} w-auto`}>
+                <option value="a4">ورق A4</option>
+                <option value="80">حراري 80mm</option>
+                <option value="58">حراري 58mm</option>
+              </select>
+              <PrintButton />
+              <button
+                type="button"
+                onClick={() => {
+                  const p = ctx.parties.find((x) => x.id === doc.party_id);
+                  exportInvoicePDF({ doc: enrichedDoc, settings: ctx.settings, party: p, lang: ctx.lang });
+                }}
+                className={btnPrimary}
+              >
+                <FileText className="w-4 h-4" />
+                <span>PDF</span>
+              </button>
+              <button type="button" onClick={() => setWaOpen(true)} className={btnEmerald}>
+                <MessageCircle className="w-4 h-4" />
+                <span>واتساب</span>
+              </button>
+              <button
+                type="button"
+                disabled={btPrinting}
+                onClick={async () => {
+                  setBtPrinting(true);
+                  try {
+                    const p = ctx.parties.find((x) => x.id === doc.party_id);
+                    await printThermalReceipt({
+                      doc: enrichedDoc,
+                      settings: ctx.settings,
+                      party: p,
+                      printerConfig: { paperWidth: paperSize },
+                      lang: ctx.lang,
+                    });
+                    ctx.notify('تمت الطباعة الحرارية عبر البلوتوث بنجاح', 'ok');
+                  } catch (err) {
+                    ctx.notify(err instanceof Error ? err.message : 'تعذر الطباعة بالبلوتوث', 'warn');
+                  } finally {
+                    setBtPrinting(false);
+                  }
+                }}
+                className={btnSecondary}
+              >
+                <Bluetooth className="w-4 h-4 text-[var(--brand)]" />
+                <span>{btPrinting ? 'جاري...' : 'بلوتوث'}</span>
+              </button>
+              {ctx.can('ORV-147', 'add') && ['sale', 'pos', 'purchase'].includes(doc.kind) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const prefillLines = docLines.map((l) => {
+                      const it = ctx.items.find((x) => x.id === l.itemId);
+                      return { itemId: l.itemId, name: it?.name || l.itemId, qty: l.qty, price: l.price };
+                    });
+                    ctx.go('ORV-147', {
+                      prefillKind: doc.kind === 'purchase' ? 'purchase' : 'sale',
+                      prefillTitle: `تكرار ${doc.party_name || doc.code}`,
+                      prefillPartyId: doc.party_id || '',
+                      prefillMemo: doc.memo || '',
+                      prefillLines: JSON.stringify(prefillLines),
+                    });
+                  }}
+                  className={btnSecondary}
+                >
+                  <CalendarClock className="w-4 h-4 text-[var(--brand)]" />
+                  <span>جدولة كمتكرر</span>
+                </button>
+              )}
+              {doc.status === 'posted' && ctx.can('ORV-021', 'add') && doc.kind === 'sale' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrigDocId(doc.id);
+                    setPartyId(doc.party_id || '');
+                    setLines(docLines.map((l) => ({ ...l, discount: l.discount || 0, condition: 'good' })));
+                    ctx.go('ORV-021');
+                  }}
+                  className={btnSecondary}
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>مرتجع</span>
+                </button>
+              )}
+              <button type="button" onClick={() => ctx.go('ORV-012')} className={btnSecondary}>سجل المبيعات</button>
+            </div>
+          }
+        />
+
+        <div className={`${cardCls} mx-auto ${paperSize === '58' ? 'max-w-[260px] p-3 text-xs' : paperSize === '80' ? 'max-w-[340px] p-3.5 text-xs' : 'w-full p-4'}`}>
+          <div className="flex flex-wrap items-start justify-between gap-2.5 border-b border-[var(--border)] pb-3 mb-3">
+            <div className="flex items-center gap-2">
+              <OrvexLogo size={paperSize === '58' ? 28 : 34} logoDataUrl={ctx.settings.logoDataUrl} />
+              <div>
+                <div className={`font-bold ${paperSize === '58' ? 'text-xs' : 'text-[15px]'} text-[var(--text)]`}>
+                  {ctx.settings.commercialName || ctx.settings.name}
+                </div>
+                {(ctx.settings.phone || ctx.settings.city) && (
+                  <div className="text-[10.5px] text-[var(--text-muted)] tabular-nums">
+                    {[ctx.settings.city, ctx.settings.address, ctx.settings.phone].filter(Boolean).join(' · ')}
+                  </div>
+                )}
+                {ctx.settings.printShowTaxNo !== false && (
+                  <div className="text-[11px] text-[var(--text-muted)]">الرقم الضريبي: <span className="font-mono-num">{ctx.settings.taxNo}</span></div>
+                )}
+                {ctx.settings.crNo && (
+                  <div className="text-[11px] text-[var(--text-muted)]">السجل التجاري: <span className="font-mono-num">{ctx.settings.crNo}</span></div>
+                )}
+              </div>
+            </div>
+            <div className="text-end">
+              <div className="font-mono-num font-bold text-sm text-[var(--brand)]">{doc.code}</div>
+              <div className="text-[11px] text-[var(--text-muted)]">{labelKind(doc.kind, ctx.lang)} · {formatDateAr(doc.date, ctx.lang)}</div>
+              <div className={`text-[11px] font-bold mt-0.5 ${doc.status === 'void' ? 'text-[var(--expense)]' : doc.status === 'draft' ? 'text-[var(--warning)]' : 'text-[var(--income)]'}`}>
+                {doc.status === 'void' ? `ملغاة (${doc.void_reason || ''})` : doc.status === 'draft' ? 'مسودة غير مرحلة (بدون أثر مالي)' : 'مستند مرحل معتمد'}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs mb-3 p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
+            <div>الطرف: <strong>{doc.party_name || 'نقدي مباشر'}</strong></div>
+            <div>السداد: <strong>{doc.pay_method}</strong> · العملة: <strong className="font-mono-num">{doc.currency}</strong></div>
+          </div>
+
+          {docLines.length > 0 && (
+            <div className="space-y-2 mb-3">
+              <div className="text-[11px] font-semibold text-[var(--text-muted)] px-0.5">بنود الفاتورة ({docLines.length})</div>
+              {paperSize === 'a4' && (
+                <div className="hidden md:block orvex-table-wrap">
+                  <table className="orvex-table">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>الصنف والوحدة</th>
+                        <th className="text-center">الكمية</th>
+                        <th className="text-end">السعر</th>
+                        {ctx.settings.printShowDiscount !== false && <th className="text-end">الخصم</th>}
+                        <th className="text-end">الصافي</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {resolvedDocLines.map((l, i) => {
+                        const lineNet = l.total ?? l.qty * l.price - (l.discount || 0);
+                        return (
+                          <tr key={i}>
+                            <td className="font-mono-num text-[var(--text-muted)]">{i + 1}</td>
+                            <td>
+                              <div className="font-semibold text-[var(--text)]">
+                                {l.name} <span className="text-[11px] font-normal text-[var(--text-muted)]">({l.unitName || 'حبة'})</span>
+                              </div>
+                              {ctx.settings.printShowBarcode !== false && l.barcode && (
+                                <div className="text-[10.5px] font-mono-num text-[var(--text-muted)]">{l.barcode}</div>
+                              )}
+                              {l.note && (
+                                <div className="text-[10.5px] text-[var(--brand)] mt-0.5">{l.note}</div>
+                              )}
+                            </td>
+                            <td className="text-center font-mono-num">{l.qty}</td>
+                            <td className="text-end font-mono-num">{formatNum(l.price)}</td>
+                            {ctx.settings.printShowDiscount !== false && <td className="text-end font-mono-num">{formatNum(l.discount || 0)}</td>}
+                            <td className="text-end font-mono-num font-bold text-[var(--brand)]">{formatNum(lineNet)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <div className={`${paperSize === 'a4' ? 'md:hidden ' : ''}space-y-2`}>
+                {resolvedDocLines.map((l, i) => {
+                  const lineNet = l.total ?? l.qty * l.price - (l.discount || 0);
+                  return (
+                    <div
+                      key={i}
+                      className="rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface-2)]/50 p-2.5 space-y-1.5 text-xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[var(--text)] leading-snug">
+                            {l.name} <span className="text-[11px] font-normal text-[var(--text-muted)]">({l.unitName || 'حبة'})</span>
+                          </div>
+                          {ctx.settings.printShowBarcode !== false && l.barcode && (
+                            <div className="text-[10.5px] font-mono-num text-[var(--text-muted)]">{l.barcode}</div>
+                          )}
+                          {l.note && (
+                            <div className="text-[10.5px] text-[var(--brand)] mt-0.5">{l.note}</div>
+                          )}
+                        </div>
+                        <div className="font-mono-num font-bold text-[var(--brand)] shrink-0">
+                          {formatNum(lineNet)}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[var(--text-muted)] font-mono-num pt-1 border-t border-[var(--border)]/60">
+                        <span>الكمية: {l.qty}</span>
+                        <span>السعر: {formatNum(l.price)}</span>
+                        {ctx.settings.printShowDiscount !== false && (l.discount || 0) > 0 && (
+                          <span>الخصم: {formatNum(l.discount || 0)}</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="border-t border-[var(--border)] pt-3 space-y-1.5 text-xs">
+            <div className="flex justify-between"><span>المجموع الفرعي</span><span className="font-mono-num">{formatMoney(doc.sub_total, doc.currency, ctx.lang)}</span></div>
+            <div className="flex justify-between"><span>الضريبة ({doc.tax_rate}%)</span><span className="font-mono-num">{formatMoney(doc.tax_amount, doc.currency, ctx.lang)}</span></div>
+            <div className="flex justify-between items-center font-bold text-[15px] pt-2 pb-1 px-2.5 rounded-[var(--r-sm)] bg-[var(--primary-soft)]">
+              <span>الإجمالي النهائي</span>
+              <span className="font-mono-num text-[var(--brand)]">{formatMoney(doc.total, doc.currency, ctx.lang)}</span>
+            </div>
+            <div className="flex justify-between text-[11px] text-[var(--text-muted)] font-mono-num pt-0.5"><span>المدفوع: {formatNum(doc.paid)}</span><span>المتبقي: {formatNum(doc.remaining)}</span></div>
+          </div>
+
+          {(ctx.settings.bankName || ctx.settings.bankAccountName || ctx.settings.bankAccountNo || ctx.settings.bankIban) && (
+            <div className="mt-3 p-3 rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface-2)]/70 space-y-1.5 text-[11.5px]">
+              <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] pb-1">
+                <span className="font-bold text-[var(--text)]">بيانات التحويل البنكي</span>
+                {(ctx.settings.bankIban || ctx.settings.bankAccountNo) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const text = ctx.settings.bankIban || ctx.settings.bankAccountNo || '';
+                      navigator.clipboard?.writeText(text).then(
+                        () => ctx.notify('تم نسخ الرقم البنكي', 'ok'),
+                        () => ctx.notify('تعذر النسخ التلقائي', 'warn'),
+                      );
+                    }}
+                    className="no-print inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--brand)] cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>نسخ</span>
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[var(--text)]">
+                {ctx.settings.bankName && (
+                  <div>
+                    <span className="text-[var(--text-muted)]">البنك: </span>
+                    <span className="font-semibold">{ctx.settings.bankName}</span>
+                  </div>
+                )}
+                {ctx.settings.bankAccountName && (
+                  <div>
+                    <span className="text-[var(--text-muted)]">المستفيد: </span>
+                    <span className="font-semibold">{ctx.settings.bankAccountName}</span>
+                  </div>
+                )}
+                {ctx.settings.bankAccountNo && (
+                  <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-1">
+                    <span className="text-[var(--text-muted)]">رقم الحساب:</span>
+                    <span dir="ltr" className="font-mono-num font-bold select-all">{ctx.settings.bankAccountNo}</span>
+                  </div>
+                )}
+                {ctx.settings.bankIban && (
+                  <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-1">
+                    <span className="text-[var(--text-muted)]">الآيبان (IBAN):</span>
+                    <span dir="ltr" className="font-mono-num font-bold select-all">{ctx.settings.bankIban}</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {ctx.settings.printNotes && (
+            <div className="mt-3 p-2.5 rounded-[var(--r-sm)] bg-[var(--surface-2)] text-[11px] text-[var(--text-muted)]">
+              {ctx.settings.printNotes}
+            </div>
+          )}
+
+          <div className="mt-4 pt-3 border-t border-dashed border-[var(--border-strong)] text-[11px] text-[var(--text-muted)] flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1 min-w-0 flex-1">
+              <div className="font-semibold text-[var(--text)]">{ctx.settings.footer}</div>
+              {ctx.settings.printShowQr !== false && (
+                <div className="font-mono-num text-[10px] break-all opacity-80">ZATCA TLV: {zatcaTlv}</div>
+              )}
+            </div>
+            {ctx.settings.stampDataUrl && (
+              <div className="p-1 border border-dashed border-[var(--border-strong)] rounded-[var(--r-sm)] text-center shrink-0 bg-[var(--paper-bg)]/80">
+                <img
+                  src={ctx.settings.stampDataUrl}
+                  alt="الختم والتوقيع الرسمي"
+                  className="h-12 max-w-[110px] object-contain block mx-auto"
+                />
+                <span className="text-[9px] text-[var(--text-muted)] block">الختم / التوقيع المعتمد</span>
+              </div>
+            )}
+            {ctx.settings.printShowQr !== false && zatcaQrDataUrl && (
+              <div className="p-1.5 bg-[var(--surface-2)] rounded-[var(--r-sm)] border border-[var(--border)] shrink-0">
+                <img src={zatcaQrDataUrl} alt={`ZATCA QR ${doc.code}`} className={`${paperSize === '58' ? 'w-16 h-16' : 'w-20 h-20'} block`} />
+              </div>
+            )}
+          </div>
+        </div>
+
+        {doc.status === 'posted' && ctx.can('ORV-018', 'void') && (
+          <div className={`${cardCls} p-3.5 no-print space-y-2`}>
+            <h3 className="font-bold text-xs text-[var(--expense)]">إلغاء موثق بقيد عكسي (لا يتم الحذف الصامت)</h3>
+            <div className="flex flex-wrap gap-2">
+              <input
+                value={voidReason}
+                onChange={(e) => setVoidReason(e.target.value)}
+                placeholder="سبب الإلغاء الإلزامي..."
+                className={`${inputCls} flex-1 min-w-0`}
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (!voidReason.trim()) {
+                    ctx.notify('يرجى كتابة سبب الإلغاء الإلزامي أولاً', 'warn');
+                    return;
+                  }
+                  setPendingVoidDoc({ id: doc.id, code: doc.code });
+                }}
+                className={btnDanger}
+              >
+                <XCircle className="w-4 h-4" />
+                <span>إلغاء عكسي</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        <ConfirmSheet
+          open={Boolean(pendingVoidDoc)}
+          title="تأكيد الإلغاء بقيد عكسي"
+          message={`سيتم إلغاء المستند (${pendingVoidDoc?.code || ''}) وإنشاء قيد محاسبي ومخزني عكسي موثق. السبب: ${voidReason}`}
+          confirmLabel="اعتماد الإلغاء العكسي"
+          tone="danger"
+          busy={confirmBusy}
+          onCancel={() => setPendingVoidDoc(null)}
+          onConfirm={async () => {
+            if (!pendingVoidDoc) return;
+            setConfirmBusy(true);
+            try {
+              await apiFetch(`/api/docs/${pendingVoidDoc.id}/void`, { method: 'POST', body: JSON.stringify({ reason: voidReason }) });
+              setVoidReason('');
+              setPendingVoidDoc(null);
+              await ctx.refreshAll();
+              ctx.notify('تم إلغاء المستند وإنشاء القيد العكسي بنجاح', 'ok');
+            } catch (err) {
+              ctx.notify(err instanceof Error ? err.message : 'تعذر الإلغاء', 'err');
+            } finally {
+              setConfirmBusy(false);
+            }
+          }}
+        />
+
+        {(() => {
+          const docParty = ctx.parties.find((p) => p.id === doc.party_id) || null;
+          return (
+            <WhatsAppShareSheet
+              open={waOpen}
+              title={`إرسال ${labelKind(doc.kind, ctx.lang)} (${doc.code})`}
+              defaultPhone={docParty?.phone || ''}
+              defaultMessage={buildInvoiceWhatsAppText(enrichedDoc, ctx.settings, docParty, ctx.lang)}
+              countryCode={ctx.settings.country}
+              onNotify={ctx.notify}
+              onClose={() => setWaOpen(false)}
+            />
+          );
+        })()}
+      </div>
+    );
+  }
+
+  // ==================== ORV-019 / ORV-020 / ORV-041 QUOTES & ORDERS ====================
+  if (sc === 'ORV-019' || sc === 'ORV-020' || sc === 'ORV-041') {
+    const isOrder = sc === 'ORV-041';
+    const targetKind = isOrder ? 'order' : 'quote';
+    const list = ctx.docs.filter((d) => d.kind === targetKind);
+
+    return (
+      <div className="space-y-3">
+        <ScreenHeader code={sc} lang={ctx.lang} />
+        {isOrder ? (
+          <SectionTabs tabs={purchasesTabs} activeId="ORV-041" onSelect={(id) => ctx.go(id)} />
+        ) : (
+          <SectionTabs tabs={salesTabs} activeId="ORV-019" onSelect={(id) => ctx.go(id)} />
+        )}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
+          <div className={`${cardCls} p-4 space-y-3 lg:col-span-5`}>
+            <h3 className="font-bold text-[14px] text-[var(--text)]">{isOrder ? 'إنشاء طلب شراء جديد' : 'إنشاء عرض سعر جديد (غير مالي حتى التحويل)'}</h3>
+            <div className="grid grid-cols-1 gap-2.5">
+              <select className={inputCls} value={partyId} onChange={(e) => setPartyId(e.target.value)}>
+                <option value="">اختر {isOrder ? 'المورد' : 'العميل'}</option>
+                {(isOrder ? suppliers : customers).map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <select value="" onChange={(e) => e.target.value && addItemToLines(e.target.value, isOrder)} className={inputCls}>
+                  <option value="">+ إضافة صنف</option>
+                  {ctx.items.map((it) => (
+                    <option key={it.id} value={it.id}>{it.name}</option>
+                  ))}
+                </select>
+                <input
+                  type="date"
+                  aria-label="تاريخ الصلاحية"
+                  className={`${inputCls} font-mono-num`}
+                  value={quoteExpiresAt}
+                  onChange={(e) => setQuoteExpiresAt(e.target.value)}
+                />
+              </div>
+              <button type="button" onClick={() => submitDoc(targetKind)} className={`${btnPrimary} w-full`}>
+                حفظ {isOrder ? 'طلب الشراء' : 'عرض السعر'} ({formatNum(totals.total)})
+              </button>
+            </div>
+            {lines.length > 0 && (
+              <div className="p-2.5 rounded-[var(--r-sm)] bg-[var(--surface-2)] text-[11.5px] text-[var(--text-muted)]">
+                بنود قيد الإعداد: {lines.map((l) => `${ctx.items.find((i) => i.id === l.itemId)?.name} × ${l.qty}`).join(' · ')}
+              </div>
+            )}
+          </div>
+
+          <div className="lg:col-span-7 grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {list.map((q) => {
+              const st = isOrder ? q.order_status || 'pending' : q.quote_status || 'open';
+              const converted = st === 'converted' || st === 'received';
+              return (
+                <div key={q.id} className={`${cardCls} p-3.5 space-y-2.5 flex flex-col justify-between`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono-num font-bold text-[13px] text-[var(--brand)]">{q.code}</span>
+                        <Chip tone={converted ? 'income' : 'warning'} label={isOrder ? (st === 'received' ? 'تم التوريد' : 'قيد الانتظار') : st === 'converted' ? 'تم التحويل' : 'مفتوح'} />
+                      </div>
+                      <div className="text-[13px] font-semibold text-[var(--text)] mt-1">{q.party_name || 'عام'}</div>
+                      <div className="text-[11px] font-mono-num text-[var(--text-muted)]">
+                        {formatDateAr(q.date, ctx.lang)}
+                        {q.expires_at ? ` · ينتهي ${formatDateAr(q.expires_at, ctx.lang)}` : ''}
+                      </div>
+                    </div>
+                    <div className="font-mono-num font-bold text-[14px] text-[var(--text)] shrink-0">
+                      {formatMoney(q.total, q.currency || curr, ctx.lang)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const parsed = JSON.parse(q.lines_json || '[]') as DraftLine[];
+                      setOrigDocId(q.id);
+                      setPartyId(q.party_id || '');
+                      setLines(parsed.map((x) => ({ ...x, discount: x.discount || 0, condition: 'good' })));
+                      ctx.go(isOrder ? 'ORV-037' : 'ORV-013');
+                    }}
+                    className={`${converted ? btnSecondary : btnEmerald} w-full min-h-[42px] text-xs`}
+                  >
+                    {converted ? 'إنشاء فاتورة أخرى' : `تحويل لفاتورة ${isOrder ? 'شراء' : 'بيع'}`}
+                  </button>
+                </div>
+              );
+            })}
+            {list.length === 0 && (
+              <div className="md:col-span-2">
+                <EmptyState text="لا توجد سجلات محفوظة." />
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== ORV-021 / ORV-039 RETURNS ====================
+  if (sc === 'ORV-021' || sc === 'ORV-039') {
+    const isPurRet = sc === 'ORV-039';
+    const eligDocs = ctx.docs.filter((d) => (isPurRet ? d.kind === 'purchase' : d.kind === 'sale' || d.kind === 'pos') && d.status === 'posted');
+    return (
+      <div className="space-y-3">
+        <ScreenHeader code={sc} lang={ctx.lang} />
+        {isPurRet ? (
+          <SectionTabs tabs={purchasesTabs} activeId="ORV-039" onSelect={(id) => ctx.go(id)} />
+        ) : (
+          <SectionTabs tabs={salesTabs} activeId="ORV-021" onSelect={(id) => ctx.go(id)} />
+        )}
+        <div className={`${cardCls} p-3.5 space-y-3`}>
+          <div className="grid grid-cols-1 gap-2.5">
+            <div>
+              <label className="block text-[11.5px] font-semibold mb-1">الفاتورة الأصلية</label>
+              <select
+                className={inputCls}
+                value={origDocId}
+                onChange={(e) => {
+                  const found = eligDocs.find((x) => x.id === e.target.value);
+                  setOrigDocId(e.target.value);
+                  if (found) {
+                    setPartyId(found.party_id || '');
+                    const parsed = JSON.parse(found.lines_json || '[]') as DraftLine[];
+                    setLines(parsed.map((l) => ({ ...l, discount: l.discount || 0, condition: 'good' })));
+                  }
+                }}
+              >
+                <option value="">اختر الفاتورة...</option>
+                {eligDocs.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.code} — {d.party_name || 'نقدي'} ({formatMoney(d.total, d.currency || curr, ctx.lang)})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11.5px] font-semibold mb-1">تسوية المبلغ</label>
+                <select className={inputCls} value={payMethod} onChange={(e) => setPayMethod(e.target.value as typeof payMethod)}>
+                  <option value="cash">رد نقدي</option>
+                  <option value="bank">رد بنكي</option>
+                  <option value="credit">خصم آجل</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11.5px] font-semibold mb-1">سبب المرتجع</label>
+                <input className={inputCls} value={returnReason} onChange={(e) => setReturnReason(e.target.value)} placeholder="تلف / غير مطابق" />
+              </div>
+            </div>
+          </div>
+
+          {lines.length > 0 && (
+            <div className="space-y-2">
+              {lines.map((l, idx) => (
+                <div key={idx} className="p-2.5 rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/50 space-y-2">
+                  <div className="font-semibold text-xs text-[var(--text)]">
+                    {ctx.items.find((i) => i.id === l.itemId)?.name || l.itemId}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10.5px] text-[var(--text-muted)] mb-1">الكمية المرتجعة</label>
+                      <input
+                        type="number"
+                        className={`${inputCls} min-h-[48px] text-center font-mono-num`}
+                        value={l.qty}
+                        onChange={(e) => setLines((prev) => prev.map((r, i) => (i === idx ? { ...r, qty: Number(e.target.value) } : r)))}
+                      />
+                    </div>
+                    {!isPurRet && (
+                      <div>
+                        <label className="block text-[10.5px] text-[var(--text-muted)] mb-1">الحالة</label>
+                        <select
+                          className={`${inputCls} min-h-[48px] text-xs`}
+                          value={l.condition}
+                          onChange={(e) =>
+                            setLines((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, condition: e.target.value as 'good' | 'damaged' } : r)),
+                            )
+                          }
+                        >
+                          <option value="good">صالح للمخزن</option>
+                          <option value="damaged">تالف (1270)</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <button type="button" onClick={() => submitDoc(isPurRet ? 'purchase_return' : 'sale_return')} className={`${btnPrimary} w-full`}>
+            اعتماد المرتجع ({formatMoney(totals.total, curr, ctx.lang)})
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== ORV-040 WEIGHTED AVERAGE COST ====================
+  if (sc === 'ORV-040') {
+    const stockItems = ctx.items.filter((i) => !i.is_service);
+    const totalVal = stockItems.reduce((s, i) => s + Number(i.stockValue || 0), 0);
+    return (
+      <div className="space-y-3">
+        <ScreenHeader
+          code="ORV-040"
+          lang={ctx.lang}
+          subtitle={`${stockItems.length} صنف مخزني · إجمالي التقييم ${formatMoney(totalVal, curr, ctx.lang)}`}
+        />
+        <SectionTabs tabs={purchasesTabs} activeId="ORV-040" onSelect={(id) => ctx.go(id)} />
+
+        <div className="hidden md:block orvex-table-wrap">
+          <table className="orvex-table">
+            <thead>
+              <tr>
+                <th>الصنف</th>
+                <th className="text-center">الرصيد المتاح</th>
+                <th className="text-end">متوسط التكلفة</th>
+                <th className="text-end">القيمة الإجمالية</th>
+              </tr>
+            </thead>
+            <tbody>
+              {stockItems.map((it) => (
+                <tr key={it.id}>
+                  <td className="font-semibold text-[var(--text)]">{it.name}</td>
+                  <td className="text-center font-mono-num">{formatNum(it.stockQty)}</td>
+                  <td className="text-end font-mono-num">{formatMoney(it.cost, curr, ctx.lang)}</td>
+                  <td className="text-end font-mono-num font-bold text-[var(--brand)]">{formatMoney(it.stockValue, curr, ctx.lang)}</td>
+                </tr>
+              ))}
+              <tr className="orvex-table-total">
+                <td colSpan={3}>إجمالي قيمة المخزون بالتكلفة المرجحة</td>
+                <td className="text-end font-mono-num text-[var(--brand)]">{formatMoney(totalVal, curr, ctx.lang)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div className="md:hidden space-y-2">
+          {stockItems.map((it) => (
+            <div key={it.id} className={`${cardCls} p-3 flex items-center justify-between gap-2`}>
+              <div className="min-w-0">
+                <div className="font-bold text-[13px] text-[var(--text)]">{it.name}</div>
+                <div className="text-[11px] font-mono-num text-[var(--text-muted)] mt-0.5">
+                  الرصيد: {formatNum(it.stockQty)} · التكلفة: {formatMoney(it.cost, curr, ctx.lang)}
+                </div>
+              </div>
+              <div className="text-end shrink-0">
+                <div className="text-[10.5px] text-[var(--text-muted)]">القيمة</div>
+                <div className="font-mono-num font-bold text-[13px] text-[var(--brand)]">{formatMoney(it.stockValue, curr, ctx.lang)}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  return <EmptyState text={`الشاشة جاهزة عبر القوائم المرتبطة.`} />;
+}

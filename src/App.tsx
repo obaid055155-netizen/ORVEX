@@ -1,0 +1,825 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Lock, ShieldAlert } from 'lucide-react';
+import { AccountingReportsViews } from './components/AccountingReportsViews';
+import { AdminOperationsViews } from './components/AdminOperationsViews';
+import { AuthViews } from './components/AuthViews';
+import { CustodyCashExpensesViews } from './components/CustodyCashExpensesViews';
+import { DashboardView, NotificationsCenterView } from './components/DashboardView';
+import { MobileUtilitiesViews } from './components/MobileUtilitiesViews';
+import { PartiesInventoryViews } from './components/PartiesInventoryViews';
+import { RecurringTransactionsView } from './components/RecurringTransactionsView';
+import { SalesPurchasesViews } from './components/SalesPurchasesViews';
+import { SettingsCenterView } from './components/SettingsCenterView';
+import { ShellLayout } from './components/ShellLayout';
+import { TargetsPerformanceViews } from './components/TargetsPerformanceViews';
+import { OrvexLogo, btnDanger, btnPrimary, btnSecondary, cardCls, inputCls } from './components/UiPrimitives';
+import { apiFetch, clearAuthToken, setAuthToken, syncPendingOutbox } from './lib/api';
+import type { AccountingOverview, AppCtx, CustodySummaryRow, DashboardData, DocRow, ItemRow, OperationsBundle, PartyRow, TargetsBundle } from './lib/appTypes';
+import { setDisplayPrefs, type Lang } from './lib/i18n';
+import { getModuleForScreen, getParentScreen, getScreenDisplayName, OrvexNavContext } from './lib/navContext';
+import { listOutbox } from './lib/offline';
+import { initPWA, useOnlineStatus } from './lib/pwa';
+import { isOwnerOnlyScreen } from './shared/catalog';
+import type { OutboxItem, PermissionAction, TenantSettings, UserSession } from './shared/types';
+import type { ThemeMode } from './lib/appTypes';
+
+const THEME_STORAGE_KEY = 'orvex_theme_mode';
+
+function readStoredThemeMode(): ThemeMode {
+  try {
+    const raw = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (raw === 'light' || raw === 'dark' || raw === 'auto') return raw;
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'light';
+}
+
+function readScreenFromUrl(): string {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const q = (params.get('screen') || '').trim().toUpperCase();
+    if (/^ORV-\d{3}$/.test(q)) return q;
+    const h = window.location.hash.replace(/^#\/?/, '').trim().toUpperCase();
+    if (/^ORV-\d{3}$/.test(h)) return h;
+  } catch {
+    // Ignore URL errors in restricted environments
+  }
+  return 'ORV-007';
+}
+
+interface NavEntry {
+  screen: string;
+  param: Record<string, string> | null;
+}
+
+export default function App() {
+  const online = useOnlineStatus();
+  const [booting, setBooting] = useState(true);
+  const [user, setUser] = useState<UserSession | null>(null);
+  const [settings, setSettings] = useState<TenantSettings | null>(null);
+  const [authScreen, setAuthScreen] = useState<'ORV-001' | 'ORV-002' | 'ORV-003' | 'ORV-005' | 'ORV-006'>('ORV-001');
+  const [screen, setScreen] = useState<string>(() => readScreenFromUrl());
+  const [screenParam, setScreenParam] = useState<Record<string, string> | null>(null);
+  const [historyStack, setHistoryStack] = useState<NavEntry[]>([]);
+  const draftStore = useRef<Record<string, unknown>>({});
+  const userRef = useRef<UserSession | null>(user);
+  userRef.current = user;
+
+  const [lang, setLang] = useState<Lang>('ar');
+  const [themeMode, setThemeModeState] = useState<ThemeMode>(() => readStoredThemeMode());
+  const [osPrefersDark, setOsPrefersDark] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    } catch {
+      return false;
+    }
+  });
+  const dark = themeMode === 'dark' || (themeMode === 'auto' && osPrefersDark);
+
+  const setThemeMode = useCallback((mode: ThemeMode) => {
+    setThemeModeState(mode);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const setDark = useCallback(
+    (nextDark: boolean) => {
+      setThemeMode(nextDark ? 'dark' : 'light');
+    },
+    [setThemeMode],
+  );
+
+  const [outbox, setOutbox] = useState<OutboxItem[]>([]);
+  const [dashboard, setDashboard] = useState<DashboardData | null>(null);
+  const [parties, setParties] = useState<PartyRow[]>([]);
+  const [items, setItems] = useState<ItemRow[]>([]);
+  const [categories, setCategories] = useState<Array<{ id: string; name: string }>>([]);
+  const [units, setUnits] = useState<Array<{ id: string; name: string; factor: number }>>([]);
+  const [warehouses, setWarehouses] = useState<Array<{ id: string; name: string; kind: string }>>([]);
+  const [docs, setDocs] = useState<DocRow[]>([]);
+  const [custodyList, setCustodyList] = useState<CustodySummaryRow[]>([]);
+  const [approvals, setApprovals] = useState<AppCtx['approvals']>([]);
+  const [accounting, setAccounting] = useState<AccountingOverview | null>(null);
+  const [ops, setOps] = useState<OperationsBundle | null>(null);
+  const [targetsBundle, setTargetsBundle] = useState<TargetsBundle | null>(null);
+  const [toast, setToast] = useState<{ msg: string; tone: 'ok' | 'err' | 'warn' } | null>(null);
+  const [appLocked, setAppLocked] = useState(false);
+  const [pinEntry, setPinEntry] = useState('');
+  const [pinError, setPinError] = useState('');
+
+  useEffect(() => {
+    initPWA();
+  }, []);
+
+  useEffect(() => {
+    if (!settings) return;
+    setDisplayPrefs({
+      dateFormat: settings.dateFormat,
+      timeFormat: settings.timeFormat,
+      decimalPrecision: settings.decimalPrecision,
+    });
+  }, [settings]);
+
+  useEffect(() => {
+    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    document.documentElement.lang = lang;
+  }, [lang]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setOsPrefersDark(e.matches);
+    setOsPrefersDark(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', dark);
+    document.documentElement.dataset.m = dark ? 'dark' : 'light';
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      const bgVal = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+      if (bgVal) meta.setAttribute('content', bgVal);
+    }
+  }, [dark]);
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [screen, user?.id]);
+
+  // Idle App Lock & Manual Lock Event Listener
+  useEffect(() => {
+    if (!user || !settings) return;
+    const readLockCfg = (): { enabled: boolean; pin: string } => {
+      try {
+        const raw = window.localStorage.getItem(`orvex_lock_cfg_${user.id}`);
+        if (!raw) return { enabled: false, pin: '' };
+        const parsed = JSON.parse(raw) as { enabled?: boolean; pin?: string };
+        return { enabled: Boolean(parsed.enabled && parsed.pin), pin: String(parsed.pin || '') };
+      } catch {
+        return { enabled: false, pin: '' };
+      }
+    };
+
+    const handleManualLock = () => {
+      const cfg = readLockCfg();
+      if (cfg.enabled && cfg.pin.length >= 4) {
+        setPinEntry('');
+        setPinError('');
+        setAppLocked(true);
+      }
+    };
+    window.addEventListener('orvex:lock', handleManualLock);
+
+    const mins = Number(settings.appLockTimeoutMin || 0);
+    if (mins <= 0) {
+      return () => window.removeEventListener('orvex:lock', handleManualLock);
+    }
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const resetTimer = () => {
+      if (timer) clearTimeout(timer);
+      const cfg = readLockCfg();
+      if (!cfg.enabled || cfg.pin.length < 4) return;
+      timer = setTimeout(() => {
+        setPinEntry('');
+        setPinError('');
+        setAppLocked(true);
+      }, mins * 60 * 1000);
+    };
+
+    resetTimer();
+    const events = ['pointerdown', 'keydown', 'touchstart'] as const;
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      window.removeEventListener('orvex:lock', handleManualLock);
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+    };
+  }, [user, settings]);
+
+  const notify = useCallback((msg: string, tone: 'ok' | 'err' | 'warn' = 'ok') => {
+    setToast({ msg, tone });
+    setTimeout(() => setToast((curr) => (curr?.msg === msg ? null : curr)), 4200);
+  }, []);
+
+  const can = useCallback(
+    (screenCode: string, action: PermissionAction = 'view'): boolean => {
+      if (!user) return false;
+      if (user.roleKey !== 'owner' && user.roleKey !== 'platform' && isOwnerOnlyScreen(screenCode)) {
+        return false;
+      }
+      const perms = user.perms || {};
+      if (perms['*']?.includes('*' as never)) return true;
+      const arr = perms[screenCode] as string[] | undefined;
+      if (!arr) return false;
+      return arr.includes('*') || arr.includes(action);
+    },
+    [user],
+  );
+
+  const navigateTo = useCallback(
+    (code: string, param: Record<string, string> | null = null) => {
+      const sameScreen = code === screen && JSON.stringify(param) === JSON.stringify(screenParam);
+      if (sameScreen) return;
+      setHistoryStack((prev) => [...prev.slice(-49), { screen, param: screenParam }]);
+      setScreen(code);
+      setScreenParam(param);
+      try {
+        window.history.pushState({ orvexScreen: code, orvexParam: param }, '', `#${code}`);
+      } catch {
+        // Ignore history restrictions in sandboxed environments
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [screen, screenParam],
+  );
+
+  const goBack = useCallback(() => {
+    if (historyStack.length > 0) {
+      const prev = historyStack[historyStack.length - 1];
+      setHistoryStack((s) => s.slice(0, -1));
+      setScreen(prev.screen);
+      setScreenParam(prev.param);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (screen !== 'ORV-007') {
+      const fallback = getParentScreen(screen);
+      setScreen(fallback);
+      setScreenParam(null);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [historyStack, screen]);
+
+  // Keep browser & Android hardware back button and direct URL hashes synced inside the app
+  useEffect(() => {
+    if (!user) return;
+    const handlePopState = () => {
+      const nextHash = readScreenFromUrl();
+      if (nextHash && nextHash !== screen) {
+        setScreen(nextHash);
+        setScreenParam(null);
+      } else {
+        goBack();
+      }
+    };
+    const handleHashChange = () => {
+      const nextHash = readScreenFromUrl();
+      if (nextHash && nextHash !== screen) {
+        setScreen(nextHash);
+        setScreenParam(null);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    window.addEventListener('hashchange', handleHashChange);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('hashchange', handleHashChange);
+    };
+  }, [user, screen, goBack]);
+
+  const refreshAll = useCallback(async () => {
+    if (!user) return;
+    const tId = user.tenantId;
+    const ob = await listOutbox(tId);
+    setOutbox(ob);
+
+    const dashPromise = apiFetch<DashboardData>('/api/dashboard', { cacheKey: `dash:${tId}` });
+    const opsPromise = apiFetch<OperationsBundle>('/api/operations/bundle', { cacheKey: `ops:${tId}` });
+    const mePromise = online ? apiFetch<{ user: UserSession | null }>('/api/auth/me').catch(() => null) : Promise.resolve(null);
+
+    const [dashRes, opsRes, meRes] = await Promise.allSettled([dashPromise, opsPromise, mePromise]);
+    if (meRes.status === 'fulfilled' && meRes.value?.user && userRef.current) {
+      const nextU = meRes.value.user;
+      const curU = userRef.current;
+      const changed =
+        nextU.roleId !== curU.roleId ||
+        nextU.roleKey !== curU.roleKey ||
+        nextU.repId !== curU.repId ||
+        nextU.branchId !== curU.branchId ||
+        nextU.hasCustomPerms !== curU.hasCustomPerms ||
+        JSON.stringify(nextU.perms) !== JSON.stringify(curU.perms);
+      if (changed) {
+        setUser(nextU);
+      }
+    }
+    if (dashRes.status === 'fulfilled') {
+      setDashboard(dashRes.value);
+      setSettings(dashRes.value.settings);
+    }
+    if (opsRes.status === 'fulfilled') setOps(opsRes.value);
+
+    // Platform Admin is blocked from tenant financial endpoints
+    if (user.roleKey === 'platform') {
+      setParties([]);
+      setItems([]);
+      setDocs([]);
+      setCustodyList([]);
+      setApprovals([]);
+      setAccounting(null);
+      setTargetsBundle(null);
+      return;
+    }
+
+    const canParties =
+      can('ORV-022', 'view') ||
+      can('ORV-030', 'view') ||
+      can('ORV-013', 'add') ||
+      can('ORV-037', 'add') ||
+      can('ORV-098', 'view') ||
+      can('ORV-106', 'view') ||
+      can('ORV-121', 'add');
+    const canItems =
+      can('ORV-042', 'view') ||
+      can('ORV-013', 'add') ||
+      can('ORV-037', 'add') ||
+      can('ORV-052', 'view') ||
+      can('ORV-098', 'view');
+    const canDocs =
+      can('ORV-012', 'view') ||
+      can('ORV-036', 'view') ||
+      can('ORV-067', 'view') ||
+      can('ORV-027', 'view') ||
+      can('ORV-071', 'view') ||
+      can('ORV-087', 'view') ||
+      can('ORV-098', 'view') ||
+      can('ORV-058', 'view') ||
+      can('ORV-048', 'view') ||
+      can('ORV-052', 'view') ||
+      can('ORV-077', 'view');
+    const canCustody = can('ORV-058', 'view') || can('ORV-065', 'view') || can('ORV-101', 'view') || can('ORV-007', 'view');
+    const canApprovals = can('ORV-063', 'view') || can('ORV-058', 'view') || can('ORV-007', 'view');
+    const canTargets = can('ORV-109', 'view') || can('ORV-085', 'view') || can('ORV-086', 'view') || can('ORV-103', 'view');
+
+    const [partiesRes, itemsRes, docsRes, custRes, appRes, accRes, tgtRes] = await Promise.allSettled([
+      canParties ? apiFetch<{ parties: PartyRow[] }>('/api/parties', { cacheKey: `parties:${tId}` }) : Promise.resolve(null),
+      canItems
+        ? apiFetch<{ items: ItemRow[]; categories: typeof categories; units: typeof units; warehouses: typeof warehouses }>('/api/inventory/items', {
+            cacheKey: `items:${tId}`,
+          })
+        : Promise.resolve(null),
+      canDocs ? apiFetch<{ docs: DocRow[] }>('/api/docs', { cacheKey: `docs:${tId}` }) : Promise.resolve(null),
+      canCustody ? apiFetch<{ custody: CustodySummaryRow[] }>('/api/custody/summary', { cacheKey: `cust:${tId}` }) : Promise.resolve(null),
+      canApprovals ? apiFetch<{ approvals: AppCtx['approvals'] }>('/api/approvals', { cacheKey: `appr:${tId}` }) : Promise.resolve(null),
+      can('ORV-087', 'view') ? apiFetch<AccountingOverview>('/api/accounting/overview', { cacheKey: `acc:${tId}` }) : Promise.resolve(null),
+      canTargets ? apiFetch<TargetsBundle>('/api/targets', { cacheKey: `tgt:${tId}` }) : Promise.resolve(null),
+    ]);
+
+    if (partiesRes.status === 'fulfilled' && partiesRes.value) setParties(partiesRes.value.parties || []);
+    else setParties([]);
+    if (itemsRes.status === 'fulfilled' && itemsRes.value) {
+      setItems(itemsRes.value.items || []);
+      setCategories(itemsRes.value.categories || []);
+      setUnits(itemsRes.value.units || []);
+      setWarehouses(itemsRes.value.warehouses || []);
+    } else {
+      setItems([]);
+    }
+    if (docsRes.status === 'fulfilled' && docsRes.value) setDocs(docsRes.value.docs || []);
+    else setDocs([]);
+    if (custRes.status === 'fulfilled' && custRes.value) setCustodyList(custRes.value.custody || []);
+    else setCustodyList([]);
+    if (appRes.status === 'fulfilled' && appRes.value) setApprovals(appRes.value.approvals || []);
+    else setApprovals([]);
+    if (accRes.status === 'fulfilled' && accRes.value) setAccounting(accRes.value);
+    else setAccounting(null);
+    if (tgtRes.status === 'fulfilled' && tgtRes.value) setTargetsBundle(tgtRes.value);
+    else setTargetsBundle(null);
+  }, [user, online, can]);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await apiFetch<{ user: UserSession | null; settings?: TenantSettings }>('/api/auth/me');
+        if (!active) return;
+        if (res.user) {
+          setUser(res.user);
+          if (res.settings) setSettings(res.settings);
+          return;
+        }
+        let loggedOut = false;
+        try {
+          loggedOut = window.sessionStorage.getItem('orvex_logged_out') === '1';
+        } catch {
+          loggedOut = false;
+        }
+        if (!loggedOut) {
+          const demo = await apiFetch<{ token: string; user: UserSession; settings: TenantSettings }>('/api/auth/demo-switch', {
+            method: 'POST',
+            body: JSON.stringify({ roleKey: 'owner' }),
+          });
+          if (!active) return;
+          if (demo?.user) {
+            setAuthToken(demo.token);
+            setUser(demo.user);
+            if (demo.settings) setSettings(demo.settings);
+          }
+        }
+      } catch {
+        // Fallback smoothly to auth view
+      } finally {
+        if (active) setBooting(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (user) refreshAll();
+  }, [user, refreshAll]);
+
+  const scannedTenantRef = useRef<string>('');
+  useEffect(() => {
+    if (!user || !online || user.roleKey === 'platform') return;
+    if (scannedTenantRef.current === `${user.tenantId}:${user.id}`) return;
+    scannedTenantRef.current = `${user.tenantId}:${user.id}`;
+    apiFetch<{ created: number }>('/api/notifications/scan', { method: 'POST' })
+      .then((res) => {
+        if (res.created > 0) refreshAll();
+      })
+      .catch(() => undefined);
+  }, [user, online, refreshAll]);
+
+  const runSync = useCallback(async () => {
+    if (!user) return;
+    try {
+      if (online) {
+        const res = await syncPendingOutbox(user.tenantId);
+        if (res.synced > 0) notify(`تمت مزامنة ${res.synced} عملية معلقة بنجاح`, 'ok');
+        if (res.conflicts > 0) notify(`يوجد ${res.conflicts} تعارض يحتاج مراجعة في ORV-119`, 'warn');
+      }
+      await refreshAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'تعذر مزامنة البيانات حالياً', 'warn');
+    }
+  }, [user, online, notify, refreshAll]);
+
+  useEffect(() => {
+    if (online && user) runSync();
+  }, [online, user, runSync]);
+
+  const postDoc = useCallback(
+    async (payload: Record<string, unknown>, label?: string) => {
+      if (!user) throw new Error('غير مسجل');
+      const res = await apiFetch<Record<string, unknown>>('/api/docs/post', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        tenantId: user.tenantId,
+        offlineLabel: label,
+      });
+      if (res.queuedOffline) {
+        setOutbox(await listOutbox(user.tenantId));
+        notify('تم حفظ العملية في طابور العمل دون اتصال وستتم مزامنتها تلقائياً', 'warn');
+        return res;
+      }
+      if (res.pendingApproval) {
+        await refreshAll();
+        notify('تم إرسال العملية لمركز اعتمادات العهدة (ORV-063)', 'warn');
+        return res;
+      }
+      await refreshAll();
+      notify('تم اعتماد وترحيل المستند بنجاح', 'ok');
+      return res;
+    },
+    [user, notify, refreshAll],
+  );
+
+  const saveDraft = useCallback(
+    async (payload: Record<string, unknown>, draftId?: string) => {
+      if (!user) throw new Error('غير مسجل');
+      const res = await apiFetch<Record<string, unknown>>(draftId ? `/api/docs/${draftId}` : '/api/docs/draft', {
+        method: draftId ? 'PUT' : 'POST',
+        body: JSON.stringify(payload),
+      });
+      await refreshAll();
+      notify(draftId ? 'تم تحديث المسودة (بدون أثر محاسبي)' : 'تم حفظ الفاتورة كمسودة قيد المراجعة', 'ok');
+      return res;
+    },
+    [user, notify, refreshAll],
+  );
+
+  const deleteDraft = useCallback(
+    async (docId: string) => {
+      if (!user) throw new Error('غير مسجل');
+      await apiFetch(`/api/docs/${docId}`, { method: 'DELETE' });
+      await refreshAll();
+      notify('تم حذف المسودة غير المرحلة بنجاح', 'ok');
+    },
+    [user, notify, refreshAll],
+  );
+
+  const switchAccount = useCallback(
+    async (email: string, password: string) => {
+      const resp = await apiFetch<{ token: string; user: UserSession; settings: TenantSettings }>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      });
+      try {
+        window.sessionStorage.removeItem('orvex_logged_out');
+      } catch {
+        // Ignore
+      }
+      setAuthToken(resp.token);
+      draftStore.current = {};
+      setHistoryStack([]);
+      setUser(resp.user);
+      setSettings(resp.settings);
+      setScreen('ORV-007');
+      setScreenParam(null);
+      notify(`تم التبديل إلى: ${resp.user.roleName}`, 'ok');
+    },
+    [notify],
+  );
+
+  const resetDemo = useCallback(async () => {
+    const resp = await apiFetch<{ token: string; user: UserSession; settings: TenantSettings }>('/api/auth/reset-demo', {
+      method: 'POST',
+    });
+    setAuthToken(resp.token);
+    draftStore.current = {};
+    setHistoryStack([]);
+    setUser(resp.user);
+    setSettings(resp.settings);
+    setScreen('ORV-007');
+    setScreenParam(null);
+    notify('تمت إعادة ضبط البيانات التجريبية بنجاح', 'ok');
+  }, [notify]);
+
+  const lockApp = useCallback(() => {
+    if (!user) return;
+    try {
+      const raw = window.localStorage.getItem(`orvex_lock_cfg_${user.id}`);
+      const parsed = raw ? (JSON.parse(raw) as { enabled?: boolean; pin?: string }) : null;
+      if (!parsed?.enabled || !parsed?.pin || parsed.pin.length < 4) {
+        notify('يرجى تعيين رمز قفل مكوّن من 4 أرقام أولاً من إعدادات الأمان.', 'warn');
+        return;
+      }
+      setPinEntry('');
+      setPinError('');
+      setAppLocked(true);
+    } catch {
+      notify('يرجى تعيين رمز قفل مكوّن من 4 أرقام أولاً.', 'warn');
+    }
+  }, [user, notify]);
+
+  const logout = useCallback(async () => {
+    try {
+      window.sessionStorage.setItem('orvex_logged_out', '1');
+    } catch {
+      // Ignore
+    }
+    await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+    clearAuthToken();
+    draftStore.current = {};
+    setHistoryStack([]);
+    setAppLocked(false);
+    setUser(null);
+    setSettings(null);
+    setAuthScreen('ORV-002');
+  }, []);
+
+  const canGoBack = historyStack.length > 0 || screen !== 'ORV-007';
+  const previousCode = historyStack.length > 0 ? historyStack[historyStack.length - 1].screen : screen !== 'ORV-007' ? getParentScreen(screen) : null;
+
+  const navCtxValue = useMemo(() => {
+    const activeModule = getModuleForScreen(screen);
+    const prevCode = previousCode;
+    const prevTitle = prevCode ? getScreenDisplayName(prevCode, lang) : '';
+    return {
+      screen,
+      canGoBack,
+      previousCode: prevCode,
+      previousTitle: prevTitle,
+      activeModule,
+      isSubScreen: screen !== 'ORV-007',
+      goBack,
+      go: navigateTo,
+    };
+  }, [screen, canGoBack, previousCode, lang, goBack, navigateTo]);
+
+  if (booting) {
+    return (
+      <div className="min-h-dvh flex items-center justify-center bg-[var(--bg)] text-[var(--text)] px-6">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <OrvexLogo size={48} />
+          <div className="text-sm font-bold tracking-tight text-[var(--text)]">ORVEX · أورفكس</div>
+          <div className="text-xs text-[var(--text-muted)]">جاري تجهيز مساحة العمل...</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user || !settings) {
+    return (
+      <AuthViews
+        authScreen={authScreen}
+        setAuthScreen={setAuthScreen}
+        dark={dark}
+        setDark={setDark}
+        onAuthenticated={(u, s) => {
+          try {
+            window.sessionStorage.removeItem('orvex_logged_out');
+          } catch {
+            // Ignore
+          }
+          draftStore.current = {};
+          setHistoryStack([]);
+          setUser(u);
+          setSettings(s);
+          setScreen('ORV-007');
+          setScreenParam(null);
+        }}
+      />
+    );
+  }
+
+  const ctx: AppCtx = {
+    user,
+    settings,
+    lang,
+    dark,
+    themeMode,
+    online,
+    screen,
+    screenParam,
+    canGoBack,
+    previousScreen: previousCode,
+    draftStore,
+    outbox,
+    dashboard,
+    parties,
+    items,
+    categories,
+    units,
+    warehouses,
+    docs,
+    custodyList,
+    approvals,
+    accounting,
+    ops,
+    targetsBundle,
+    setLang,
+    setDark,
+    setThemeMode,
+    go: navigateTo,
+    goBack,
+    can,
+    notify,
+    refreshAll,
+    postDoc,
+    saveDraft,
+    deleteDraft,
+    runSync,
+    switchAccount,
+    resetDemo,
+    lockApp,
+    logout,
+  };
+
+  function renderCurrentScreen(): React.ReactNode {
+    if (!can(screen, 'view')) {
+      return (
+        <div className={`${cardCls} p-5 text-center space-y-2.5`}>
+          <ShieldAlert className="w-7 h-7 text-[var(--expense)] mx-auto" />
+          <div className="font-bold text-[15px] text-[var(--text)]">غير مصرح بعرض هذه الشاشة</div>
+          <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+            دورك الحالي ({user?.roleName}) لا يملك صلاحية العرض على هذه الوحدة.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1.5">
+            {canGoBack && (
+              <button type="button" onClick={() => ctx.goBack()} className={btnSecondary}>
+                رجوع للشاشة السابقة
+              </button>
+            )}
+            <button type="button" onClick={() => ctx.go('ORV-007')} className={btnPrimary}>
+              العودة إلى الرئيسية
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (screen === 'ORV-007') return <DashboardView ctx={ctx} />;
+    if (screen === 'ORV-010') return <NotificationsCenterView ctx={ctx} />;
+    if (['ORV-109', 'ORV-085', 'ORV-086', 'ORV-103'].includes(screen)) {
+      return <TargetsPerformanceViews ctx={ctx} />;
+    }
+
+    if (['ORV-130', 'ORV-131', 'ORV-132'].includes(screen)) {
+      return <SalesPurchasesViews ctx={{ ...ctx, screen: 'ORV-012' }} />;
+    }
+    if (screen === 'ORV-081') {
+      return <SettingsCenterView ctx={ctx} />;
+    }
+    const num = Number(screen.replace('ORV-', ''));
+    if ((num >= 12 && num <= 21) || (num >= 36 && num <= 41) || screen === 'ORV-062') {
+      return <SalesPurchasesViews ctx={ctx} />;
+    }
+    if ((num >= 22 && num <= 35) || (num >= 42 && num <= 57)) {
+      return <PartiesInventoryViews ctx={ctx} />;
+    }
+    if (num >= 58 && num <= 76) {
+      return <CustodyCashExpensesViews ctx={ctx} />;
+    }
+    if ((num >= 87 && num <= 105) || (num >= 121 && num <= 129)) {
+      return <AccountingReportsViews ctx={ctx} />;
+    }
+    if (screen === 'ORV-110') {
+      return <SettingsCenterView ctx={ctx} />;
+    }
+    if (['ORV-142', 'ORV-143', 'ORV-144', 'ORV-145', 'ORV-146'].includes(screen)) {
+      return <MobileUtilitiesViews ctx={ctx} />;
+    }
+    if (screen === 'ORV-147') {
+      return <RecurringTransactionsView ctx={ctx} />;
+    }
+    return <AdminOperationsViews ctx={ctx} />;
+  }
+
+  return (
+    <OrvexNavContext.Provider value={navCtxValue}>
+      <ShellLayout ctx={ctx}>
+        {toast && (
+          <div
+            role="status"
+            className={`fixed bottom-[calc(76px+env(safe-area-inset-bottom))] inset-x-3.5 mx-auto max-w-[402px] z-50 rounded-[var(--r-control)] border px-4 py-3 text-[13px] font-bold shadow-[var(--shadow-lg)] no-print orvex-sheet-enter ${
+              toast.tone === 'err'
+                ? 'bg-[var(--error-solid)] text-[var(--on-error)] border-[var(--error-solid)]'
+                : toast.tone === 'warn'
+                  ? 'bg-[var(--warning-solid)] text-[var(--on-warning)] border-[var(--warning-solid)]'
+                  : 'bg-[var(--success-solid)] text-[var(--on-success)] border-[var(--success-solid)]'
+            }`}
+          >
+            {toast.msg}
+          </div>
+        )}
+        {appLocked && (
+          <div className="fixed inset-0 z-[70] bg-[var(--bg)]/95 backdrop-blur-md flex items-center justify-center p-5 no-print">
+            <div className={`${cardCls} w-full max-w-[380px] p-5 space-y-4 text-center`}>
+              <div className="w-12 h-12 rounded-[var(--r-control)] bg-[var(--primary-soft)] text-[var(--pri)] inline-flex items-center justify-center mx-auto">
+                <Lock className="w-6 h-6" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="text-[16px] font-bold text-[var(--text)]">التطبيق مقفل</h2>
+                <p className="text-xs text-[var(--text-muted)]">
+                  أدخل رمز القفل السريع (PIN) لفتح حساب {user.name}
+                </p>
+              </div>
+              <form
+                className="space-y-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  try {
+                    const raw = window.localStorage.getItem(`orvex_lock_cfg_${user.id}`);
+                    const parsed = raw ? (JSON.parse(raw) as { pin?: string }) : null;
+                    if (parsed?.pin && pinEntry === parsed.pin) {
+                      setAppLocked(false);
+                      setPinEntry('');
+                      setPinError('');
+                    } else {
+                      setPinError('رمز القفل غير صحيح');
+                    }
+                  } catch {
+                    setPinError('تعذر التحقق من رمز القفل');
+                  }
+                }}
+              >
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  autoFocus
+                  value={pinEntry}
+                  onChange={(e) => {
+                    setPinEntry(e.target.value.replace(/\D/g, ''));
+                    setPinError('');
+                  }}
+                  placeholder="••••"
+                  className={`${inputCls} text-center font-mono-num text-lg tracking-[0.4em]`}
+                />
+                {pinError && <div className="text-xs font-semibold text-[var(--expense)]">{pinError}</div>}
+                <button type="submit" className={`${btnPrimary} w-full`}>
+                  فتح التطبيق
+                </button>
+              </form>
+              <button type="button" onClick={() => logout()} className={`${btnDanger} w-full text-xs`}>
+                تسجيل الخروج
+              </button>
+            </div>
+          </div>
+        )}
+        {renderCurrentScreen()}
+      </ShellLayout>
+    </OrvexNavContext.Provider>
+  );
+}

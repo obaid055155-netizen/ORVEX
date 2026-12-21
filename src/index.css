@@ -1,0 +1,287 @@
+@import "tailwindcss";
+@import "./theme/tokens.css";
+@custom-variant dark (&:where(.dark, .dark *, [data-m="dark"], [data-m="dark"] *));
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.55;
+    scroll-behavior: smooth;
+    scroll-padding-top: calc(64px + env(safe-area-inset-top));
+    scroll-padding-bottom: calc(96px + env(safe-area-inset-bottom));
+    -webkit-tap-highlight-color: transparent;
+    background-color: var(--bg);
+    color: var(--tx);
+  }
+
+  body {
+    background-color: var(--bg);
+    color: var(--tx);
+    font-family: var(--font-sans);
+    font-size: var(--fs-body);
+    font-weight: 400;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden;
+    overscroll-behavior-y: contain;
+    transition: background-color 0.25s ease, color 0.25s ease;
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
+
+  input,
+  select,
+  textarea,
+  button,
+  table {
+    font-family: inherit;
+  }
+
+  button,
+  a,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+
+  table,
+  td,
+  th,
+  input[type="number"] {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+  }
+
+  ::selection {
+    background-color: var(--brand-soft);
+    color: var(--tx);
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [role="button"]:focus-visible {
+    outline: 2px solid var(--pri);
+    outline-offset: 2px;
+  }
+}
+
+:root[data-m="dark"] body,
+.dark body {
+  letter-spacing: 0.005em;
+}
+
+.tabular-nums,
+.amt,
+.font-mono-num {
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+/* Single Master Eye toggle blurs all .amt values */
+.amt-hidden .amt {
+  filter: blur(8px);
+  user-select: none;
+  pointer-events: none;
+}
+
+.amt {
+  transition: filter 0.18s ease;
+}
+
+/* Official Petrol-Turquoise Hero Card */
+.orvex-hero {
+  background: var(--hero);
+  color: var(--herotx);
+  border-radius: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: var(--shadow-hero);
+  position: relative;
+  overflow: hidden;
+}
+
+.orvex-hero::before {
+  content: '';
+  position: absolute;
+  bottom: -52px;
+  right: -24px;
+  width: 210px;
+  height: 165px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(22, 140, 135, 0.30) 0%, rgba(18, 63, 67, 0.08) 62%, transparent 76%);
+  pointer-events: none;
+}
+
+.orvex-hero::after {
+  content: '';
+  position: absolute;
+  top: -58px;
+  left: -38px;
+  width: 185px;
+  height: 185px;
+  border-radius: 9999px;
+  background: var(--hero-glow);
+  filter: blur(2px);
+  pointer-events: none;
+}
+
+/* Interactive Turquoise / Petrol Gradient (Buttons & Active Tabs) */
+.orvex-pri-grad {
+  background: var(--pri-grad);
+  color: var(--onpri);
+  box-shadow: var(--shadow-button);
+}
+.orvex-pri-grad:hover {
+  background: var(--pri-grad-hover);
+}
+.orvex-pri-grad:active {
+  background: var(--pri-grad-hover);
+}
+
+/* Alert Strip */
+.orvex-alert-bar {
+  background: var(--alert-bg);
+  border: 1px solid var(--alert-bd);
+  color: var(--alert-tx);
+  border-radius: 14px;
+}
+
+/* Soft Banner Card */
+.orvex-banner-card {
+  background: var(--banner-bg);
+  border: 1px solid var(--banner-bd);
+  color: var(--banner-tx);
+  border-radius: 20px;
+  box-shadow: var(--sh);
+}
+
+/* Official Category Icon Tint */
+.orvex-cat-icon {
+  background: color-mix(in srgb, var(--cat-tint, var(--pri)) 14%, transparent);
+  color: var(--cat-tint, var(--pri));
+  border-radius: var(--r-tile);
+}
+
+/* Official Prominent Circular Bottom Center FAB */
+.orvex-nav-fab {
+  background: linear-gradient(180deg, #138B88 0%, #076165 100%);
+  color: var(--onpri);
+  border-radius: 9999px;
+  border: 5px solid var(--card);
+  box-shadow: var(--shadow-fab);
+  margin-top: -30px;
+}
+
+/* Financial & Accounting Data Tables */
+.orvex-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: var(--r-control);
+  border: 1px solid var(--bd);
+  background: var(--card);
+}
+
+.orvex-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.orvex-table thead th {
+  background: var(--surface-2);
+  color: var(--mu);
+  font-weight: 600;
+  font-size: 12px;
+  padding: 10px 12px;
+  text-align: start;
+  border-bottom: 1px solid var(--bd);
+  white-space: nowrap;
+}
+
+.orvex-table tbody td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--bd);
+  color: var(--tx);
+  vertical-align: middle;
+}
+
+.orvex-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.orvex-table tbody tr:hover {
+  background: color-mix(in srgb, var(--surface-2) 65%, transparent);
+}
+
+.orvex-table tfoot td,
+.orvex-table tr.orvex-table-total td {
+  background: var(--surface-2);
+  font-weight: 700;
+  color: var(--tx);
+  border-top: 2px solid var(--border-strong);
+  padding: 11px 12px;
+}
+
+/* Hide scrollbars cleanly on horizontal sub-tabs while keeping touch scroll */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes orvexFadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes orvexSheetUp {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.orvex-card-enter {
+  animation: orvexFadeSlideUp 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.orvex-sheet-enter {
+  animation: orvexSheetUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orvex-card-enter,
+  .orvex-sheet-enter {
+    animation: none;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: var(--print-bg) !important;
+    color: var(--print-ink) !important;
+  }
+}

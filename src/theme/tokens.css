@@ -1,0 +1,326 @@
+/* ==========================================================================
+   ORVEX | أورفكس — Official Petrol & Turquoise Unified Visual Identity Tokens
+   Single source of truth for Light & Dark modes, Typography, Radii & Shadows.
+   Default mode is ALWAYS Light (:root / data-m="light").
+   ========================================================================== */
+
+:root {
+  /* Typography Scale & Font Family (Local Cairo 400/500/600/700/800 + IBM Plex fallback) */
+  --font-sans: 'Cairo', 'IBM Plex Sans Arabic', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --fs-title: 23px;
+  --fs-section: 19px;
+  --fs-card: 15.5px;
+  --fs-body: 14.5px;
+  --fs-sub: 13px;
+  --fs-cap: 12px;
+  --fs-hero-num: 32px;
+  --fs-card-num: 21px;
+
+  /* Reference-Matched ORVEX Light Mode Palette */
+  --bg: #ECF6F5;
+  --card: #FFFFFF;
+  --bd: #DAEBE8;
+  --tx: #1C2F48;
+  --mu: #647684;
+  --pri: #0E7C7B;
+  --petrol: #065054;
+  --pri-grad: linear-gradient(135deg, #108986 0%, #065054 100%);
+  --pri-grad-hover: linear-gradient(135deg, #0D7A77 0%, #054246 100%);
+  --onpri: #FFFFFF;
+  --gold: #E27C18;
+  --ok: #158958;
+  --er: #D43B3B;
+  --wa: #E27C18;
+  --hero: linear-gradient(125deg, #034A4D 0%, #065F61 45%, #0D7C7B 82%, #138E8A 100%);
+  --herotx: #FFFFFF;
+  --sh: 0 4px 18px rgba(14, 58, 62, 0.06), 0 1px 3px rgba(14, 58, 62, 0.04);
+  --r: 18px;
+
+  /* Radii Scale */
+  --r-card: var(--r);
+  --r-control: 13px;
+  --r-tile: 13px;
+  --r-sm: 10px;
+  --r-xs: 8px;
+  --r-qa: 14px;
+  --r-fab: 9999px;
+  --r-sheet: 24px;
+  --r-chip: 99px;
+  --radius-card: var(--r);
+  --radius-control: var(--r-control);
+  --radius-tile: var(--r-tile);
+
+  /* Surfaces & Neutrals */
+  --surface: var(--card);
+  --surface-2: #E6F2F0;
+  --surface-hover: #DCECE9;
+  --surface-glass: rgba(255, 255, 255, 0.94);
+  --border: var(--bd);
+  --border-strong: #C3DDD9;
+  --text: var(--tx);
+  --text-muted: var(--mu);
+  --neutral: #647684;
+  --neutral-soft: rgba(100, 118, 132, 0.11);
+
+  /* Brand / Interactive Turquoise & Primary Petrol */
+  --primary: var(--pri);
+  --primary-solid: #0E7C7B;
+  --primary-hover: #065054;
+  --primary-soft: rgba(14, 124, 123, 0.11);
+  --on-primary: var(--onpri);
+
+  /* Secondary — Primary Petrol */
+  --secondary: #065054;
+  --secondary-solid: #065054;
+  --secondary-hover: #043E42;
+  --secondary-soft: rgba(6, 80, 84, 0.09);
+  --on-secondary: #FFFFFF;
+
+  /* Accent — Warm Amber */
+  --accent: #E27C18;
+  --accent-solid: #E27C18;
+  --accent-hover: #C46811;
+  --accent-soft: #FDF0E3;
+  --on-accent: #FFFFFF;
+
+  /* Semantic Status: Success & Profit (#158958) */
+  --success: var(--ok);
+  --success-solid: #158958;
+  --success-hover: #117048;
+  --success-soft: #E4F6EE;
+  --on-success: #FFFFFF;
+
+  /* Semantic Status: Warnings & Alerts (#E27C18) */
+  --warning: var(--wa);
+  --warning-solid: #E27C18;
+  --warning-hover: #C46811;
+  --warning-soft: #FDF0E3;
+  --warning-bd: rgba(226, 124, 24, 0.28);
+  --on-warning: #FFFFFF;
+
+  /* Semantic Status: Debt & Risk (#D43B3B) */
+  --error: var(--er);
+  --error-solid: #D43B3B;
+  --error-hover: #B82E2E;
+  --error-soft: #FDECEC;
+  --on-error: #FFFFFF;
+
+  /* Semantic Status: Info (Custody Teal-Blue #237894) */
+  --info: #237894;
+  --info-solid: #237894;
+  --info-hover: #1B5E75;
+  --info-soft: #E6F3F8;
+  --on-info: #FFFFFF;
+
+  /* Shadows & Elevations (Soft Ambient Floating) */
+  --focus-ring: rgba(14, 124, 123, 0.26);
+  --shadow-card: var(--sh);
+  --shadow-hero: 0 10px 26px rgba(4, 74, 77, 0.22);
+  --shadow-fab: 0 8px 20px rgba(7, 97, 101, 0.34);
+  --shadow-button: 0 4px 12px rgba(6, 80, 84, 0.18);
+  --shadow-sheet: 0 -6px 24px rgba(14, 58, 62, 0.08);
+  --shadow-drawer: 0 12px 32px rgba(14, 58, 62, 0.14);
+  --shadow-sm: 0 4px 14px rgba(14, 58, 62, 0.07), 0 1px 2px rgba(14, 58, 62, 0.04);
+  --shadow-lg: 0 10px 24px rgba(14, 58, 62, 0.10);
+
+  /* Hero Internal Accents */
+  --hero-chip-bg: #BCEAD9;
+  --hero-chip-tx: #0C4E42;
+  --hero-chip-up: #158958;
+  --hero-eye-bg: rgba(255, 255, 255, 0.14);
+  --hero-glow: rgba(38, 171, 165, 0.24);
+
+  /* Alert Strip */
+  --alert-bg: rgba(213, 240, 234, 0.88);
+  --alert-bd: #C4E5DD;
+  --alert-tx: #1C3444;
+  --alert-icon: #DE7826;
+
+  /* Background Flowing Aqua Ribbons */
+  --wave-1: #D4EFED;
+  --wave-2: #C2E8E5;
+  --wave-3: #B5E2DF;
+
+  /* Soft Banner Card */
+  --banner-bg: linear-gradient(135deg, #E2F4F2 0%, #C7E9E6 100%);
+  --banner-bd: #BCE1DD;
+  --banner-tx: #0E3E43;
+
+  /* Overlays & Printable Paper Tokens */
+  --backdrop: rgba(12, 34, 37, 0.48);
+  --backdrop-strong: rgba(12, 34, 37, 0.68);
+  --camera-bg: #0B191B;
+  --paper-bg: #FFFFFF;
+  --paper-ink: #1C2F48;
+  --paper-muted: #647684;
+  --paper-border: #DAEBE8;
+  --print-bg: #FFFFFF;
+  --print-ink: #1C2F48;
+
+  /* Official Brand Logo Tokens */
+  --logo-sq-top: #108986;
+  --logo-sq-bot: #065054;
+  --logo-disc-top: #FFFFFF;
+  --logo-disc-bot: #E5F0EC;
+  --logo-sector: #0E7C7B;
+  --logo-cut: #065054;
+  --logo-mask: #FFFFFF;
+
+  /* Category Card Tints */
+  --cat-sales: #158958;
+  --cat-customers: #237894;
+  --cat-purchases: #E27C18;
+  --cat-inventory: #0E7C7B;
+  --cat-accounting: #D43B3B;
+  --cat-reports: #065054;
+  --cat-custody: #0E7C7B;
+  --cat-activity: #1C2F48;
+  --cat-users: #237894;
+  --cat-settings: #647684;
+
+  /* Compatibility Aliases -> Single Theme Source */
+  --brand: var(--pri);
+  --brand-hover: var(--primary-hover);
+  --brand-soft: var(--primary-soft);
+  --accent-gold: var(--accent);
+  --accent-gold-soft: var(--accent-soft);
+  --income: var(--ok);
+  --income-soft: var(--success-soft);
+  --expense: var(--er);
+  --expense-soft: var(--error-soft);
+}
+
+:root[data-m="dark"],
+.dark {
+  /* Engineered ORVEX Dark Mode (Deep Petrol-Night #0B191B) */
+  --bg: #0B191B;
+  --card: #122628;
+  --bd: #214043;
+  --tx: #ECF4F2;
+  --mu: #95ABA8;
+  --pri: #26ABA5;
+  --petrol: #168C87;
+  --pri-grad: linear-gradient(135deg, #168C87 0%, #123F43 100%);
+  --pri-grad-hover: linear-gradient(135deg, #1B9E98 0%, #164C51 100%);
+  --onpri: #FFFFFF;
+  --gold: #E2A23B;
+  --ok: #34B886;
+  --er: #E56464;
+  --wa: #E2A23B;
+  --hero: linear-gradient(135deg, #0D2D30 0%, #123F43 48%, #156260 85%, #168C87 100%);
+  --herotx: #FFFFFF;
+  --sh: 0 6px 20px rgba(0, 0, 0, 0.35), 0 1px 3px rgba(0, 0, 0, 0.24);
+
+  /* Surfaces & Neutrals */
+  --surface: var(--card);
+  --surface-2: #173033;
+  --surface-hover: #1D3B3F;
+  --surface-glass: rgba(18, 38, 40, 0.94);
+  --border: var(--bd);
+  --border-strong: #2C5155;
+  --text: var(--tx);
+  --text-muted: var(--mu);
+  --neutral: #95ABA8;
+  --neutral-soft: rgba(149, 171, 168, 0.16);
+
+  /* Brand / Primary */
+  --primary: var(--pri);
+  --primary-solid: #168C87;
+  --primary-hover: #26ABA5;
+  --primary-soft: rgba(38, 171, 165, 0.16);
+  --on-primary: var(--onpri);
+
+  /* Secondary */
+  --secondary: #26ABA5;
+  --secondary-solid: #168C87;
+  --secondary-hover: #26ABA5;
+  --secondary-soft: rgba(38, 171, 165, 0.14);
+  --on-secondary: #FFFFFF;
+
+  /* Accent */
+  --accent: var(--gold);
+  --accent-solid: #B7791F;
+  --accent-hover: #E2A23B;
+  --accent-soft: rgba(226, 162, 59, 0.16);
+  --on-accent: #FFFFFF;
+
+  /* Semantic Status: Success */
+  --success: var(--ok);
+  --success-solid: #16845B;
+  --success-hover: #1D9B6C;
+  --success-soft: rgba(52, 184, 134, 0.16);
+  --on-success: #FFFFFF;
+
+  /* Semantic Status: Warning */
+  --warning: var(--wa);
+  --warning-solid: #B7791F;
+  --warning-hover: #CE8A27;
+  --warning-soft: rgba(226, 162, 59, 0.16);
+  --warning-bd: rgba(226, 162, 59, 0.36);
+  --on-warning: #FFFFFF;
+
+  /* Semantic Status: Error */
+  --error: var(--er);
+  --error-solid: #C43B3B;
+  --error-hover: #D64B4B;
+  --error-soft: rgba(229, 100, 100, 0.16);
+  --on-error: #FFFFFF;
+
+  /* Semantic Status: Info */
+  --info: #4BA3D9;
+  --info-solid: #1E6F8C;
+  --info-hover: #2786A8;
+  --info-soft: rgba(75, 163, 217, 0.16);
+  --on-info: #FFFFFF;
+
+  /* Elevation */
+  --focus-ring: rgba(38, 171, 165, 0.40);
+  --shadow-card: var(--sh);
+  --shadow-hero: 0 12px 28px rgba(0, 0, 0, 0.45);
+  --shadow-fab: 0 8px 22px rgba(22, 140, 135, 0.45);
+  --shadow-button: 0 4px 14px rgba(0, 0, 0, 0.32);
+  --shadow-sheet: 0 -10px 32px rgba(0, 0, 0, 0.54);
+  --shadow-drawer: 0 14px 36px rgba(0, 0, 0, 0.58);
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.28);
+  --shadow-lg: 0 10px 26px rgba(0, 0, 0, 0.46);
+
+  /* Hero Internal Accents */
+  --hero-chip-bg: rgba(38, 171, 165, 0.20);
+  --hero-chip-tx: #ECF4F2;
+  --hero-chip-up: #5CD4CE;
+  --hero-eye-bg: rgba(255, 255, 255, 0.12);
+  --hero-glow: rgba(38, 171, 165, 0.16);
+
+  /* Alert Strip */
+  --alert-bg: #152D30;
+  --alert-bd: #24474A;
+  --alert-tx: #ECF4F2;
+  --alert-icon: #E2A23B;
+
+  /* Restrained Subtle Background Accents */
+  --wave-1: rgba(38, 171, 165, 0.05);
+  --wave-2: rgba(18, 63, 67, 0.08);
+  --wave-3: rgba(22, 140, 135, 0.05);
+
+  /* Soft Banner Card */
+  --banner-bg: linear-gradient(135deg, #163336 0%, #132A2D 100%);
+  --banner-bd: #24474A;
+  --banner-tx: #ECF4F2;
+
+  /* Overlays */
+  --backdrop: rgba(4, 11, 12, 0.72);
+  --backdrop-strong: rgba(4, 11, 12, 0.86);
+  --camera-bg: #071213;
+
+  /* Brighter category icons in Dark */
+  --cat-sales: #34B886;
+  --cat-customers: #4BA3D9;
+  --cat-purchases: #E2A23B;
+  --cat-inventory: #26ABA5;
+  --cat-accounting: #E56464;
+  --cat-reports: #6DC2BD;
+  --cat-custody: #26ABA5;
+  --cat-activity: #4BA3D9;
+  --cat-users: #5CD4CE;
+  --cat-settings: #95ABA8;
+}
