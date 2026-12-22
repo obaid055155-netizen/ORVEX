@@ -7,21 +7,21 @@
 :root {
   /* Typography Scale & Font Family (Local Cairo 400/500/600/700/800 + IBM Plex fallback) */
   --font-sans: 'Cairo', 'IBM Plex Sans Arabic', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --fs-title: 23px;
-  --fs-section: 19px;
-  --fs-card: 15.5px;
-  --fs-body: 14.5px;
-  --fs-sub: 13px;
-  --fs-cap: 12px;
-  --fs-hero-num: 32px;
-  --fs-card-num: 21px;
+  --fs-title: 25px;
+  --fs-section: 20px;
+  --fs-card: 16.5px;
+  --fs-body: 15.5px;
+  --fs-sub: 14px;
+  --fs-cap: 13px;
+  --fs-hero-num: 34px;
+  --fs-card-num: 22px;
 
   /* Reference-Matched ORVEX Light Mode Palette */
-  --bg: #ECF6F5;
+  --bg: #EEF6F5;
   --card: #FFFFFF;
-  --bd: #DAEBE8;
-  --tx: #1C2F48;
-  --mu: #647684;
+  --bd: #D6E7E4;
+  --tx: #14263B;
+  --mu: #4B5E6B;
   --pri: #0E7C7B;
   --petrol: #065054;
   --pri-grad: linear-gradient(135deg, #108986 0%, #065054 100%);
@@ -196,8 +196,8 @@
   --bg: #0B191B;
   --card: #122628;
   --bd: #214043;
-  --tx: #ECF4F2;
-  --mu: #95ABA8;
+  --tx: #F0F6F5;
+  --mu: #A3B8B5;
   --pri: #26ABA5;
   --petrol: #168C87;
   --pri-grad: linear-gradient(135deg, #168C87 0%, #123F43 100%);

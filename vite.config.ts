@@ -12,15 +12,16 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: ['icon.svg', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
           name: 'ORVEX | أورفكس',
           short_name: 'ORVEX',
-          description: 'منصة أورفكس المتكاملة لإدارة الأعمال والمحاسبة والتشغيل والمخزون والعهدة ونقاط البيع.',
-          theme_color: '#C2410C',
-          background_color: '#FBF3E8',
+          description: 'منصة أورفكس لإدارة الأعمال والمحاسبة والتشغيل والمخزون والعهدة والفواتير على الجوال.',
+          theme_color: '#0D6E6E',
+          background_color: '#ECF6F5',
           display: 'standalone',
+          orientation: 'portrait',
           start_url: '/',
           scope: '/',
           dir: 'rtl',
@@ -37,8 +38,7 @@ export default defineConfig(() => {
           navigateFallbackDenylist: [/^\/api\//, /^\/docs\//],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like
@@ -51,8 +51,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -62,7 +62,7 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {

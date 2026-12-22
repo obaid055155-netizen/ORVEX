@@ -3,7 +3,7 @@ import { Eye, EyeOff, Plus, Trash2, UserPlus, Users } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
 import type { PermissionAction, PermissionMap } from '../shared/types';
-import { ConfirmSheet, ToggleSwitch, btnPrimary, btnSecondary, cardCls, inputCls } from './UiPrimitives';
+import { ConfirmSheet, ToggleSwitch, btnPrimary, btnSecondary, cardCls, inputCls, listGroupCls } from './UiPrimitives';
 
 interface WorkerFlags {
   sales: boolean;
@@ -39,6 +39,7 @@ const WORKER_PERM_GROUPS: Array<{
       'ORV-024': ['view'],
       'ORV-026': ['view', 'add', 'post'],
       'ORV-027': ['view'],
+      'ORV-109': ['view'],
       'ORV-142': ['view'],
     },
   },
@@ -89,6 +90,7 @@ const WORKER_PERM_GROUPS: Array<{
       'ORV-062': ['view', 'add', 'post'],
       'ORV-065': ['view'],
       'ORV-066': ['view'],
+      'ORV-109': ['view'],
     },
   },
 ];
@@ -248,8 +250,8 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
         <div className="flex items-center gap-2 min-w-0">
           <Users className="w-4 h-4 text-[var(--brand)] shrink-0" />
           <div className="min-w-0">
-            <div className="text-xs font-bold text-[var(--text)]">فريق العمل / إضافة عامل</div>
-            <div className="text-[11px] text-[var(--text-muted)]">
+            <div className="text-[15.5px] font-extrabold text-[var(--text)]">فريق العمل / إضافة عامل</div>
+            <div className="text-[12.5px] font-medium text-[var(--text-muted)]">
               {workers.length === 0 ? 'تعمل حالياً بمفردك كمالك للمنشأة' : `${workers.length} عامل مسجل بصلاحيات محددة`}
             </div>
           </div>
@@ -257,7 +259,7 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
         <button
           type="button"
           onClick={() => setFormOpen((v) => !v)}
-          className={`${formOpen ? btnSecondary : btnPrimary} min-h-[40px] px-3 text-xs shrink-0`}
+          className={`${formOpen ? btnSecondary : btnPrimary} min-h-[44px] px-3.5 text-[13.5px] font-bold shrink-0`}
         >
           <Plus className="w-4 h-4" />
           <span>{formOpen ? 'إخفاء' : 'إضافة عامل'}</span>
@@ -271,7 +273,7 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
             <span>بيانات العامل الجديد</span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 gap-2.5">
             <label className="block space-y-1 text-xs">
               <span className="font-semibold text-[var(--text)]">اسم العامل</span>
               <input
@@ -321,13 +323,13 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
           </div>
 
           <div className="pt-1 space-y-2">
-            <div className="text-[11.5px] font-bold text-[var(--text)]">صلاحيات العامل</div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="text-[13.5px] font-bold text-[var(--text)]">صلاحيات العامل</div>
+            <div className={listGroupCls}>
               {WORKER_PERM_GROUPS.map((grp) => (
-                <div key={grp.key} className="flex items-center justify-between gap-3 rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5">
+                <div key={grp.key} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                   <div className="min-w-0">
-                    <div className="text-xs font-bold text-[var(--text)]">{grp.label}</div>
-                    <div className="text-[10.5px] text-[var(--text-muted)] leading-snug">{grp.desc}</div>
+                    <div className="text-[14px] font-bold text-[var(--text)]">{grp.label}</div>
+                    <div className="text-[12.5px] font-medium text-[var(--text-muted)] leading-snug">{grp.desc}</div>
                   </div>
                   <SimpleToggle
                     label={grp.label}
@@ -347,22 +349,22 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
       )}
 
       {workers.length > 0 && (
-        <div className="space-y-2.5">
+        <div className={listGroupCls}>
           {workers.map((w) => {
             const wf = readWorkerFlags(w.perms_json);
             const isActive = Boolean(w.active);
             const loginDisplay = w.phone || w.email;
             return (
-              <div key={w.id} className="rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/40 p-3 space-y-2.5">
+              <div key={w.id} className="px-3.5 py-3 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-xs font-bold text-[var(--text)] truncate">{w.name}</div>
-                    <div dir="ltr" className="text-[10.5px] font-mono-num text-[var(--text-muted)] truncate text-start">
+                    <div className="text-[15px] font-extrabold text-[var(--text)] truncate">{w.name}</div>
+                    <div dir="ltr" className="text-[12.5px] font-medium font-mono-num text-[var(--text-muted)] truncate text-start">
                       {loginDisplay}
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className={`text-[10.5px] font-bold ${isActive ? 'text-[var(--income)]' : 'text-[var(--text-muted)]'}`}>
+                    <span className={`text-[12.5px] font-bold ${isActive ? 'text-[var(--income)]' : 'text-[var(--text-muted)]'}`}>
                       {isActive ? 'مفعل' : 'موقوف'}
                     </span>
                     <SimpleToggle
@@ -376,7 +378,7 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
                       aria-label={`حذف ${w.name}`}
                       disabled={busyId === w.id}
                       onClick={() => setPendingDelete({ id: w.id, name: w.name })}
-                      className="w-8 h-8 rounded-[var(--r-sm)] inline-flex items-center justify-center text-[var(--expense)] active:bg-[var(--expense-soft)] cursor-pointer"
+                      className="w-10 h-10 min-w-[40px] min-h-[40px] rounded-[10px] inline-flex items-center justify-center text-[var(--expense)] active:bg-[var(--expense-soft)] cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -385,8 +387,8 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
 
                 <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[var(--border)]/70">
                   {WORKER_PERM_GROUPS.map((grp) => (
-                    <div key={grp.key} className="flex items-center justify-between gap-2 rounded-[var(--r-sm)] bg-[var(--surface)] border border-[var(--border)] px-2.5 py-2">
-                      <span className="text-[11px] font-semibold text-[var(--text)]">{grp.label}</span>
+                    <div key={grp.key} className="flex items-center justify-between gap-2 rounded-[var(--r-sm)] bg-[var(--surface-2)]/60 border border-[var(--border)] px-2.5 py-2">
+                      <span className="text-[12.5px] font-semibold text-[var(--text)]">{grp.label}</span>
                       <SimpleToggle
                         label={`${grp.label} - ${w.name}`}
                         checked={wf[grp.key]}

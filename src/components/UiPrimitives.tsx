@@ -20,6 +20,12 @@ import { useOrvexNav } from '../lib/navContext';
 export const cardCls =
   'bg-[var(--card)] border border-[var(--bd)]/80 rounded-[var(--r)] shadow-[var(--sh)]';
 
+export const listGroupCls =
+  'bg-[var(--card)] border border-[var(--bd)]/85 rounded-[var(--r)] shadow-[var(--sh)] divide-y divide-[var(--bd)]/75 overflow-hidden';
+
+export const listRowCls =
+  'px-3.5 py-3 min-h-[58px] flex items-center justify-between gap-2.5 text-start transition-colors hover:bg-[var(--surface-2)]/35 active:bg-[var(--surface-2)]/70';
+
 const CURRENCY_CODE_SET = new Set([
   'SAR',
   'AED',
@@ -53,8 +59,8 @@ const CURRENCY_CODE_SET = new Set([
 export function FormattedMoneyValue({
   value,
   lang = 'ar',
-  numberClassName = 'text-[18px] font-bold tabular-nums tracking-tight leading-tight',
-  unitClassName = 'text-[0.62em] font-normal opacity-70 leading-none',
+  numberClassName = 'text-[18px] font-extrabold tabular-nums tracking-tight leading-tight',
+  unitClassName = 'text-[0.68em] font-semibold opacity-80 leading-none',
 }: {
   value: string;
   lang?: Lang;
@@ -86,22 +92,22 @@ export function FormattedMoneyValue({
 }
 
 export const inputCls =
-  'w-full min-h-[44px] sm:min-h-[46px] rounded-[var(--r-control)] border border-[var(--border-strong)] bg-[var(--surface-2)] px-3.5 py-2 text-[14.5px] font-normal leading-[1.5] text-[var(--tx)] placeholder:text-[var(--mu)] focus:border-[var(--pri)] focus:bg-[var(--card)] focus:outline-none focus:ring-2 focus:ring-[var(--focus-ring)] transition-colors duration-150';
+  'w-full min-h-[46px] rounded-[13px] border border-[var(--border-strong)] bg-[var(--surface-2)] px-3.5 py-2.5 text-[15px] font-medium leading-[1.5] text-[var(--tx)] placeholder:text-[var(--mu)] focus:border-[var(--pri)] focus:bg-[var(--card)] focus:outline-none focus:ring-2 focus:ring-[var(--focus-ring)] transition-all duration-150';
 
 export const btnPrimary =
-  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[46px] rounded-[var(--r-control)] orvex-pri-grad active:scale-[0.98] text-[var(--onpri)] px-4 py-2 text-[13px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-all duration-150';
+  'inline-flex items-center justify-center gap-2 min-h-[46px] rounded-[13px] orvex-pri-grad active:scale-[0.98] text-[var(--onpri)] px-4 py-2.5 text-[14px] font-bold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-all duration-150 shadow-[var(--shadow-sm)]';
 
 export const btnSecondary =
-  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[46px] rounded-[var(--r-control)] border border-[var(--border-strong)] bg-[var(--card)] hover:bg-[var(--surface-2)] active:bg-[var(--surface-2)] active:scale-[0.98] text-[var(--tx)] px-3.5 py-2 text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-all duration-150';
+  'inline-flex items-center justify-center gap-2 min-h-[46px] rounded-[13px] border border-[var(--border-strong)] bg-[var(--card)] hover:bg-[var(--surface-2)] active:bg-[var(--surface-2)] active:scale-[0.98] text-[var(--tx)] px-4 py-2.5 text-[14px] font-bold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-all duration-150 shadow-[var(--shadow-sm)]';
 
 export const btnDanger =
-  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[46px] rounded-[var(--r-control)] bg-[var(--error-solid)] hover:bg-[var(--error-hover)] active:bg-[var(--error-hover)] active:scale-[0.98] text-[var(--on-error)] px-4 py-2 text-[13px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-all duration-150';
+  'inline-flex items-center justify-center gap-2 min-h-[46px] rounded-[13px] bg-[var(--error-solid)] hover:bg-[var(--error-hover)] active:bg-[var(--error-hover)] active:scale-[0.98] text-[var(--on-error)] px-4 py-2.5 text-[14px] font-bold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-all duration-150 shadow-[var(--shadow-sm)]';
 
 export const btnEmerald =
-  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[46px] rounded-[var(--r-control)] bg-[var(--success-solid)] hover:bg-[var(--success-hover)] active:bg-[var(--success-hover)] active:scale-[0.98] text-[var(--on-success)] px-4 py-2 text-[13px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-all duration-150';
+  'inline-flex items-center justify-center gap-2 min-h-[46px] rounded-[13px] bg-[var(--success-solid)] hover:bg-[var(--success-hover)] active:bg-[var(--success-hover)] active:scale-[0.98] text-[var(--on-success)] px-4 py-2.5 text-[14px] font-bold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-all duration-150 shadow-[var(--shadow-sm)]';
 
 export const btnGold =
-  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[46px] rounded-[var(--r-control)] bg-[var(--warning-solid)] hover:bg-[var(--warning-hover)] active:bg-[var(--warning-hover)] active:scale-[0.98] text-[var(--on-warning)] px-4 py-2 text-[13px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-all duration-150';
+  'inline-flex items-center justify-center gap-2 min-h-[46px] rounded-[13px] bg-[var(--warning-solid)] hover:bg-[var(--warning-hover)] active:bg-[var(--warning-hover)] active:scale-[0.98] text-[var(--on-warning)] px-4 py-2.5 text-[14px] font-bold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-all duration-150 shadow-[var(--shadow-sm)]';
 
 export type SemanticTone = 'brand' | 'secondary' | 'income' | 'expense' | 'warning' | 'info' | 'gold' | 'neutral';
 
@@ -152,8 +158,8 @@ export function SectionHeader({
           </span>
         )}
         <div className="min-w-0 flex-1">
-          <h2 className="text-[20px] font-semibold text-[var(--tx)] leading-[1.35]">{title}</h2>
-          {subtitle && <p className="text-[13px] font-normal text-[var(--mu)] mt-0.5 leading-[1.5]">{subtitle}</p>}
+          <h2 className="text-[20px] font-extrabold text-[var(--tx)] leading-[1.35]">{title}</h2>
+          {subtitle && <p className="text-[13.5px] font-medium text-[var(--mu)] mt-0.5 leading-[1.5]">{subtitle}</p>}
         </div>
       </div>
       {action && <div className="shrink-0">{action}</div>}
@@ -173,7 +179,7 @@ export function Chip({
   const t = TONE_COLOR_MAP[tone];
   return (
     <span
-      className={`inline-flex items-center justify-center rounded-[var(--r-chip)] px-2.5 py-0.5 text-[12px] font-medium leading-[1.4] ${t.bgSoft} ${t.text} ${className}`}
+      className={`inline-flex items-center justify-center rounded-[var(--r-chip)] px-2.5 py-0.5 text-[12.5px] font-semibold leading-[1.4] ${t.bgSoft} ${t.text} ${className}`}
     >
       {label}
     </span>
@@ -223,14 +229,14 @@ export function QuickAction({
       type="button"
       style={{ animationDelay: `${delayMs}ms` }}
       onClick={onClick}
-      className="min-h-[48px] flex flex-col items-center justify-start gap-2 text-center cursor-pointer transition-transform duration-150 active:scale-[0.95] orvex-card-enter"
+      className="min-h-[48px] flex flex-col items-center justify-start gap-1.5 text-center cursor-pointer transition-transform duration-150 active:scale-[0.95] orvex-card-enter"
     >
       <span
-        className={`w-14 h-14 rounded-[var(--r-qa)] bg-[var(--card)] border border-[var(--bd)] shadow-[var(--sh)] inline-flex items-center justify-center shrink-0 ${t.text}`}
+        className={`w-12 h-12 rounded-[15px] bg-[var(--card)] border border-[var(--bd)] shadow-[var(--sh)] inline-flex items-center justify-center shrink-0 ${t.text}`}
       >
         {icon}
       </span>
-      <span className="text-[12px] font-medium text-[var(--tx)] leading-[1.4]">{label}</span>
+      <span className="text-[12.5px] font-bold text-[var(--tx)] leading-[1.3]">{label}</span>
     </button>
   );
 }
@@ -293,7 +299,7 @@ export function StatCard({
         </div>
       </div>
 
-      {sub && <div className="text-[12px] font-normal leading-[1.45] text-[var(--mu)]">{sub}</div>}
+      {sub && <div className="text-[12.5px] font-medium leading-[1.45] text-[var(--mu)]">{sub}</div>}
     </div>
   );
 }
@@ -351,10 +357,10 @@ export function ModuleCard({
           }
         }}
         style={tintStyle}
-        className={`${cardCls} relative p-3.5 h-full min-h-[104px] min-w-0 flex flex-col justify-between gap-2.5 text-start cursor-pointer select-none active:border-[var(--pri)] active:scale-[0.98] transition-all duration-150 ${className}`}
+        className={`${cardCls} relative px-3 py-2.5 h-full min-h-[84px] min-w-0 flex flex-col justify-between gap-2 text-start cursor-pointer select-none active:border-[var(--pri)] active:scale-[0.98] transition-all duration-150 ${className}`}
       >
-        <div className="flex items-start justify-between gap-2">
-          <span className={`w-10 h-10 inline-flex items-center justify-center shrink-0 ${catCssVar ? 'orvex-cat-icon' : `${t.bgSoft} ${t.text} rounded-[var(--r-tile)]`}`}>
+        <div className="flex items-center justify-between gap-2">
+          <span className={`w-8 h-8 rounded-[10px] inline-flex items-center justify-center shrink-0 ${catCssVar ? 'orvex-cat-icon' : `${t.bgSoft} ${t.text}`}`}>
             {icon}
           </span>
           {hasSubMenu && onOpenMenu && (
@@ -366,16 +372,16 @@ export function ModuleCard({
                 onOpenMenu();
               }}
               aria-label={`قائمة ${title}`}
-              className="w-8 h-8 rounded-[var(--r-xs)] text-[var(--mu)] active:bg-[var(--surface-2)] active:text-[var(--pri)] inline-flex items-center justify-center cursor-pointer transition-colors"
+              className="w-8 h-8 rounded-[10px] text-[var(--mu)] hover:bg-[var(--surface-2)] active:bg-[var(--surface-2)] active:text-[var(--pri)] inline-flex items-center justify-center cursor-pointer transition-colors -me-1"
             >
               <DirChevron className="w-4 h-4" />
             </button>
           )}
         </div>
         <div className="min-w-0">
-          <h3 className="text-[16px] font-semibold text-[var(--tx)] leading-[1.35]">{title}</h3>
+          <h3 className="text-[14.5px] font-bold text-[var(--tx)] leading-[1.3] truncate">{title}</h3>
           {caption && (
-            <p className="text-[12px] text-[var(--mu)] font-normal leading-[1.45] mt-0.5 line-clamp-1">{caption}</p>
+            <p className="text-[12px] text-[var(--mu)] font-medium leading-[1.35] mt-0.5 truncate">{caption}</p>
           )}
         </div>
       </div>
@@ -403,9 +409,9 @@ export function ModuleCard({
             {icon}
           </span>
           <div className="min-w-0 flex-1">
-            <h3 className="text-[16px] font-semibold text-[var(--tx)] leading-[1.35]">{title}</h3>
+            <h3 className="text-[16px] font-bold text-[var(--tx)] leading-[1.35]">{title}</h3>
             {caption && (
-              <div className="text-[12px] font-normal text-[var(--mu)] leading-[1.45] mt-0.5">{masked ? '••••' : caption}</div>
+              <div className="text-[12.5px] font-medium text-[var(--mu)] leading-[1.45] mt-0.5">{masked ? '••••' : caption}</div>
             )}
           </div>
         </div>
@@ -492,7 +498,7 @@ export function ModuleCard({
               )}
             </div>
           ) : (
-            <span className="text-[12px] font-normal text-[var(--mu)] leading-[1.45]">{masked ? '••••' : caption}</span>
+            <span className="text-[12.5px] font-medium text-[var(--mu)] leading-[1.45]">{masked ? '••••' : caption}</span>
           )}
         </div>
       )}
@@ -532,14 +538,14 @@ export function AlertItem({
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-start justify-between gap-2 min-w-0">
-          <span className="font-bold text-[12.5px] text-[var(--tx)] leading-snug">{title}</span>
+          <span className="font-bold text-[14px] text-[var(--tx)] leading-snug">{title}</span>
           {dateLabel && (
-            <span dir="ltr" className="text-[11px] tabular-nums text-[var(--mu)] shrink-0">
+            <span dir="ltr" className="text-[12px] font-medium tabular-nums text-[var(--mu)] shrink-0">
               {dateLabel}
             </span>
           )}
         </div>
-        <div className="text-[11.5px] text-[var(--mu)] mt-0.5 leading-snug">{detail}</div>
+        <div className="text-[12.5px] font-medium text-[var(--mu)] mt-0.5 leading-snug">{detail}</div>
       </div>
     </button>
   );
@@ -563,8 +569,6 @@ export function OrvexLogo({
 }) {
   const rawUid = useId().replace(/:/g, '');
   const gradId = `orv_g_${rawUid}`;
-  const maskId = `orv_m_${rawUid}`;
-  const clipId = `orv_c_${rawUid}`;
   const sqId = `orv_s_${rawUid}`;
   const hasCustom = Boolean(logoDataUrl && logoDataUrl.startsWith('data:image/'));
 
@@ -679,33 +683,33 @@ export function ScreenHeader({
       {!hasUnifiedTopBar && (
         <div className="min-w-0">
           {showBack && (
-            <div className="mb-1.5 flex items-center gap-1.5 no-print">
+            <div className="mb-2 flex items-center gap-2 no-print">
               <button
                 type="button"
                 data-testid="screen-back-btn"
                 onClick={() => (onBack ? onBack() : nav?.goBack())}
-                className="inline-flex items-center gap-1.5 min-h-[44px] px-3 py-1 rounded-[var(--r-tile)] border border-[var(--bd)] bg-[var(--card)] shadow-[var(--shadow-sm)] active:border-[var(--pri)] text-[13px] font-medium text-[var(--tx)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                className="inline-flex items-center gap-2 min-h-[44px] px-3.5 py-1.5 rounded-[12px] border border-[var(--bd)] bg-[var(--card)] shadow-[var(--shadow-sm)] active:border-[var(--pri)] text-[13px] font-bold text-[var(--tx)] whitespace-nowrap shrink-0 cursor-pointer transition-colors active:scale-95"
               >
-                <BackIcon className="w-3.5 h-3.5 text-[var(--pri)]" />
+                <BackIcon className="w-4 h-4 text-[var(--pri)]" strokeWidth={2.2} />
                 <span>{lang === 'ar' ? 'رجوع' : 'Back'}</span>
                 {nav?.previousTitle && (
-                  <span className="text-[var(--mu)] font-normal">
+                  <span className="text-[var(--mu)] font-medium text-[12px]">
                     · {nav.previousTitle}
                   </span>
                 )}
               </button>
             </div>
           )}
-          <h1 className="text-[24px] font-bold text-[var(--tx)] tracking-tight leading-[1.3] text-balance" title={backDest}>
+          <h1 className="text-[25px] font-extrabold text-[var(--tx)] tracking-tight leading-[1.3] text-balance" title={backDest}>
             {title}
           </h1>
-          {goal && <p className="text-[13px] font-normal text-[var(--mu)] mt-1 leading-[1.5]">{goal}</p>}
+          {goal && <p className="text-[14px] font-medium text-[var(--mu)] mt-1 leading-[1.5]">{goal}</p>}
         </div>
       )}
       {hasUnifiedTopBar && goal && (
-        <p className="text-[12.5px] font-normal text-[var(--mu)] leading-[1.45] px-0.5">{goal}</p>
+        <p className="text-[14px] font-medium text-[var(--mu)] leading-[1.5] px-0.5">{goal}</p>
       )}
-      {actions && <div className="flex flex-wrap items-center gap-1.5 shrink-0">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2 shrink-0 pt-0.5">{actions}</div>}
     </div>
   );
 }
@@ -728,8 +732,8 @@ export function SectionTabs({
 }) {
   if (tabs.length === 0) return null;
   return (
-    <div className="no-print mb-1 w-full max-w-full min-w-0">
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 w-full max-w-full min-w-0">
+    <div className="no-print mb-1.5 w-full max-w-full min-w-0">
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1 w-full max-w-full min-w-0 px-0.5">
         {tabs.map((tab) => {
           const active = tab.id === activeId;
           return (
@@ -737,16 +741,16 @@ export function SectionTabs({
               key={tab.id}
               type="button"
               onClick={() => onSelect(tab.id)}
-              className={`inline-flex items-center gap-1.5 min-h-[48px] px-3.5 py-1.5 rounded-[var(--r-tile)] text-[13px] whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.97] cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-[12px] text-[13.5px] whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.97] cursor-pointer shadow-[var(--shadow-sm)] ${
                 active
-                  ? 'orvex-pri-grad font-semibold'
-                  : 'bg-[var(--card)] border border-[var(--bd)] shadow-[var(--shadow-sm)] text-[var(--mu)] active:text-[var(--tx)] font-medium'
+                  ? 'orvex-pri-grad font-extrabold text-[var(--onpri)]'
+                  : 'bg-[var(--card)] border border-[var(--bd)] text-[var(--tx)]/80 active:text-[var(--tx)] font-bold hover:border-[var(--pri)]/40'
               }`}
             >
               {tab.icon}
               <span>{tab.label}</span>
               {typeof tab.count === 'number' && (
-                <span className={`tabular-nums text-[12px] font-normal ${active ? 'opacity-90' : 'text-[var(--mu)]'}`}>
+                <span className={`tabular-nums text-[12.5px] font-bold ${active ? 'opacity-90' : 'text-[var(--pri)]'}`}>
                   ({tab.count})
                 </span>
               )}
@@ -835,21 +839,21 @@ export function EyeMetricCard({
       </div>
 
       <div onClick={onClick} className={`min-w-0 space-y-0.5 ${onClick ? 'cursor-pointer' : ''}`}>
-        <div className="text-[11.5px] font-medium text-[var(--mu)] leading-snug min-w-0">{label}</div>
+        <div className="text-[12.5px] font-semibold text-[var(--mu)] leading-snug min-w-0">{label}</div>
         <div className={`min-w-0 amt ${semantic.text}`}>
           {masked ? (
-            <span className="text-[15px] font-bold tracking-widest">••••••</span>
+            <span className="text-[15.5px] font-extrabold tracking-widest">••••••</span>
           ) : (
             <FormattedMoneyValue
               value={value}
-              numberClassName="text-[16px] font-bold tabular-nums tracking-tight leading-tight"
+              numberClassName="text-[17px] font-extrabold tabular-nums tracking-tight leading-tight"
             />
           )}
         </div>
       </div>
 
       {sub ? (
-        <div className="text-[10.5px] leading-snug text-[var(--mu)] min-w-0">{sub}</div>
+        <div className="text-[12px] font-medium leading-snug text-[var(--mu)] min-w-0">{sub}</div>
       ) : (
         <div className="h-0.5" />
       )}
@@ -909,9 +913,9 @@ export function CollapsibleSection({
               </span>
             )}
             <div className="min-w-0 flex-1">
-              <h2 className="font-semibold text-[20px] text-[var(--tx)] leading-[1.35]">{title}</h2>
+              <h2 className="font-bold text-[20px] text-[var(--tx)] leading-[1.35]">{title}</h2>
               {!collapsed && subtitle && (
-                <p className="text-[12px] font-normal text-[var(--mu)] mt-0.5 leading-[1.45]">{subtitle}</p>
+                <p className="text-[13px] font-medium text-[var(--mu)] mt-0.5 leading-[1.45]">{subtitle}</p>
               )}
             </div>
           </div>
@@ -995,32 +999,32 @@ export function BottomSheet({
         className={`w-full ${wide ? 'max-w-[460px]' : 'max-w-[440px]'} bg-[var(--card)] border-t border-x border-[var(--border-strong)] rounded-t-[var(--r-sheet)] shadow-[var(--shadow-sheet)] max-h-[90dvh] flex flex-col overflow-hidden orvex-sheet-enter`}
       >
         {/* Mobile Drag Handle */}
-        <div className="flex justify-center pt-2.5 pb-1 shrink-0">
-          <span className="w-11 h-1.5 rounded-[var(--r-chip)] bg-[var(--bd)]" />
+        <div className="flex justify-center pt-3 pb-1.5 shrink-0">
+          <span className="w-12 h-1.5 rounded-full bg-[var(--bd)]" />
         </div>
 
         {/* Header */}
-        <div className="flex items-start justify-between gap-2.5 px-4 sm:px-5 py-2.5 sm:py-3 border-b border-[var(--bd)] shrink-0">
+        <div className="flex items-start justify-between gap-2.5 px-4 py-2.5 border-b border-[var(--bd)] shrink-0">
           <div className="min-w-0 pt-0.5">
-            <h3 className="font-semibold text-[16px] text-[var(--tx)] leading-[1.4]">{title}</h3>
-            {subtitle && <p className="text-[13px] font-normal text-[var(--mu)] mt-0.5 leading-[1.5]">{subtitle}</p>}
+            <h3 className="font-bold text-[17px] text-[var(--tx)] leading-[1.4]">{title}</h3>
+            {subtitle && <p className="text-[13.5px] font-medium text-[var(--mu)] mt-0.5 leading-[1.5]">{subtitle}</p>}
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="إغلاق"
-            className="min-w-[42px] min-h-[42px] inline-flex items-center justify-center rounded-[var(--r-tile)] text-[var(--mu)] hover:bg-[var(--surface-2)] active:bg-[var(--surface-2)] cursor-pointer shrink-0 transition-colors"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-[12px] text-[var(--mu)] hover:bg-[var(--surface-2)] active:bg-[var(--surface-2)] cursor-pointer shrink-0 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Scrollable Body */}
-        <div className={`p-4 sm:p-5 overflow-y-auto flex-1 ${!footer ? 'pb-[max(1.25rem,env(safe-area-inset-bottom))]' : ''}`}>{children}</div>
+        <div className={`p-4 overflow-y-auto flex-1 ${!footer ? 'pb-[max(1.25rem,env(safe-area-inset-bottom))]' : ''}`}>{children}</div>
 
         {/* Sticky Bottom Footer */}
         {footer && (
-          <div className="shrink-0 sticky bottom-0 bg-[var(--card)] border-t border-[var(--bd)] px-4 sm:px-5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-end gap-2">
+          <div className="shrink-0 sticky bottom-0 bg-[var(--card)]/98 backdrop-blur-md border-t border-[var(--bd)] px-4 py-3 pb-[max(0.85rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-end gap-2">
             {footer}
           </div>
         )}
@@ -1069,7 +1073,7 @@ export function ConfirmSheet({
         </div>
       }
     >
-      <p className="text-[13px] text-[var(--mu)] leading-relaxed">{message}</p>
+      <p className="text-[14px] font-medium text-[var(--mu)] leading-relaxed">{message}</p>
     </BottomSheet>
   );
 }
@@ -1096,7 +1100,7 @@ export function Modal({
 
 export function EmptyState({ text, action, bare = false }: { text: string; action?: React.ReactNode; bare?: boolean }) {
   return (
-    <div className={`${bare ? '' : cardCls} p-6 text-center text-[15px] font-normal text-[var(--mu)] flex flex-col items-center gap-2.5`}>
+    <div className={`${bare ? '' : cardCls} p-6 text-center text-[15px] font-medium text-[var(--mu)] flex flex-col items-center gap-2.5`}>
       <span className="w-11 h-11 rounded-[var(--r-control)] bg-[var(--surface-2)] text-[var(--mu)] inline-flex items-center justify-center">
         <Inbox className="w-5 h-5" />
       </span>

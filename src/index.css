@@ -5,7 +5,7 @@
 @layer base {
   html {
     font-family: var(--font-sans);
-    font-size: 15px;
+    font-size: 16px;
     line-height: 1.55;
     scroll-behavior: smooth;
     scroll-padding-top: calc(64px + env(safe-area-inset-top));
@@ -20,7 +20,7 @@
     color: var(--tx);
     font-family: var(--font-sans);
     font-size: var(--fs-body);
-    font-weight: 400;
+    font-weight: 500;
     line-height: 1.6;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -178,56 +178,6 @@
   border: 5px solid var(--card);
   box-shadow: var(--shadow-fab);
   margin-top: -30px;
-}
-
-/* Financial & Accounting Data Tables */
-.orvex-table-wrap {
-  width: 100%;
-  overflow-x: auto;
-  border-radius: var(--r-control);
-  border: 1px solid var(--bd);
-  background: var(--card);
-}
-
-.orvex-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-
-.orvex-table thead th {
-  background: var(--surface-2);
-  color: var(--mu);
-  font-weight: 600;
-  font-size: 12px;
-  padding: 10px 12px;
-  text-align: start;
-  border-bottom: 1px solid var(--bd);
-  white-space: nowrap;
-}
-
-.orvex-table tbody td {
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--bd);
-  color: var(--tx);
-  vertical-align: middle;
-}
-
-.orvex-table tbody tr:last-child td {
-  border-bottom: none;
-}
-
-.orvex-table tbody tr:hover {
-  background: color-mix(in srgb, var(--surface-2) 65%, transparent);
-}
-
-.orvex-table tfoot td,
-.orvex-table tr.orvex-table-total td {
-  background: var(--surface-2);
-  font-weight: 700;
-  color: var(--tx);
-  border-top: 2px solid var(--border-strong);
-  padding: 11px 12px;
 }
 
 /* Hide scrollbars cleanly on horizontal sub-tabs while keeping touch scroll */

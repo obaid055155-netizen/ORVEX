@@ -1,50 +1,22 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
-  Archive,
-  ArrowLeft,
-  ArrowRight,
   Banknote,
-  Barcode,
   Building2,
   CheckCircle2,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  Database,
-  FileText,
-  Fingerprint,
-  Globe,
-  Hash,
-  HelpCircle,
   Image as ImageIcon,
-  KeyRound,
-  Layers,
-  Lock,
-  MapPin,
-  Monitor,
-  Moon,
   Package,
-  Printer,
   RefreshCw,
-  Search,
   ShieldAlert,
   ShieldCheck,
-  ShoppingBag,
   ShoppingCart,
   Sliders,
-  Smartphone,
-  Sun,
   Trash2,
   Upload,
-  Users,
-  Volume2,
-  VolumeX,
-  Wallet,
-  Wrench,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
-import { ARAB_COUNTRIES, SCREEN_MAP } from '../shared/catalog';
+import { ARAB_COUNTRIES } from '../shared/catalog';
 import type { TenantSettings } from '../shared/types';
 import {
   OrvexLogo,
@@ -54,7 +26,9 @@ import {
   btnSecondary,
   cardCls,
   inputCls,
+  listGroupCls,
 } from './UiPrimitives';
+import { ModuleInternalNav } from './ModuleInternalNav';
 
 interface MaintenanceStats {
   itemCount: number;
@@ -69,6 +43,7 @@ interface MaintenanceStats {
 export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
   const canEditSettings = ctx.user.roleKey === 'owner';
   const [activeTab, setActiveTab] = useState<'all' | 'sales'>('all');
+  const [openSection, setOpenSection] = useState<'identity' | 'bank' | 'branding' | 'inventory' | 'maintenance' | null>('identity');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [maintenanceBusy, setMaintenanceBusy] = useState(false);
@@ -264,9 +239,19 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
   };
 
   const handleImageUpload = (file: File, onDone: (dataUrl: string) => void) => {
+    if (!file.type.startsWith('image/')) {
+      ctx.notify('يرجى اختيار ملف صورة صالح (PNG / JPEG / WebP).', 'err');
+      return;
+    }
     const reader = new FileReader();
+    reader.onerror = () => {
+      ctx.notify('تعذر قراءة ملف الصورة المختار.', 'err');
+    };
     reader.onload = () => {
       const img = new Image();
+      img.onerror = () => {
+        ctx.notify('ملف الصورة تالف أو غير مدعوم.', 'err');
+      };
       img.onload = () => {
         const maxDim = 256;
         const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
@@ -330,17 +315,63 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
       {/* ==================== TAB 1: كل الإعدادات (Screenshots 1, 4, 2) ==================== */}
       {activeTab === 'all' && (
         <div className="space-y-3">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
+          {/* Horizontal 2-Column Settings Sections Grid */}
+          <div className="grid grid-cols-2 gap-2" data-testid="settings-sections-grid">
+            {(
+              [
+                { id: 'identity' as const, label: 'بيانات المتجر', sub: sName || 'الهوية والعنوان', Icon: Building2 },
+                { id: 'bank' as const, label: 'الحساب البنكي', sub: sBankName || 'للفواتير وPDF', Icon: Banknote },
+                { id: 'branding' as const, label: 'الشعار والختم', sub: sLogoDataUrl || sStampDataUrl ? 'مرفوع' : 'طباعة رسمية', Icon: ImageIcon },
+                { id: 'inventory' as const, label: 'قواعد المخزون', sub: `تنبيه عند ${sMinStockAlertQty}`, Icon: Sliders },
+                { id: 'maintenance' as const, label: 'التفضيلات والصيانة', sub: 'الأصوات والمطابقة', Icon: ShieldCheck },
+              ]
+            ).map((sec, idx, arr) => {
+              const SecIcon = sec.Icon;
+              const active = (openSection || 'identity') === sec.id;
+              const isOddLast = arr.length % 2 === 1 && idx === arr.length - 1;
+              return (
+                <button
+                  key={sec.id}
+                  type="button"
+                  onClick={() => setOpenSection(sec.id)}
+                  className={`min-h-[58px] px-3 py-2.5 rounded-[14px] border text-start flex items-center gap-2 cursor-pointer transition-all active:scale-[0.98] min-w-0 ${
+                    isOddLast ? 'col-span-2' : ''
+                  } ${
+                    active
+                      ? 'border-[var(--brand)] bg-[var(--primary-soft)]/70 shadow-[var(--shadow-sm)]'
+                      : 'border-[var(--bd)] bg-[var(--card)] hover:border-[var(--brand)]/40'
+                  }`}
+                >
+                  <span
+                    className={`w-9 h-9 rounded-[10px] inline-flex items-center justify-center shrink-0 ${
+                      active ? 'orvex-pri-grad text-white' : 'bg-[var(--surface-2)] text-[var(--brand)]'
+                    }`}
+                  >
+                    <SecIcon className="w-[18px] h-[18px]" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[13.5px] font-extrabold text-[var(--text)] leading-tight truncate">{sec.label}</span>
+                    <span className="block text-[11.5px] font-medium text-[var(--text-muted)] leading-tight truncate mt-0.5">{sec.sub}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
           <div className="space-y-3">
           {/* Identity Card (Tax/Currency/Decimal live in ORV-112, Theme/Lang/PIN live in ORV-120, Team lives in ORV-080) */}
-          <div className={`${cardCls} p-4 space-y-3`}>
-            <div className="flex items-center justify-between text-xs font-bold text-[var(--text)] border-b border-[var(--border)] pb-2">
-              <span className="flex items-center gap-1.5">
-                <Building2 className="w-4 h-4 text-[var(--brand)]" />
-                <span>بيانات المتجر والهوية</span>
-              </span>
-              <span className="text-[11px] text-[var(--text-muted)] font-normal">تظهر على الفواتير</span>
+          {(openSection === 'identity' || openSection === null) && (
+          <div className={`${cardCls} overflow-hidden`}>
+            <div className="px-4 py-3 flex items-center gap-2.5">
+              <Building2 className="w-5 h-5 text-[var(--brand)] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[15px] font-extrabold text-[var(--text)]">بيانات المتجر والهوية</div>
+                <div className="text-[12.5px] font-medium text-[var(--text-muted)] truncate">{sName || 'تظهر على الفواتير'}</div>
+              </div>
             </div>
+
+            {(openSection === 'identity' || openSection === null) && (
+            <div className="px-4 pb-4 pt-3 border-t border-[var(--border)]">
 
             <div className="grid grid-cols-2 gap-2.5">
               <label className="space-y-1 text-xs col-span-2">
@@ -425,17 +456,24 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </label>
             </div>
+            </div>
+            )}
           </div>
+          )}
 
           {/* Bank Account Details for Invoices */}
-          <div className={`${cardCls} p-4 space-y-3`}>
-            <div className="flex items-center justify-between text-xs font-bold text-[var(--text)] border-b border-[var(--border)] pb-2">
-              <span className="flex items-center gap-1.5">
-                <Banknote className="w-4 h-4 text-[var(--brand)]" />
-                <span>بيانات الحساب البنكي للفواتير</span>
-              </span>
-              <span className="text-[11px] text-[var(--text-muted)] font-normal">تظهر تلقائياً على الفاتورة وPDF وواتساب</span>
+          {openSection === 'bank' && (
+          <div className={`${cardCls} overflow-hidden`}>
+            <div className="px-4 py-3 flex items-center gap-2.5">
+              <Banknote className="w-5 h-5 text-[var(--brand)] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[15px] font-extrabold text-[var(--text)]">بيانات الحساب البنكي للفواتير</div>
+                <div className="text-[12.5px] font-medium text-[var(--text-muted)] truncate">{sBankName ? `${sBankName}${sBankIban ? ` · ${sBankIban.slice(0, 10)}...` : ''}` : 'تظهر تلقائياً على الفاتورة وPDF وواتساب'}</div>
+              </div>
             </div>
+
+            {openSection === 'bank' && (
+            <div className="px-4 pb-4 pt-3 border-t border-[var(--border)]">
 
             <div className="grid grid-cols-2 gap-2.5">
               <label className="space-y-1 text-xs">
@@ -488,27 +526,34 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </label>
             </div>
-          </div>
-          </div>
-
-          <div className="space-y-3">
-          {/* Logo & Official Stamp Card */}
-          <div className={`${cardCls} p-4 space-y-3.5`}>
-            <div className="flex items-center justify-between text-xs font-bold text-[var(--text)] border-b border-[var(--border)] pb-2">
-              <span className="flex items-center gap-1.5">
-                <ImageIcon className="w-4 h-4 text-[var(--brand)]" />
-                <span>الشعار والختم والتوقيع الرسمي</span>
-              </span>
-              <span className="text-[11px] text-[var(--text-muted)] font-normal">طباعة مباشرة على الفواتير</span>
             </div>
+            )}
+          </div>
+          )}
+
+          {/* Logo & Official Stamp Card */}
+          {openSection === 'branding' && (
+          <div className={`${cardCls} overflow-hidden`}>
+            <div className="px-4 py-3 flex items-center gap-2.5">
+              <ImageIcon className="w-5 h-5 text-[var(--brand)] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[15px] font-extrabold text-[var(--text)]">الشعار والختم والتوقيع الرسمي</div>
+                <div className="text-[12.5px] font-medium text-[var(--text-muted)] truncate">
+                  {sLogoDataUrl || sStampDataUrl ? `${sLogoDataUrl ? 'الشعار مرفوع' : 'بدون شعار'} · ${sStampDataUrl ? 'الختم مرفوع' : 'بدون ختم'}` : 'طباعة مباشرة على الفواتير'}
+                </div>
+              </div>
+            </div>
+
+            {openSection === 'branding' && (
+            <div className="px-4 pb-4 pt-3 border-t border-[var(--border)] space-y-3.5">
 
             {/* Logo Row */}
             <div className="flex items-center justify-between gap-3 p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)]">
               <div className="flex items-center gap-2.5 min-w-0">
                 <OrvexLogo size={44} logoDataUrl={sLogoDataUrl} />
                 <div className="min-w-0">
-                  <div className="text-xs font-bold text-[var(--text)]">صورة الشعار</div>
-                  <div className="text-[11px] text-[var(--text-muted)] truncate">{sLogoDataUrl ? 'شعار معتمد' : 'لم يتم تحديد شعار'}</div>
+                  <div className="text-[14px] font-bold text-[var(--text)]">صورة الشعار</div>
+                  <div className="text-[12.5px] font-medium text-[var(--text-muted)] truncate">{sLogoDataUrl ? 'شعار معتمد' : 'لم يتم تحديد شعار'}</div>
                 </div>
               </div>
               {canEditSettings && (
@@ -567,13 +612,13 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                   )}
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-bold text-[var(--text)]">صورة الختم او التوقيع</div>
-                  <div className="text-[11px] text-[var(--text-muted)] truncate">{sStampDataUrl ? 'ختم رسمي مرفوع' : 'يظهر أسفل الفواتير'}</div>
+                  <div className="text-[14px] font-bold text-[var(--text)]">صورة الختم او التوقيع</div>
+                  <div className="text-[12.5px] font-medium text-[var(--text-muted)] truncate">{sStampDataUrl ? 'ختم رسمي مرفوع' : 'يظهر أسفل الفواتير'}</div>
                 </div>
               </div>
               {canEditSettings && (
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <label className={`${btnSecondary} min-h-[48px] px-3 text-xs cursor-pointer`}>
+                  <label className={`${btnSecondary} min-h-[44px] px-3 text-[13px] cursor-pointer`}>
                     <Upload className="w-3.5 h-3.5 text-[var(--brand)]" />
                     <span>تغيير</span>
                     <input
@@ -591,7 +636,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                       type="button"
                       aria-label="حذف الختم"
                       onClick={() => setSStampDataUrl('')}
-                      className="min-w-[48px] min-h-[48px] inline-flex items-center justify-center rounded-[var(--r-xs)] border border-[var(--border)] text-[var(--expense)] active:bg-[var(--surface)] cursor-pointer"
+                      className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-[var(--r-xs)] border border-[var(--border)] text-[var(--expense)] active:bg-[var(--surface)] cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -599,20 +644,28 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 </div>
               )}
             </div>
+            </div>
+            )}
           </div>
+          )}
 
           {/* General Operational & Layout Rules Card */}
-          <div className={`${cardCls} p-4 space-y-3`}>
-            <div className="flex items-center justify-between text-xs font-bold text-[var(--text)] border-b border-[var(--border)] pb-2">
-              <span className="flex items-center gap-1.5">
-                <Sliders className="w-4 h-4 text-[var(--brand)]" />
-                <span>قواعد المخزون وعرض المنتجات</span>
-              </span>
-              <span className="text-[11px] text-[var(--text-muted)] font-normal">تفضيلات الفواتير والكاتالوج</span>
+          {openSection === 'inventory' && (
+          <div className={`${cardCls} overflow-hidden`}>
+            <div className="px-4 py-3 flex items-center gap-2.5">
+              <Sliders className="w-5 h-5 text-[var(--brand)] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[15px] font-extrabold text-[var(--text)]">قواعد المخزون وعرض المنتجات</div>
+                <div className="text-[12.5px] font-medium text-[var(--text-muted)] truncate">
+                  تنبيه نفاد عند {sMinStockAlertQty} · {sProductGridColumns} أعمدة · {sAllowAdvanceCredit ? 'الآجل مسموح' : 'نقدي فقط'}
+                </div>
+              </div>
             </div>
 
-            <div className="space-y-2 text-[13px]">
-              <div className="flex items-center justify-between gap-2 p-2 rounded-[var(--r-sm)] bg-[var(--surface-2)]/40 border border-[var(--bd)]">
+            {openSection === 'inventory' && (
+            <div className="border-t border-[var(--border)]">
+            <div className="divide-y divide-[var(--border)] text-[14px] font-semibold">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span>التحذير حال نقص المخزون</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -622,7 +675,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-2 p-2 rounded-[var(--r-sm)] bg-[var(--surface-2)]/40 border border-[var(--bd)]">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span>منع البيع في حال نفاذ المخزون</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -632,7 +685,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-2 p-2 rounded-[var(--r-sm)] bg-[var(--surface-2)]/40 border border-[var(--bd)]">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span>السماح بتكرار المنتج اثناء البيع</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -642,7 +695,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-2 p-2 rounded-[var(--r-sm)] bg-[var(--surface-2)]/40 border border-[var(--bd)]">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span>السماح بالبيع بالآجل</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -652,7 +705,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-2 p-2 rounded-[var(--r-sm)] bg-[var(--surface-2)]/40 border border-[var(--bd)]">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span>عدم السماح بعرض السعر</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -662,9 +715,30 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[var(--border)] text-xs">
+              <div className="flex items-center justify-between gap-2 px-4 py-3">
+                <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                  <ToggleSwitch
+                    disabled={!canEditSettings}
+                    checked={sShowCurrencyConverter}
+                    onChange={setSShowCurrencyConverter}
+                    ariaLabel="اظهار محول العملات اثناء الدفع"
+                  />
+                  <span>اظهار محول العملات اثناء الدفع</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => ctx.go('ORV-113')}
+                  className={`${btnSecondary} min-h-[40px] px-3 text-[13px] shrink-0`}
+                >
+                  اضافه عمله
+                </button>
+              </div>
+            </div>
+
+            <div className="px-4 py-3 border-t border-[var(--border)] space-y-3 text-[13.5px]">
+              <div className="grid grid-cols-2 gap-2.5">
                 <label className="space-y-1">
-                  <span className="text-[var(--text-muted)]">حجم صورة المنتج في قائمة العرض</span>
+                  <span className="font-semibold text-[var(--text-muted)]">حجم صورة المنتج</span>
                   <select
                     disabled={!canEditSettings}
                     value={sItemImageThumbSize}
@@ -678,7 +752,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 </label>
 
                 <label className="space-y-1">
-                  <span className="text-[var(--text-muted)]">عدد الاعمده في قائمه عرض المنتجات</span>
+                  <span className="font-semibold text-[var(--text-muted)]">أعمدة عرض المنتجات</span>
                   <select
                     disabled={!canEditSettings}
                     value={sProductGridColumns}
@@ -692,28 +766,9 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 </label>
               </div>
 
-              <div className="flex items-center justify-between gap-2 p-2 rounded-[var(--r-sm)] bg-[var(--surface-2)]/40 border border-[var(--bd)]">
-                <div className="flex items-center gap-2.5 flex-1 min-w-0">
-                  <ToggleSwitch
-                    disabled={!canEditSettings}
-                    checked={sShowCurrencyConverter}
-                    onChange={setSShowCurrencyConverter}
-                    ariaLabel="اظهار محول العملات اثناء الدفع"
-                  />
-                  <span>اظهار محول العملات اثناء الدفع</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => ctx.go('ORV-113')}
-                  className={`${btnSecondary} min-h-[44px] px-2.5 text-xs shrink-0`}
-                >
-                  اضافه عمله
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[var(--border)]">
+              <div className="grid grid-cols-2 gap-2.5">
                 <label className="space-y-1">
-                  <span className="text-[var(--text-muted)]">التنبيه قبل الانتهاء بـ</span>
+                  <span className="font-semibold text-[var(--text-muted)]">التنبيه قبل الانتهاء بـ</span>
                   <div className="relative">
                     <input
                       disabled={!canEditSettings}
@@ -726,12 +781,12 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                       className={`${inputCls} pe-14 font-mono-num`}
                       placeholder="اكتب عدد الشهور"
                     />
-                    <span className="absolute end-3 top-1/2 -translate-y-1/2 text-[11px] text-[var(--text-muted)] pointer-events-none">شهور</span>
+                    <span className="absolute end-3 top-1/2 -translate-y-1/2 text-[12.5px] font-semibold text-[var(--text-muted)] pointer-events-none">شهور</span>
                   </div>
                 </label>
 
                 <label className="space-y-1">
-                  <span className="text-[var(--text-muted)]">التنبيه عند وصول المنتج الى</span>
+                  <span className="font-semibold text-[var(--text-muted)]">التنبيه عند وصول المنتج الى</span>
                   <div className="relative">
                     <input
                       disabled={!canEditSettings}
@@ -743,25 +798,33 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                       className={`${inputCls} pe-14 font-mono-num`}
                       placeholder="اكتب العدد"
                     />
-                    <span className="absolute end-3 top-1/2 -translate-y-1/2 text-[11px] text-[var(--text-muted)] pointer-events-none">وحدة</span>
+                    <span className="absolute end-3 top-1/2 -translate-y-1/2 text-[12.5px] font-semibold text-[var(--text-muted)] pointer-events-none">وحدة</span>
                   </div>
                 </label>
               </div>
             </div>
+            </div>
+            )}
           </div>
+          )}
 
           {/* Preferences & Maintenance Card (PIN Lock / Biometric / Theme live in ORV-120) */}
-          <div className={`${cardCls} p-4 space-y-3`}>
-            <div className="flex items-center justify-between text-xs font-bold text-[var(--text)] border-b border-[var(--border)] pb-2">
-              <span className="flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4 text-[var(--brand)]" />
-                <span>التفضيلات ومعالجة البيانات</span>
-              </span>
-              <span className="text-[11px] text-[var(--text-muted)] font-normal">مطابقة القيود والمخزون</span>
+          {openSection === 'maintenance' && (
+          <div className={`${cardCls} overflow-hidden`}>
+            <div className="px-4 py-3 flex items-center gap-2.5">
+              <ShieldCheck className="w-5 h-5 text-[var(--brand)] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[15px] font-extrabold text-[var(--text)]">التفضيلات ومعالجة البيانات</div>
+                <div className="text-[12.5px] font-medium text-[var(--text-muted)] truncate">
+                  {sMuteSounds ? 'الأصوات مكتومة' : 'الأصوات مفعّلة'} · مطابقة القيود والمخزون
+                </div>
+              </div>
             </div>
 
-            <div className="space-y-2 text-[13px]">
-              <div className="flex items-center justify-between gap-2 p-2 rounded-[var(--r-sm)] bg-[var(--surface-2)]/40 border border-[var(--bd)]">
+            {openSection === 'maintenance' && (
+            <div className="border-t border-[var(--border)]">
+            <div className="divide-y divide-[var(--border)] text-[14px] font-semibold">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span>اظهار رسائل المساعدة والإرشادات</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -771,7 +834,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-2 p-2 rounded-[var(--r-sm)] bg-[var(--surface-2)]/40 border border-[var(--bd)]">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span>اغلاق الاصوات (كتم التنبيهات الصوتية)</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -780,89 +843,103 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                   ariaLabel="اغلاق الاصوات"
                 />
               </div>
-
-              {/* Data Maintenance Action */}
-              <div className="p-3 rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/60 space-y-2 pt-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="font-bold text-[var(--text)]">معالجة البيانات والمطابقة المحاسبية</div>
-                    <div className="text-[11px] text-[var(--text-muted)]">
-                      إعادة احتساب حركة المخزون وفحص توازن ميزان المراجعة وكشف أي انحراف
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={maintenanceBusy}
-                    onClick={handleRunMaintenance}
-                    className={`${btnPrimary} min-h-[48px] px-3.5 text-xs shrink-0`}
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${maintenanceBusy ? 'animate-spin' : ''}`} />
-                    <span>{maintenanceBusy ? 'جاري الفحص...' : 'معالجة'}</span>
-                  </button>
-                </div>
-
-                {maintenanceStats && (
-                  <div className="pt-2 border-t border-[var(--border)] text-[11px] space-y-1 text-[var(--text)]">
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-muted)]">الأصناف وحركات المخزون المفحوصة:</span>
-                      <span className="font-bold tabular-nums">{maintenanceStats.itemCount} صنف · {maintenanceStats.moveCount} حركة</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-muted)]">القيود والمستندات المحاسبية:</span>
-                      <span className="font-bold tabular-nums">{maintenanceStats.journalCount} قيد · {maintenanceStats.docCount} مستند</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-muted)]">حالة توازن ميزان المراجعة:</span>
-                      <span className={`font-bold inline-flex items-center gap-1 ${maintenanceStats.trialBalanceBalanced ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`}>
-                        {maintenanceStats.trialBalanceBalanced ? (
-                          <>
-                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                            <span>متوازن ومطابق</span>
-                          </>
-                        ) : (
-                          `غير متوازن (فرق ${maintenanceStats.trialBalanceDiff})`
-                        )}
-                      </span>
-                    </div>
-                  </div>
-                )}
-              </div>
             </div>
+
+            {/* Data Maintenance Action */}
+            <div className="p-4 border-t border-[var(--border)] bg-[var(--surface-2)]/40 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[14.5px] font-bold text-[var(--text)]">معالجة البيانات والمطابقة المحاسبية</div>
+                  <div className="text-[12.5px] font-medium text-[var(--text-muted)]">
+                    إعادة احتساب حركة المخزون وفحص توازن ميزان المراجعة وكشف أي انحراف
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={maintenanceBusy}
+                  onClick={handleRunMaintenance}
+                  className={`${btnPrimary} min-h-[44px] px-3.5 text-[13.5px] shrink-0`}
+                >
+                  <RefreshCw className={`w-4 h-4 ${maintenanceBusy ? 'animate-spin' : ''}`} />
+                  <span>{maintenanceBusy ? 'جاري الفحص...' : 'معالجة'}</span>
+                </button>
+              </div>
+
+              {maintenanceStats && (
+                <div className="pt-2.5 border-t border-[var(--border)] text-[13px] space-y-1.5 text-[var(--text)]">
+                  <div className="flex justify-between">
+                    <span className="font-medium text-[var(--text-muted)]">الأصناف وحركات المخزون المفحوصة:</span>
+                    <span className="font-bold tabular-nums">{maintenanceStats.itemCount} صنف · {maintenanceStats.moveCount} حركة</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="font-medium text-[var(--text-muted)]">القيود والمستندات المحاسبية:</span>
+                    <span className="font-bold tabular-nums">{maintenanceStats.journalCount} قيد · {maintenanceStats.docCount} مستند</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="font-medium text-[var(--text-muted)]">حالة توازن ميزان المراجعة:</span>
+                    <span className={`font-bold inline-flex items-center gap-1 ${maintenanceStats.trialBalanceBalanced ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`}>
+                      {maintenanceStats.trialBalanceBalanced ? (
+                        <>
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>متوازن ومطابق</span>
+                        </>
+                      ) : (
+                        `غير متوازن (فرق ${maintenanceStats.trialBalanceDiff})`
+                      )}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+            </div>
+            )}
           </div>
-          </div>
+          )}
           </div>
 
-          {/* Sticky Bottom Save Button */}
+          {/* Bottom Save Button */}
           {canEditSettings && (
-            <div className="sticky bottom-[calc(86px+env(safe-area-inset-bottom))] pt-2 z-20">
+            <div className="pt-2 pb-2">
               <button
                 type="button"
                 disabled={saving}
                 onClick={handleSaveAll}
-                className={`${btnPrimary} w-full min-h-[48px] text-sm shadow-[var(--shadow-lg)]`}
+                className={`${btnPrimary} w-full min-h-[48px] text-[15px] shadow-[var(--shadow-md)]`}
               >
                 <CheckCircle2 className="w-5 h-5" />
                 <span>{saving ? 'جاري الحفظ...' : 'حفظ التعديلات'}</span>
               </button>
             </div>
           )}
+
+          <div className="pt-2">
+            <ModuleInternalNav
+              ctx={ctx}
+              moduleId="settings"
+              activeScreen="ORV-110"
+              mode="hub"
+              headingAr="الأقسام والإعدادات المتقدمة"
+              headingEn="Advanced Settings Sections"
+            />
+          </div>
         </div>
       )}
 
-      {/* ==================== TAB 2: المبيعات (Screenshots 3, 5, 6, 7) ==================== */}
+      {/* ==================== TAB 2: المبيعات ==================== */}
       {activeTab === 'sales' && (
-        <div className="space-y-3">
-          <div className={`${cardCls} p-4 space-y-2.5`}>
-            <div className="flex items-center justify-between text-xs font-bold text-[var(--text)] border-b border-[var(--border)] pb-2">
-              <span className="flex items-center gap-1.5">
+        <div className="space-y-4">
+          {/* Group 1: التسعير والربحية */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between px-1">
+              <span className="flex items-center gap-1.5 text-[15px] font-extrabold text-[var(--text)]">
                 <ShoppingCart className="w-4 h-4 text-[var(--brand)]" />
-                <span>إعدادات وقواعد المبيعات والفواتير</span>
+                <span>التسعير والربحية</span>
               </span>
-              <span className="text-[11px] text-[var(--text-muted)] font-normal">خيارات الفوترة والتحصيل</span>
+              <span className="text-[12.5px] font-medium text-[var(--text-muted)]">ضوابط الأسعار والتكلفة</span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[13px]">
-              <div className="flex items-center justify-between gap-3 rounded-[var(--r-tile)] bg-[var(--surface-2)]/40 border border-[var(--bd)] px-3 py-2.5">
+            <div className={`${listGroupCls} text-[14px] font-semibold`}>
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span className="text-[var(--text)]">عدم السماح بعرض السعر</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -872,7 +949,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 rounded-[var(--r-tile)] bg-[var(--surface-2)]/40 border border-[var(--bd)] px-3 py-2.5">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span className="text-[var(--text)]">عدم السماح بتعديل السعر في المبيعات</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -882,7 +959,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 rounded-[var(--r-tile)] bg-[var(--surface-2)]/40 border border-[var(--bd)] px-3 py-2.5">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span className="text-[var(--text)]">اظهار سعر التكلفه في شاشه البيع</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -892,7 +969,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 rounded-[var(--r-tile)] bg-[var(--surface-2)]/40 border border-[var(--bd)] px-3 py-2.5">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span className="text-[var(--text)]">عدم السماح بالبيع باقل من التكلفه</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -902,7 +979,30 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 rounded-[var(--r-tile)] bg-[var(--surface-2)]/40 border border-[var(--bd)] px-3 py-2.5">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[var(--text)]">عرض ربح الفاتورة قبل الحفظ</span>
+                <ToggleSwitch
+                  disabled={!canEditSettings}
+                  checked={sShowProfitBeforeSave}
+                  onChange={setSShowProfitBeforeSave}
+                  ariaLabel="عرض ربح الفاتورة قبل الحفظ"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Group 2: الفوترة والتحصيل السريع */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between px-1">
+              <span className="flex items-center gap-1.5 text-[15px] font-extrabold text-[var(--text)]">
+                <Banknote className="w-4 h-4 text-[var(--brand)]" />
+                <span>الفوترة والتحصيل السريع</span>
+              </span>
+              <span className="text-[12.5px] font-medium text-[var(--text-muted)]">عرض الحقول والدفع</span>
+            </div>
+
+            <div className={`${listGroupCls} text-[14px] font-semibold`}>
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span className="text-[var(--text)]">اظهار التاريخ في شاشة البيع</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -912,7 +1012,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 rounded-[var(--r-tile)] bg-[var(--surface-2)]/40 border border-[var(--bd)] px-3 py-2.5">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span className="text-[var(--text)]">اظهار رقم الفاتورة في شاشة البيع</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -922,7 +1022,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 rounded-[var(--r-tile)] bg-[var(--surface-2)]/40 border border-[var(--bd)] px-3 py-2.5">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span className="text-[var(--text)]">اظهار المبلغ المدفوع اليا في شاشه البيع-الشراء</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -932,7 +1032,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 rounded-[var(--r-tile)] bg-[var(--surface-2)]/40 border border-[var(--bd)] px-3 py-2.5">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span className="text-[var(--text)]">السماح بالاضافه للرصيد من شاشه المبيعات والمشتريات</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -942,27 +1042,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 rounded-[var(--r-tile)] bg-[var(--surface-2)]/40 border border-[var(--bd)] px-3 py-2.5">
-                <span className="text-[var(--text)]">اظهار الكميه في قائمه البحث في المبيعات</span>
-                <ToggleSwitch
-                  disabled={!canEditSettings}
-                  checked={sShowStockInSearch}
-                  onChange={setSShowStockInSearch}
-                  ariaLabel="اظهار الكميه في قائمه البحث في المبيعات"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-3 rounded-[var(--r-tile)] bg-[var(--surface-2)]/40 border border-[var(--bd)] px-3 py-2.5">
-                <span className="text-[var(--text)]">اظهار المنتجات الباقي لها مخزون فقط</span>
-                <ToggleSwitch
-                  disabled={!canEditSettings}
-                  checked={sOnlyInStockInSearch}
-                  onChange={setSOnlyInStockInSearch}
-                  ariaLabel="اظهار المنتجات الباقي لها مخزون فقط"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-3 rounded-[var(--r-tile)] bg-[var(--surface-2)]/40 border border-[var(--bd)] px-3 py-2.5">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span className="text-[var(--text)]">السماح بالبيع السريع</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -972,7 +1052,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 rounded-[var(--r-tile)] bg-[var(--surface-2)]/40 border border-[var(--bd)] px-3 py-2.5">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span className="text-[var(--text)]">تعديل المبلغ الاجمالي يوثر على الكميه</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -982,17 +1062,59 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 rounded-[var(--r-tile)] bg-[var(--surface-2)]/40 border border-[var(--bd)] px-3 py-2.5">
-                <span className="text-[var(--text)]">عرض ربح الفاتورة قبل الحفظ</span>
+              <div className="flex items-center justify-between gap-2 px-4 py-3">
+                <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                  <ToggleSwitch
+                    disabled={!canEditSettings}
+                    checked={sShowCurrencyConverter}
+                    onChange={setSShowCurrencyConverter}
+                    ariaLabel="اظهار محول العملات اثناء الدفع"
+                  />
+                  <span>اظهار محول العملات اثناء الدفع</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => ctx.go('ORV-113')}
+                  className={`${btnSecondary} min-h-[40px] px-3 text-[13px] shrink-0`}
+                >
+                  اضافه عمله
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Group 3: البحث والمخزون والوحدات */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between px-1">
+              <span className="flex items-center gap-1.5 text-[15px] font-extrabold text-[var(--text)]">
+                <Package className="w-4 h-4 text-[var(--brand)]" />
+                <span>البحث والمخزون والوحدات</span>
+              </span>
+              <span className="text-[12.5px] font-medium text-[var(--text-muted)]">عرض الأصناف والعبوات</span>
+            </div>
+
+            <div className={`${listGroupCls} text-[14px] font-semibold`}>
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[var(--text)]">اظهار الكميه في قائمه البحث في المبيعات</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
-                  checked={sShowProfitBeforeSave}
-                  onChange={setSShowProfitBeforeSave}
-                  ariaLabel="عرض ربح الفاتورة قبل الحفظ"
+                  checked={sShowStockInSearch}
+                  onChange={setSShowStockInSearch}
+                  ariaLabel="اظهار الكميه في قائمه البحث في المبيعات"
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 rounded-[var(--r-tile)] bg-[var(--surface-2)]/40 border border-[var(--bd)] px-3 py-2.5">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[var(--text)]">اظهار المنتجات الباقي لها مخزون فقط</span>
+                <ToggleSwitch
+                  disabled={!canEditSettings}
+                  checked={sOnlyInStockInSearch}
+                  onChange={setSOnlyInStockInSearch}
+                  ariaLabel="اظهار المنتجات الباقي لها مخزون فقط"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span className="text-[var(--text)]">فتح إذن الصرف والاستلام المخزني</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -1002,27 +1124,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 rounded-[var(--r-tile)] bg-[var(--surface-2)]/40 border border-[var(--bd)] px-3 py-2.5">
-                <span className="text-[var(--text)]">تغيير اسعار العبوات الأصغر اليا عند تغيير سعر الشراء للعبوة الاعلى</span>
-                <ToggleSwitch
-                  disabled={!canEditSettings}
-                  checked={sAutoUpdateSmallerBuy}
-                  onChange={setSAutoUpdateSmallerBuy}
-                  ariaLabel="تغيير اسعار العبوات الأصغر اليا عند تغيير سعر الشراء للعبوة الاعلى"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-3 rounded-[var(--r-tile)] bg-[var(--surface-2)]/40 border border-[var(--bd)] px-3 py-2.5">
-                <span className="text-[var(--text)]">تغيير اسعار العبوات الأصغر اليا عند تغيير سعرالبيع للعبوة الاعلى</span>
-                <ToggleSwitch
-                  disabled={!canEditSettings}
-                  checked={sAutoUpdateSmallerSale}
-                  onChange={setSAutoUpdateSmallerSale}
-                  ariaLabel="تغيير اسعار العبوات الأصغر اليا عند تغيير سعرالبيع للعبوة الاعلى"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-3 rounded-[var(--r-tile)] bg-[var(--surface-2)]/40 border border-[var(--bd)] px-3 py-2.5 md:col-span-2">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span className="text-[var(--text)]">اظهار صوره المنتج في شاشه البيع-الشراء</span>
                 <ToggleSwitch
                   disabled={!canEditSettings}
@@ -1032,9 +1134,29 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 md:col-span-2 text-xs">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[var(--text)]">تغيير اسعار العبوات الأصغر اليا عند تغيير سعر الشراء للعبوة الاعلى</span>
+                <ToggleSwitch
+                  disabled={!canEditSettings}
+                  checked={sAutoUpdateSmallerBuy}
+                  onChange={setSAutoUpdateSmallerBuy}
+                  ariaLabel="تغيير اسعار العبوات الأصغر اليا عند تغيير سعر الشراء للعبوة الاعلى"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[var(--text)]">تغيير اسعار العبوات الأصغر اليا عند تغيير سعرالبيع للعبوة الاعلى</span>
+                <ToggleSwitch
+                  disabled={!canEditSettings}
+                  checked={sAutoUpdateSmallerSale}
+                  onChange={setSAutoUpdateSmallerSale}
+                  ariaLabel="تغيير اسعار العبوات الأصغر اليا عند تغيير سعرالبيع للعبوة الاعلى"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 p-4 text-[13.5px]">
                 <label className="space-y-1">
-                  <span className="text-[var(--text-muted)]">حجم صوره المنتج في قائمة العرض</span>
+                  <span className="font-semibold text-[var(--text-muted)]">حجم صوره المنتج في قائمة العرض</span>
                   <select
                     disabled={!canEditSettings}
                     value={sItemImageThumbSize}
@@ -1048,7 +1170,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 </label>
 
                 <label className="space-y-1">
-                  <span className="text-[var(--text-muted)]">عدد الاعمده في قائمه عرض المنتجات</span>
+                  <span className="font-semibold text-[var(--text-muted)]">عدد الاعمده في قائمه عرض المنتجات</span>
                   <select
                     disabled={!canEditSettings}
                     value={sProductGridColumns}
@@ -1061,36 +1183,17 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                   </select>
                 </label>
               </div>
-
-              <div className="flex items-center justify-between gap-2 p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)]/40 border border-[var(--bd)] md:col-span-2">
-                <div className="flex items-center gap-2.5 flex-1 min-w-0">
-                  <ToggleSwitch
-                    disabled={!canEditSettings}
-                    checked={sShowCurrencyConverter}
-                    onChange={setSShowCurrencyConverter}
-                    ariaLabel="اظهار محول العملات اثناء الدفع"
-                  />
-                  <span>اظهار محول العملات اثناء الدفع</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => ctx.go('ORV-113')}
-                  className={`${btnSecondary} min-h-[44px] px-2.5 text-xs shrink-0`}
-                >
-                  اضافه عمله
-                </button>
-              </div>
             </div>
           </div>
 
-          {/* Sticky Bottom Save Button */}
+          {/* Bottom Save Button */}
           {canEditSettings && (
-            <div className="sticky bottom-[calc(86px+env(safe-area-inset-bottom))] pt-2 z-20">
+            <div className="pt-2 pb-2">
               <button
                 type="button"
                 disabled={saving}
                 onClick={handleSaveAll}
-                className={`${btnPrimary} w-full min-h-[48px] text-sm shadow-[var(--shadow-lg)]`}
+                className={`${btnPrimary} w-full min-h-[48px] text-[15px] shadow-[var(--shadow-md)]`}
               >
                 <CheckCircle2 className="w-5 h-5" />
                 <span>{saving ? 'جاري الحفظ...' : 'حفظ التعديلات'}</span>

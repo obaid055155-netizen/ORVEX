@@ -14,7 +14,6 @@ import { formatDateAr, formatInt, formatMoney } from '../lib/i18n';
 import type { RecurringFrequency, RecurringTemplateKind, RecurringTemplateRow } from '../shared/types';
 import {
   BottomSheet,
-  Chip,
   ConfirmSheet,
   EmptyState,
   ScreenHeader,
@@ -25,6 +24,7 @@ import {
   btnSecondary,
   cardCls,
   inputCls,
+  listGroupCls,
 } from './UiPrimitives';
 
 const FREQ_LABELS: Record<RecurringFrequency, string> = {
@@ -340,18 +340,18 @@ export function RecurringTransactionsView({ ctx }: { ctx: AppCtx }) {
       />
 
       {/* Summary Strip */}
-      <div className="grid grid-cols-3 gap-2">
-        <div className={`${cardCls} p-2.5 text-center`}>
-          <div className="text-[11px] text-[var(--text-muted)]">الإجمالي</div>
-          <div className="text-[17px] font-bold tabular-nums text-[var(--text)]">{formatInt(templates.length)}</div>
+      <div className={`${cardCls} grid grid-cols-3 divide-x divide-[var(--border)] text-center py-2.5 px-1`}>
+        <div className="px-1.5">
+          <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">الإجمالي</div>
+          <div className="text-[17px] font-extrabold tabular-nums text-[var(--text)] mt-0.5">{formatInt(templates.length)}</div>
         </div>
-        <div className={`${cardCls} p-2.5 text-center`}>
-          <div className="text-[11px] text-[var(--text-muted)]">النشطة</div>
-          <div className="text-[17px] font-bold tabular-nums text-[var(--income)]">{formatInt(activeCount)}</div>
+        <div className="px-1.5">
+          <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">النشطة</div>
+          <div className="text-[17px] font-extrabold tabular-nums text-[var(--income)] mt-0.5">{formatInt(activeCount)}</div>
         </div>
-        <div className={`${cardCls} p-2.5 text-center`}>
-          <div className="text-[11px] text-[var(--text-muted)]">مستحقة اليوم</div>
-          <div className={`text-[17px] font-bold tabular-nums ${dueCount > 0 ? 'text-[var(--warning)]' : 'text-[var(--text-muted)]'}`}>
+        <div className="px-1.5">
+          <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">مستحقة اليوم</div>
+          <div className={`text-[17px] font-extrabold tabular-nums mt-0.5 ${dueCount > 0 ? 'text-[var(--warning)]' : 'text-[var(--text-muted)]'}`}>
             {formatInt(dueCount)}
           </div>
         </div>
@@ -369,7 +369,7 @@ export function RecurringTransactionsView({ ctx }: { ctx: AppCtx }) {
       />
 
       {loading ? (
-        <div className={`${cardCls} p-5 text-center text-xs text-[var(--text-muted)]`}>جاري تحميل الجداول المتكررة...</div>
+        <div className={`${cardCls} p-5 text-center text-[14px] font-medium text-[var(--text-muted)]`}>جاري تحميل الجداول المتكررة...</div>
       ) : filtered.length === 0 ? (
         <EmptyState
           text="لا توجد عمليات متكررة في هذا التصنيف — يمكنك جدولة إيجار شهري أو فاتورة توريد دورية بضغطة واحدة."
@@ -383,7 +383,7 @@ export function RecurringTransactionsView({ ctx }: { ctx: AppCtx }) {
           }
         />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+        <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
           {filtered.map((tpl) => {
             let parsedLines: TemplateLine[] = [];
             try {
@@ -400,50 +400,38 @@ export function RecurringTransactionsView({ ctx }: { ctx: AppCtx }) {
             const isDue = tpl.active === 1 && tpl.next_run_date <= today;
 
             return (
-              <div key={tpl.id} className={`${cardCls} p-3 space-y-2.5 ${tpl.active ? '' : 'opacity-75'}`}>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex items-center gap-1.5 flex-wrap">
+              <div key={tpl.id} className={`px-3.5 py-3 space-y-2 ${tpl.active ? '' : 'opacity-75'}`}>
+                <div className="flex items-center justify-between gap-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <CalendarClock className="w-4 h-4 text-[var(--brand)] shrink-0" />
-                      <span className="text-[14px] font-bold text-[var(--text)]">{tpl.title}</span>
+                      <span className="text-[15.5px] font-bold text-[var(--text)] truncate">{tpl.title}</span>
+                      <span className={`text-[12px] font-bold shrink-0 ${!tpl.active ? 'text-[var(--text-muted)]' : isDue ? 'text-[var(--warning)]' : 'text-[var(--income)]'}`}>
+                        · {!tpl.active ? 'متوقف' : isDue ? 'مستحق الآن' : 'نشط'}
+                      </span>
                     </div>
-                    <div className="text-[11px] text-[var(--text-muted)] flex flex-wrap items-center gap-1.5">
-                      <span>{KIND_LABELS[tpl.kind]}</span>
-                      <span>·</span>
-                      <span>{FREQ_LABELS[tpl.frequency]}</span>
-                      {linkedParty && (
-                        <>
-                          <span>·</span>
-                          <span>{linkedParty.shop_name || linkedParty.name}</span>
-                        </>
-                      )}
+                    <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 truncate">
+                      {KIND_LABELS[tpl.kind]} · {FREQ_LABELS[tpl.frequency]}
+                      {linkedParty ? ` · ${linkedParty.shop_name || linkedParty.name}` : ''}
+                      {' · '}القادم {formatDateAr(tpl.next_run_date, ctx.lang)} ({formatInt(tpl.run_count)} مرة)
                     </div>
                   </div>
-                  <div className="text-end shrink-0 space-y-1">
-                    <div className="text-[14px] font-bold tabular-nums text-[var(--brand)]">
+                  <div className="text-end shrink-0">
+                    <div className="text-[15.5px] font-extrabold tabular-nums text-[var(--brand)]">
                       {formatMoney(estAmount, currency, ctx.lang)}
                     </div>
-                    <Chip
-                      tone={!tpl.active ? 'neutral' : isDue ? 'warning' : 'income'}
-                      label={!tpl.active ? 'متوقف' : isDue ? 'مستحق الآن' : 'نشط'}
-                    />
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] pt-1 border-t border-[var(--border)]">
-                  <span>التشغيل القادم: {formatDateAr(tpl.next_run_date, ctx.lang)}</span>
-                  <span>مرات التنفيذ: {formatInt(tpl.run_count)}</span>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <div className="flex items-center gap-1.5">
                   {canPost && (
                     <button
                       type="button"
                       disabled={busyId === tpl.id}
                       onClick={() => handleRunNow(tpl)}
-                      className={`${btnPrimary} flex-1 min-h-[48px] text-xs`}
+                      className={`${btnPrimary} flex-1 min-h-[40px] px-2.5 text-[12.5px] whitespace-nowrap`}
                     >
-                      <RefreshCw className="w-3.5 h-3.5" />
+                      <RefreshCw className="w-3.5 h-3.5 shrink-0" />
                       <span>تشغيل الآن</span>
                     </button>
                   )}
@@ -453,15 +441,15 @@ export function RecurringTransactionsView({ ctx }: { ctx: AppCtx }) {
                         type="button"
                         disabled={busyId === tpl.id}
                         onClick={() => handleToggleActive(tpl)}
-                        className={`${btnSecondary} min-h-[48px] text-xs`}
+                        className={`${btnSecondary} min-h-[40px] px-2.5 text-[12.5px] whitespace-nowrap`}
                       >
-                        {tpl.active ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                        {tpl.active ? <Pause className="w-3.5 h-3.5 shrink-0" /> : <Play className="w-3.5 h-3.5 shrink-0" />}
                         <span>{tpl.active ? 'إيقاف' : 'تفعيل'}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => openEditForm(tpl)}
-                        className={`${btnSecondary} min-h-[48px] text-xs`}
+                        className={`${btnSecondary} min-h-[40px] px-2.5 text-[12.5px] whitespace-nowrap`}
                       >
                         تعديل
                       </button>
@@ -472,7 +460,7 @@ export function RecurringTransactionsView({ ctx }: { ctx: AppCtx }) {
                       type="button"
                       aria-label="حذف القالب المتكرر"
                       onClick={() => setDeleteTarget(tpl)}
-                      className={`${btnDanger} min-h-[48px] px-3`}
+                      className={`${btnDanger} min-h-[40px] px-2.5 shrink-0`}
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>

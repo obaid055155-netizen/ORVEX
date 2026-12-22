@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Download, FileSpreadsheet, FileText, Landmark, Lock, Plus, Trash2, Unlock } from 'lucide-react';
+import { BookOpen, ChevronDown, ChevronLeft, ClipboardList, Clock, Download, FileSpreadsheet, FileText, Landmark, Layers, Lock, MoreHorizontal, Plus, Printer, Scale, Search, SlidersHorizontal, Trash2, TrendingUp, Unlock, Wallet, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
 import { exportReportTablePDF, exportRowsXLSX } from '../lib/exportPdfExcel';
 import { downloadFile, exportRowsCSV, formatDateAr, formatMoney, formatNum, labelKind } from '../lib/i18n';
 import { useDraftState } from '../lib/navContext';
 import { SmartAnalyticsPanel } from './SmartAnalyticsPanel';
-import { Chip, PrintButton, ScreenHeader, SectionTabs, btnDanger, btnEmerald, btnPrimary, btnSecondary, cardCls, inputCls } from './UiPrimitives';
+import { BottomSheet, Chip, PrintButton, ScreenHeader, SectionTabs, btnDanger, btnEmerald, btnPrimary, btnSecondary, cardCls, inputCls, listGroupCls } from './UiPrimitives';
+import { ModuleInternalNav } from './ModuleInternalNav';
 
 interface AgingReportData {
   type: 'receivable' | 'payable';
@@ -66,6 +67,13 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
   const [repEmployeeId, setRepEmployeeId] = useDraftState(ctx, 'rep_emp', '');
   const [repWarehouseId, setRepWarehouseId] = useDraftState(ctx, 'rep_wh', '');
   const [repSearch, setRepSearch] = useDraftState(ctx, 'rep_q', '');
+  const [addAccountOpen, setAddAccountOpen] = useState(false);
+  const [accQuery, setAccQuery] = useState('');
+  const [exportMenuOpen, setExportMenuOpen] = useState<'tb' | 'stmt' | 'rep' | null>(null);
+  const [repAdvOpen, setRepAdvOpen] = useState(false);
+  const [addCostCenterOpen, setAddCostCenterOpen] = useState(false);
+  const [addInstOpen, setAddInstOpen] = useState(false);
+  const [addAssetOpen, setAddAssetOpen] = useState(false);
 
   useEffect(() => {
     if (['ORV-098', 'ORV-099', 'ORV-100', 'ORV-101', 'ORV-102', 'ORV-103', 'ORV-104', 'ORV-105'].includes(sc)) {
@@ -90,155 +98,155 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
   ].filter((x): x is NonNullable<typeof x> => Boolean(x));
 
   if (sc === 'ORV-087') {
-    const cards = [
-      { code: 'ORV-092', title: 'ميزان المراجعة', desc: acc?.trialBalance.balanced ? 'متوازن ومطابق' : 'غير متوازن' },
-      { code: 'ORV-093', title: 'قائمة الدخل', desc: `صافي الربح: ${formatMoney(acc?.incomeStatement.profit || 0, curr, ctx.lang)}` },
-      { code: 'ORV-094', title: 'المركز المالي والضريبة', desc: `الأصول: ${formatMoney(acc?.balanceSheet.totalAssets || 0, curr, ctx.lang)} · الضريبة` },
-      { code: 'ORV-100', title: 'أعمار الديون والتحصيلات', desc: 'متابعة الذمم والفترات المتأخرة' },
-      { code: 'ORV-095', title: 'التدفقات النقدية', desc: `السيولة: ${formatMoney(acc?.cashFlow?.cashAtEnd || 0, curr, ctx.lang)}` },
-      { code: 'ORV-088', title: 'دليل الحسابات', desc: `${acc?.accounts.length || 0} حساباً معتمداً` },
-      { code: 'ORV-090', title: 'دفتر اليومية', desc: `${acc?.journals.length || 0} قيداً مرحلاً` },
-      { code: 'ORV-091', title: 'دفتر الأستاذ العام', desc: 'حركة كل حساب برصيد متراكم' },
-      { code: 'ORV-089', title: 'إضافة قيد يدوي', desc: 'توازن مدين = دائن إلزامي' },
-      { code: 'ORV-097', title: 'إقفال الفترات', desc: `${acc?.closedPeriods.length || 0} فترة مقفلة` },
-    ].filter((x) => ctx.can(x.code, 'view'));
-
     return (
-      <div className="space-y-3">
+      <div className="space-y-3" data-testid="accounting-hub-grid">
         <ScreenHeader code="ORV-087" lang={ctx.lang} />
-        <SectionTabs tabs={accountingTabs} activeId="ORV-087" onSelect={(id) => ctx.go(id)} />
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5">
-          {cards.map((x) => (
-            <button
-              key={x.code}
-              type="button"
-              onClick={() => ctx.go(x.code)}
-              className={`${cardCls} p-3.5 text-start hover:border-[var(--brand)] active:border-[var(--brand)] active:scale-[0.98] transition-all cursor-pointer flex flex-col justify-between gap-1`}
-            >
-              <div className="font-bold text-[13.5px] text-[var(--text)] leading-snug">{x.title}</div>
-              <div className="text-[11.5px] text-[var(--text-muted)] leading-snug tabular-nums">{x.desc}</div>
-            </button>
-          ))}
-        </div>
+        <ModuleInternalNav
+          ctx={ctx}
+          moduleId="accounting"
+          activeScreen="ORV-087"
+          mode="hub"
+          metaByCode={{
+            'ORV-092': acc?.trialBalance.balanced ? 'متوازن ومطابق' : 'غير متوازن',
+            'ORV-093': formatMoney(acc?.incomeStatement.profit || 0, curr, ctx.lang),
+            'ORV-094': formatMoney(acc?.balanceSheet.totalAssets || 0, curr, ctx.lang),
+            'ORV-095': formatMoney(acc?.cashFlow?.cashAtEnd || 0, curr, ctx.lang),
+            'ORV-088': `${acc?.accounts.length || 0} حساب`,
+            'ORV-090': `${acc?.journals.length || 0} قيد مرحّل`,
+            'ORV-097': `${acc?.closedPeriods.length || 0} فترة مقفلة`,
+          }}
+        />
       </div>
     );
   }
 
   if (sc === 'ORV-088') {
-    const accList = acc?.accounts || [];
+    const qAcc = accQuery.trim().toLowerCase();
+    const accList = (acc?.accounts || []).filter(
+      (a) => !qAcc || a.name_ar.toLowerCase().includes(qAcc) || a.code.toLowerCase().includes(qAcc),
+    );
     return (
       <div className="space-y-3">
-        <ScreenHeader code="ORV-088" lang={ctx.lang} actions={<PrintButton />} />
+        <ScreenHeader
+          code="ORV-088"
+          lang={ctx.lang}
+          actions={
+            <div className="flex items-center gap-1.5">
+              {ctx.can('ORV-088', 'add') && (
+                <button type="button" onClick={() => setAddAccountOpen(true)} className={btnPrimary}>
+                  <Plus className="w-4 h-4" />
+                  <span>حساب</span>
+                </button>
+              )}
+              <PrintButton />
+            </div>
+          }
+        />
         <SectionTabs tabs={accountingTabs} activeId="ORV-088" onSelect={(id) => ctx.go(id)} />
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
-          {ctx.can('ORV-088', 'add') && (
-            <div className={`lg:col-span-4 ${cardCls} p-4 space-y-2.5 lg:sticky lg:top-20`}>
-              <div className="text-xs font-bold text-[var(--text)] pb-1.5 border-b border-[var(--border)]">إضافة حساب للدليل</div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">رمز الحساب</label>
-                  <input className={`${inputCls} font-mono-num`} value={accCode} onChange={(e) => setAccCode(e.target.value)} placeholder="6400" />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">التصنيف</label>
-                  <select className={inputCls} value={accType} onChange={(e) => setAccType(e.target.value)}>
-                    <option value="asset">أصل</option>
-                    <option value="liability">التزام</option>
-                    <option value="equity">حقوق ملكية</option>
-                    <option value="revenue">إيراد</option>
-                    <option value="expense">مصروف</option>
-                  </select>
-                </div>
+
+        <div className="relative">
+          <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+          <input
+            className={`${inputCls} ps-9 ${accQuery ? 'pe-10' : ''}`}
+            value={accQuery}
+            onChange={(e) => setAccQuery(e.target.value)}
+            placeholder="بحث باسم الحساب أو الرمز..."
+          />
+          {accQuery && (
+            <button
+              type="button"
+              aria-label="مسح البحث"
+              onClick={() => setAccQuery('')}
+              className="w-9 h-9 inline-flex items-center justify-center text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1.5 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
+          {accList.map((a) => (
+            <div
+              key={a.id}
+              role="button"
+              tabIndex={0}
+              onClick={() => {
+                setLedgerAcc(a.code);
+                ctx.go('ORV-091');
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setLedgerAcc(a.code);
+                  ctx.go('ORV-091');
+                }
+              }}
+              className="px-3.5 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer hover:bg-[var(--surface-2)]/35 active:bg-[var(--surface-2)]/65 transition-colors"
+            >
+              <div className="min-w-0">
+                <div className="font-bold text-[15px] text-[var(--text)] truncate">{a.name_ar}</div>
+                <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 font-mono-num">{a.code} · {a.type}</div>
+              </div>
+              <div className="text-end shrink-0">
+                <div className="font-mono-num font-extrabold text-[15px] text-[var(--brand)]">{formatMoney(a.balance, curr, ctx.lang)}</div>
+                <div className="text-[12px] font-semibold text-[var(--brand)] mt-0.5">كشف الأستاذ ›</div>
+              </div>
+            </div>
+          ))}
+          {accList.length === 0 && (
+            <div className="p-6 text-center text-[14px] font-medium text-[var(--text-muted)]">لا توجد حسابات مطابقة للبحث.</div>
+          )}
+        </div>
+
+        <BottomSheet
+          open={addAccountOpen}
+          onClose={() => setAddAccountOpen(false)}
+          title="إضافة حساب للدليل"
+        >
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">رمز الحساب</label>
+                <input className={`${inputCls} font-mono-num`} value={accCode} onChange={(e) => setAccCode(e.target.value)} placeholder="6400" />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">اسم الحساب</label>
-                <input className={inputCls} value={accNameAr} onChange={(e) => setAccNameAr(e.target.value)} placeholder="مصروفات تسويق" />
+                <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">التصنيف</label>
+                <select className={inputCls} value={accType} onChange={(e) => setAccType(e.target.value)}>
+                  <option value="asset">أصل</option>
+                  <option value="liability">التزام</option>
+                  <option value="equity">حقوق ملكية</option>
+                  <option value="revenue">إيراد</option>
+                  <option value="expense">مصروف</option>
+                </select>
               </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await apiFetch('/api/accounting/accounts', {
-                      method: 'POST',
-                      body: JSON.stringify({ code: accCode, nameAr: accNameAr, type: accType }),
-                    });
-                    setAccCode('');
-                    setAccNameAr('');
-                    await ctx.refreshAll();
-                    ctx.notify('تمت إضافة الحساب للدليل', 'ok');
-                  } catch (err) {
-                    ctx.notify(err instanceof Error ? err.message : 'تعذر الإضافة', 'err');
-                  }
-                }}
-                className={`${btnPrimary} w-full`}
-              >
-                إضافة حساب
-              </button>
             </div>
-          )}
-
-          <div className={ctx.can('ORV-088', 'add') ? 'lg:col-span-8' : 'lg:col-span-12'}>
-            <div className="hidden md:block orvex-table-wrap">
-              <table className="orvex-table">
-                <thead>
-                  <tr>
-                    <th>الرمز</th>
-                    <th>اسم الحساب</th>
-                    <th>التصنيف</th>
-                    <th className="text-end">الرصيد</th>
-                    <th className="text-end">كشف</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {accList.map((a) => (
-                    <tr key={a.id}>
-                      <td className="font-mono-num font-bold text-[var(--brand)]">{a.code}</td>
-                      <td className="font-bold text-[var(--text)]">{a.name_ar}</td>
-                      <td><Chip tone="neutral" label={a.type} /></td>
-                      <td className="text-end font-mono-num font-bold text-[var(--brand)]">{formatMoney(a.balance, curr, ctx.lang)}</td>
-                      <td className="text-end">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setLedgerAcc(a.code);
-                            ctx.go('ORV-091');
-                          }}
-                          className="text-xs font-semibold text-[var(--brand)] hover:underline cursor-pointer"
-                        >
-                          كشف الأستاذ
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div>
+              <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">اسم الحساب</label>
+              <input className={inputCls} value={accNameAr} onChange={(e) => setAccNameAr(e.target.value)} placeholder="مصروفات تسويق" />
             </div>
-
-            <div className="md:hidden space-y-2">
-              {accList.map((a) => (
-                <div key={a.id} className={`${cardCls} p-3.5 flex items-center justify-between gap-2.5`}>
-                  <div className="min-w-0">
-                    <div className="font-bold text-[13px] text-[var(--text)] truncate">{a.name_ar}</div>
-                    <div className="text-[11px] text-[var(--text-muted)] mt-0.5 font-mono-num">{a.code} · {a.type}</div>
-                  </div>
-                  <div className="text-end shrink-0 space-y-1">
-                    <div className="font-mono-num font-bold text-[13px] text-[var(--brand)]">{formatMoney(a.balance, curr, ctx.lang)}</div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setLedgerAcc(a.code);
-                        ctx.go('ORV-091');
-                      }}
-                      className="text-[11px] font-semibold text-[var(--brand)] active:underline cursor-pointer"
-                    >
-                      كشف الأستاذ
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await apiFetch('/api/accounting/accounts', {
+                    method: 'POST',
+                    body: JSON.stringify({ code: accCode, nameAr: accNameAr, type: accType }),
+                  });
+                  setAccCode('');
+                  setAccNameAr('');
+                  setAddAccountOpen(false);
+                  await ctx.refreshAll();
+                  ctx.notify('تمت إضافة الحساب للدليل', 'ok');
+                } catch (err) {
+                  ctx.notify(err instanceof Error ? err.message : 'تعذر الإضافة', 'err');
+                }
+              }}
+              className={`${btnPrimary} w-full`}
+            >
+              إضافة حساب
+            </button>
           </div>
-        </div>
+        </BottomSheet>
       </div>
     );
   }
@@ -355,55 +363,23 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
         <ScreenHeader code="ORV-090" lang={ctx.lang} actions={<PrintButton />} />
         <SectionTabs tabs={accountingTabs} activeId="ORV-090" onSelect={(id) => ctx.go(id)} />
 
-        {/* Desktop Journal Table */}
-        <div className="hidden md:block orvex-table-wrap">
-          <table className="orvex-table">
-            <thead>
-              <tr>
-                <th>رقم القيد</th>
-                <th>النوع</th>
-                <th>التاريخ</th>
-                <th>البيان</th>
-                <th className="text-end">مدين</th>
-                <th className="text-end">دائن</th>
-              </tr>
-            </thead>
-            <tbody>
-              {journals.map((j) => (
-                <tr key={j.id}>
-                  <td className="font-mono-num font-bold text-[var(--brand)]">{j.doc_code}</td>
-                  <td><Chip tone="neutral" label={labelKind(j.doc_kind, ctx.lang)} /></td>
-                  <td dir="ltr" className="font-mono-num text-[var(--text-muted)]">{formatDateAr(j.date, ctx.lang)}</td>
-                  <td className="text-[var(--text)]">{j.memo}</td>
-                  <td className="text-end font-mono-num font-bold text-[var(--income)]">{formatMoney(j.debit, curr, ctx.lang)}</td>
-                  <td className="text-end font-mono-num font-bold text-[var(--brand)]">{formatMoney(j.credit, curr, ctx.lang)}</td>
-                </tr>
-              ))}
-              {journals.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="text-center text-xs text-[var(--text-muted)] py-6">لا توجد قيود يومية مسجلة بعد.</td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        <div className="md:hidden space-y-2">
+        <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
           {journals.map((j) => (
-            <div key={j.id} className={`${cardCls} p-3.5 space-y-1.5`}>
-              <div className="flex items-center justify-between gap-2 text-xs font-mono-num">
-                <span className="font-bold text-[var(--brand)]">{j.doc_code} · {labelKind(j.doc_kind, ctx.lang)}</span>
-                <span dir="ltr" className="text-[var(--text-muted)]">{formatDateAr(j.date, ctx.lang)}</span>
+            <div key={j.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+              <div className="min-w-0">
+                <div className="text-[14.5px] font-bold text-[var(--text)] leading-snug truncate">{j.memo || labelKind(j.doc_kind, ctx.lang)}</div>
+                <div className="text-[12.5px] font-medium font-mono-num text-[var(--text-muted)] mt-0.5 truncate">
+                  {j.doc_code} · {labelKind(j.doc_kind, ctx.lang)} · <span dir="ltr">{formatDateAr(j.date, ctx.lang)}</span>
+                </div>
               </div>
-              <div className="text-[13px] font-medium text-[var(--text)] leading-snug">{j.memo}</div>
-              <div className="flex justify-between text-xs font-mono-num pt-1.5 border-t border-[var(--border)]">
-                <span>مدين: <strong className="text-[var(--income)]">{formatMoney(j.debit, curr, ctx.lang)}</strong></span>
-                <span>دائن: <strong className="text-[var(--brand)]">{formatMoney(j.credit, curr, ctx.lang)}</strong></span>
+              <div className="text-end font-mono-num shrink-0">
+                <div className="text-[14px] font-extrabold text-[var(--income)]">مدين {formatMoney(j.debit, curr, ctx.lang)}</div>
+                <div className="text-[12.5px] font-bold text-[var(--brand)] mt-0.5">دائن {formatMoney(j.credit, curr, ctx.lang)}</div>
               </div>
             </div>
           ))}
           {journals.length === 0 && (
-            <div className={`${cardCls} p-5 text-center text-xs text-[var(--text-muted)]`}>لا توجد قيود يومية مسجلة بعد.</div>
+            <div className="p-6 text-center text-[14px] font-medium text-[var(--text-muted)]">لا توجد قيود يومية مسجلة بعد.</div>
           )}
         </div>
       </div>
@@ -441,57 +417,24 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
         />
         <SectionTabs tabs={accountingTabs} activeId="ORV-091" onSelect={(id) => ctx.go(id)} />
 
-        {/* Desktop General Ledger Table */}
-        <div className="hidden md:block orvex-table-wrap">
-          <table className="orvex-table">
-            <thead>
-              <tr>
-                <th>التاريخ</th>
-                <th>المستند</th>
-                <th>البيان</th>
-                <th className="text-end">مدين</th>
-                <th className="text-end">دائن</th>
-                <th className="text-end">الرصيد المتراكم</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.key}>
-                  <td dir="ltr" className="font-mono-num text-[var(--text-muted)]">{formatDateAr(r.date, ctx.lang)}</td>
-                  <td className="font-mono-num font-bold text-[var(--brand)]">{r.docCode}</td>
-                  <td className="text-[var(--text)]">{r.memo}</td>
-                  <td className="text-end font-mono-num text-[var(--income)]">{r.debit > 0 ? formatNum(r.debit) : '—'}</td>
-                  <td className="text-end font-mono-num text-[var(--expense)]">{r.credit > 0 ? formatNum(r.credit) : '—'}</td>
-                  <td className="text-end font-mono-num font-bold text-[var(--brand)]">{formatMoney(r.balance, curr, ctx.lang)}</td>
-                </tr>
-              ))}
-              {rows.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="text-center text-xs text-[var(--text-muted)] py-6">لا توجد قيود على هذا الحساب.</td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        <div className="md:hidden space-y-2">
+        <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
           {rows.map((r) => (
-            <div key={r.key} className={`${cardCls} p-3.5 flex items-start justify-between gap-2.5`}>
+            <div key={r.key} className="px-3.5 py-2.5 flex items-center justify-between gap-2.5">
               <div className="min-w-0">
-                <div className="text-[13px] font-medium text-[var(--text)] leading-snug">{r.memo}</div>
-                <div className="text-[11px] font-mono-num text-[var(--text-muted)] mt-0.5">
+                <div className="text-[14.5px] font-bold text-[var(--text)] leading-snug truncate">{r.memo || r.docCode}</div>
+                <div className="text-[12.5px] font-medium font-mono-num text-[var(--text-muted)] mt-0.5 truncate">
                   {r.docCode} · <span dir="ltr" className="inline-block">{formatDateAr(r.date, ctx.lang)}</span>
                 </div>
-                <div className="text-[11px] font-mono-num mt-1 text-[var(--text-muted)]">
-                  مدين: {formatNum(r.debit)} · دائن: {formatNum(r.credit)}
-                </div>
               </div>
-              <div className="text-end font-mono-num font-bold text-[13px] text-[var(--brand)] shrink-0">
-                {formatMoney(r.balance, curr, ctx.lang)}
+              <div className="text-end font-mono-num shrink-0">
+                <div className={`text-[13px] font-bold ${r.debit > 0 ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`}>
+                  {r.debit > 0 ? `مدين +${formatNum(r.debit)}` : `دائن -${formatNum(r.credit)}`}
+                </div>
+                <div className="text-[15px] font-extrabold text-[var(--brand)] mt-0.5">{formatMoney(r.balance, curr, ctx.lang)}</div>
               </div>
             </div>
           ))}
-          {rows.length === 0 && <div className={`${cardCls} p-5 text-center text-xs text-[var(--text-muted)]`}>لا توجد قيود على هذا الحساب.</div>}
+          {rows.length === 0 && <div className="p-6 text-center text-[14px] font-medium text-[var(--text-muted)]">لا توجد قيود على هذا الحساب.</div>}
         </div>
       </div>
     );
@@ -505,70 +448,104 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
           code="ORV-092"
           lang={ctx.lang}
           actions={
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex items-center gap-1.5">
               {ctx.can('ORV-092', 'export') && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      tb &&
-                      exportReportTablePDF({
-                        filename: 'orvex-trial-balance.pdf',
-                        title: 'ميزان المراجعة',
-                        companyName: ctx.settings.commercialName || ctx.settings.name,
-                        taxNo: ctx.settings.taxNo,
-                        headers: ['الرمز', 'الحساب', 'إجمالي مدين', 'إجمالي دائن', 'رصيد مدين', 'رصيد دائن'],
-                        rows: tb.rows.map((r) => [r.code, r.nameAr, formatNum(r.debit), formatNum(r.credit), formatNum(r.drBal), formatNum(r.crBal)]),
-                        summaryPairs: [
-                          { label: 'إجمالي المدين', value: formatMoney(tb.totalDr || 0, curr, ctx.lang) },
-                          { label: 'إجمالي الدائن', value: formatMoney(tb.totalCr || 0, curr, ctx.lang) },
-                          { label: 'الحالة', value: tb.balanced ? 'متوازن' : `فرق ${tb.diff}` },
-                        ],
-                        lang: ctx.lang,
-                      })
-                    }
-                    className={btnPrimary}
-                  >
-                    <FileText className="w-4 h-4" />
-                    <span>PDF</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      tb &&
+                <button
+                  type="button"
+                  onClick={() =>
+                    tb &&
+                    exportReportTablePDF({
+                      filename: 'orvex-trial-balance.pdf',
+                      title: 'ميزان المراجعة',
+                      companyName: ctx.settings.commercialName || ctx.settings.name,
+                      taxNo: ctx.settings.taxNo,
+                      headers: ['الرمز', 'الحساب', 'إجمالي مدين', 'إجمالي دائن', 'رصيد مدين', 'رصيد دائن'],
+                      rows: tb.rows.map((r) => [r.code, r.nameAr, formatNum(r.debit), formatNum(r.credit), formatNum(r.drBal), formatNum(r.crBal)]),
+                      summaryPairs: [
+                        { label: 'إجمالي المدين', value: formatMoney(tb.totalDr || 0, curr, ctx.lang) },
+                        { label: 'إجمالي الدائن', value: formatMoney(tb.totalCr || 0, curr, ctx.lang) },
+                        { label: 'الحالة', value: tb.balanced ? 'متوازن' : `فرق ${tb.diff}` },
+                      ],
+                      lang: ctx.lang,
+                    })
+                  }
+                  className={btnPrimary}
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>PDF</span>
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="خيارات التصدير والطباعة"
+                onClick={() => setExportMenuOpen('tb')}
+                className={btnSecondary}
+              >
+                <MoreHorizontal className="w-4 h-4" />
+                <span>تصدير</span>
+              </button>
+            </div>
+          }
+        />
+        <BottomSheet
+          open={exportMenuOpen === 'tb'}
+          onClose={() => setExportMenuOpen(null)}
+          title="تصدير وطباعة ميزان المراجعة"
+        >
+          <div className="space-y-2">
+            {ctx.can('ORV-092', 'export') && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (tb) {
                       exportRowsXLSX(
                         'orvex-trial-balance.xlsx',
                         'ميزان المراجعة',
                         ['الرمز', 'الحساب', 'إجمالي مدين', 'إجمالي دائن', 'رصيد مدين', 'رصيد دائن'],
                         tb.rows.map((r) => [r.code, r.nameAr, r.debit, r.credit, r.drBal, r.crBal]),
                         [ctx.settings.name, 'تقرير ميزان المراجعة'],
-                      )
+                      );
                     }
-                    className={btnSecondary}
-                  >
-                    <FileSpreadsheet className="w-4 h-4 text-[var(--income)]" />
-                    <span>Excel</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      tb &&
+                    setExportMenuOpen(null);
+                  }}
+                  className={`${btnEmerald} w-full justify-start`}
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  <span>تصدير جدول Excel (.xlsx)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (tb) {
                       exportRowsCSV(
                         'orvex-trial-balance.csv',
                         ['الرمز', 'الحساب', 'إجمالي مدين', 'إجمالي دائن', 'رصيد مدين', 'رصيد دائن'],
                         tb.rows.map((r) => [r.code, r.nameAr, r.debit, r.credit, r.drBal, r.crBal]),
-                      )
+                      );
                     }
-                    className={btnSecondary}
-                  >
-                    CSV
-                  </button>
-                </>
-              )}
-              <PrintButton />
-            </div>
-          }
-        />
+                    setExportMenuOpen(null);
+                  }}
+                  className={`${btnSecondary} w-full justify-start`}
+                >
+                  <Download className="w-4 h-4" />
+                  <span>تصدير ملف CSV</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setExportMenuOpen(null);
+                setTimeout(() => window.print(), 120);
+              }}
+              className={`${btnSecondary} w-full justify-start`}
+            >
+              <Printer className="w-4 h-4" />
+              <span>طباعة ميزان المراجعة</span>
+            </button>
+          </div>
+        </BottomSheet>
         <SectionTabs tabs={accountingTabs} activeId="ORV-092" onSelect={(id) => ctx.go(id)} />
 
         {tb && (
@@ -593,51 +570,16 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
           </div>
         )}
 
-        {/* Desktop Trial Balance Table */}
-        <div className="hidden md:block orvex-table-wrap">
-          <table className="orvex-table">
-            <thead>
-              <tr>
-                <th>الرمز</th>
-                <th>الحساب المحاسبي</th>
-                <th className="text-end">مجموع مدين</th>
-                <th className="text-end">مجموع دائن</th>
-                <th className="text-end">رصيد مدين</th>
-                <th className="text-end">رصيد دائن</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(tb?.rows || []).map((r) => (
-                <tr key={r.code}>
-                  <td className="font-mono-num font-bold text-[var(--brand)]">{r.code}</td>
-                  <td className="font-bold text-[var(--text)]">{r.nameAr}</td>
-                  <td className="text-end font-mono-num text-[var(--text-muted)]">{r.debit > 0 ? formatNum(r.debit) : '—'}</td>
-                  <td className="text-end font-mono-num text-[var(--text-muted)]">{r.credit > 0 ? formatNum(r.credit) : '—'}</td>
-                  <td className="text-end font-mono-num font-bold text-[var(--income)]">{r.drBal > 0 ? formatNum(r.drBal) : '—'}</td>
-                  <td className="text-end font-mono-num font-bold text-[var(--brand)]">{r.crBal > 0 ? formatNum(r.crBal) : '—'}</td>
-                </tr>
-              ))}
-              {tb && (
-                <tr className="orvex-table-total">
-                  <td colSpan={4}>إجمالي ميزان المراجعة</td>
-                  <td className="text-end font-mono-num text-[var(--income)]">{formatMoney(tb.totalDr || 0, curr, ctx.lang)}</td>
-                  <td className="text-end font-mono-num text-[var(--brand)]">{formatMoney(tb.totalCr || 0, curr, ctx.lang)}</td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        <div className="md:hidden space-y-2">
+        <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
           {(tb?.rows || []).map((r) => (
-            <div key={r.code} className={`${cardCls} p-3.5 flex items-center justify-between gap-2.5`}>
+            <div key={r.code} className="px-3.5 py-2.5 flex items-center justify-between gap-2.5">
               <div className="min-w-0">
-                <div className="font-bold text-[13px] text-[var(--text)] truncate">{r.nameAr}</div>
-                <div className="text-[11px] font-mono-num text-[var(--text-muted)]">{r.code}</div>
+                <div className="font-bold text-[15px] text-[var(--text)] truncate">{r.nameAr}</div>
+                <div className="text-[12.5px] font-medium font-mono-num text-[var(--text-muted)]">{r.code}</div>
               </div>
-              <div className="text-end font-mono-num text-xs shrink-0 space-y-0.5">
-                {r.drBal > 0 && <div className="text-[var(--income)] font-bold">مدين: {formatNum(r.drBal)}</div>}
-                {r.crBal > 0 && <div className="text-[var(--brand)] font-bold">دائن: {formatNum(r.crBal)}</div>}
+              <div className="text-end font-mono-num shrink-0 space-y-0.5">
+                {r.drBal > 0 && <div className="text-[14px] text-[var(--income)] font-extrabold">مدين {formatNum(r.drBal)}</div>}
+                {r.crBal > 0 && <div className="text-[14px] text-[var(--brand)] font-extrabold">دائن {formatNum(r.crBal)}</div>}
               </div>
             </div>
           ))}
@@ -655,9 +597,9 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
           code={sc}
           lang={ctx.lang}
           actions={
-            <div className="flex flex-wrap gap-1.5">
-              {ctx.can(sc, 'export') && (sc === 'ORV-093' || sc === 'ORV-094') && (
-                <>
+            sc === 'ORV-093' || sc === 'ORV-094' ? (
+              <div className="flex items-center gap-1.5">
+                {ctx.can(sc, 'export') && (
                   <button
                     type="button"
                     onClick={() => {
@@ -708,56 +650,88 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
                     <FileText className="w-4 h-4" />
                     <span>PDF</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (sc === 'ORV-093' && inc) {
-                        exportRowsXLSX(
-                          'orvex-income-statement.xlsx',
-                          'قائمة الدخل',
-                          ['البند المحاسبي', 'القيمة'],
-                          [
-                            ['إيراد المبيعات (4000)', inc.sales],
-                            ['مردودات المبيعات (4100)', inc.returns],
-                            ['صافي المبيعات', inc.netSales],
-                            ['تكلفة البضاعة المباعة (5000)', inc.cogs],
-                            ['مجمل الربح', inc.grossProfit],
-                            ['مصروفات تشغيلية (6000)', inc.opex],
-                            ['الرواتب والعمولات (6300)', inc.payroll],
-                            ['الإهلاك (6200)', inc.depreciation],
-                            ['صافي الربح المحاسبي', inc.profit],
-                          ],
-                        );
-                      } else if (sc === 'ORV-094' && bs) {
-                        exportRowsXLSX(
-                          'orvex-balance-sheet.xlsx',
-                          'المركز المالي',
-                          ['البند', 'الرصيد'],
-                          [
-                            ['الصندوق الرئيسي (1000)', bs.cash],
-                            ['البنك (1010)', bs.bank],
-                            ['ذمم العملاء (1100)', bs.ar],
-                            ['المخزون بالمستودعات (1200)', bs.inv],
-                            ['إجمالي الأصول', bs.totalAssets],
-                            ['ذمم الموردين (2000)', bs.ap],
-                            ['إجمالي الالتزامات', bs.totalLiabilities],
-                            ['رأس المال (3000)', bs.capital],
-                            ['صافي ربح الفترة', bs.currentProfit],
-                          ],
-                        );
-                      }
-                    }}
-                    className={btnSecondary}
-                  >
-                    <FileSpreadsheet className="w-4 h-4 text-[var(--income)]" />
-                    <span>Excel</span>
-                  </button>
-                </>
-              )}
+                )}
+                <button
+                  type="button"
+                  aria-label="خيارات التصدير والطباعة"
+                  onClick={() => setExportMenuOpen('stmt')}
+                  className={btnSecondary}
+                >
+                  <MoreHorizontal className="w-4 h-4" />
+                  <span>تصدير</span>
+                </button>
+              </div>
+            ) : (
               <PrintButton />
-            </div>
+            )
           }
         />
+        <BottomSheet
+          open={exportMenuOpen === 'stmt'}
+          onClose={() => setExportMenuOpen(null)}
+          title={sc === 'ORV-093' ? 'تصدير وطباعة قائمة الدخل' : 'تصدير وطباعة المركز المالي'}
+        >
+          <div className="space-y-2">
+            {ctx.can(sc, 'export') && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (sc === 'ORV-093' && inc) {
+                    exportRowsXLSX(
+                      'orvex-income-statement.xlsx',
+                      'قائمة الدخل',
+                      ['البند المحاسبي', 'القيمة'],
+                      [
+                        ['إيراد المبيعات (4000)', inc.sales],
+                        ['مردودات المبيعات (4100)', inc.returns],
+                        ['صافي المبيعات', inc.netSales],
+                        ['تكلفة البضاعة المباعة (5000)', inc.cogs],
+                        ['مجمل الربح', inc.grossProfit],
+                        ['مصروفات تشغيلية (6000)', inc.opex],
+                        ['الرواتب والعمولات (6300)', inc.payroll],
+                        ['الإهلاك (6200)', inc.depreciation],
+                        ['صافي الربح المحاسبي', inc.profit],
+                      ],
+                    );
+                  } else if (sc === 'ORV-094' && bs) {
+                    exportRowsXLSX(
+                      'orvex-balance-sheet.xlsx',
+                      'المركز المالي',
+                      ['البند', 'الرصيد'],
+                      [
+                        ['الصندوق الرئيسي (1000)', bs.cash],
+                        ['البنك (1010)', bs.bank],
+                        ['ذمم العملاء (1100)', bs.ar],
+                        ['المخزون بالمستودعات (1200)', bs.inv],
+                        ['إجمالي الأصول', bs.totalAssets],
+                        ['ذمم الموردين (2000)', bs.ap],
+                        ['إجمالي الالتزامات', bs.totalLiabilities],
+                        ['رأس المال (3000)', bs.capital],
+                        ['صافي ربح الفترة', bs.currentProfit],
+                      ],
+                    );
+                  }
+                  setExportMenuOpen(null);
+                }}
+                className={`${btnEmerald} w-full justify-start`}
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>تصدير جدول Excel (.xlsx)</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setExportMenuOpen(null);
+                setTimeout(() => window.print(), 120);
+              }}
+              className={`${btnSecondary} w-full justify-start`}
+            >
+              <Printer className="w-4 h-4" />
+              <span>طباعة التقرير</span>
+            </button>
+          </div>
+        </BottomSheet>
         <SectionTabs tabs={accountingTabs} activeId={sc} onSelect={(id) => ctx.go(id)} />
         {sc === 'ORV-093' && inc && (
           <div className={`${cardCls} max-w-3xl p-4 space-y-2 text-[13px]`}>
@@ -778,7 +752,7 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
         )}
 
         {sc === 'ORV-094' && bs && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
+          <div className="grid grid-cols-1 gap-3 items-start">
             <div className={`${cardCls} p-4 space-y-2 text-[13px]`}>
               <h3 className="font-bold text-sm mb-1.5 text-[var(--text)] pb-1.5 border-b border-[var(--border)]">الأصول</h3>
               <div className="flex justify-between gap-2 py-0.5"><span>الصندوق الرئيسي (1000)</span><span className="font-mono-num">{formatMoney(bs.cash, curr, ctx.lang)}</span></div>
@@ -813,7 +787,7 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
         )}
 
         {sc === 'ORV-095' && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
+          <div className="grid grid-cols-1 gap-3 items-start">
             <div className={`${cardCls} p-4 space-y-2 text-[13px]`}>
               <h3 className="font-bold text-sm text-[var(--text)] mb-1.5 pb-1.5 border-b border-[var(--border)]">الأنشطة التشغيلية</h3>
               <div className="flex justify-between gap-2"><span>صافي الربح المحاسبي</span><span className="font-mono-num">{formatMoney(acc?.cashFlow?.operatingActivities.netIncome || 0, curr, ctx.lang)}</span></div>
@@ -859,33 +833,19 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
     if (sc === 'ORV-096') {
       return (
         <div className="space-y-3">
-          <ScreenHeader code="ORV-096" lang={ctx.lang} />
+          <ScreenHeader
+            code="ORV-096"
+            lang={ctx.lang}
+            actions={
+              ctx.can('ORV-096', 'add') ? (
+                <button type="button" onClick={() => setAddCostCenterOpen(true)} className={btnPrimary}>
+                  <Plus className="w-4 h-4" />
+                  <span>مركز</span>
+                </button>
+              ) : undefined
+            }
+          />
           <SectionTabs tabs={accountingTabs} activeId="ORV-096" onSelect={(id) => ctx.go(id)} />
-          {ctx.can('ORV-096', 'add') && (
-            <div className={`${cardCls} p-3.5 space-y-2.5`}>
-              <div className="grid grid-cols-3 gap-2">
-                <input className={`${inputCls} col-span-2`} value={ccName} onChange={(e) => setCcName(e.target.value)} placeholder="اسم مركز التكلفة..." />
-                <input className={`${inputCls} font-mono-num`} value={ccCode} onChange={(e) => setCcCode(e.target.value)} placeholder="الرمز" />
-              </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await apiFetch('/api/accounting/cost-centers', { method: 'POST', body: JSON.stringify({ name: ccName, code: ccCode }) });
-                    setCcName('');
-                    setCcCode('');
-                    await ctx.refreshAll();
-                    ctx.notify('تم إضافة مركز التكلفة', 'ok');
-                  } catch (err) {
-                    ctx.notify(err instanceof Error ? err.message : 'تعذر إضافة مركز التكلفة', 'err');
-                  }
-                }}
-                className={`${btnPrimary} w-full`}
-              >
-                إضافة مركز تكلفة
-              </button>
-            </div>
-          )}
           <div className={`${cardCls} p-4`}>
             <ul className="divide-y divide-[var(--border)] text-[13px]">
               {(acc?.costCenters || []).map((c) => (
@@ -897,6 +857,37 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
               {(acc?.costCenters || []).length === 0 && <li className="text-[var(--text-muted)] text-xs py-2 text-center">لا توجد مراكز تكلفة مضافة بعد.</li>}
             </ul>
           </div>
+
+          <BottomSheet
+            open={addCostCenterOpen}
+            onClose={() => setAddCostCenterOpen(false)}
+            title="إضافة مركز تكلفة"
+          >
+            <div className="space-y-3">
+              <div className="grid grid-cols-3 gap-2">
+                <input className={`${inputCls} col-span-2`} value={ccName} onChange={(e) => setCcName(e.target.value)} placeholder="اسم مركز التكلفة..." />
+                <input className={`${inputCls} font-mono-num`} value={ccCode} onChange={(e) => setCcCode(e.target.value)} placeholder="الرمز" />
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await apiFetch('/api/accounting/cost-centers', { method: 'POST', body: JSON.stringify({ name: ccName, code: ccCode }) });
+                    setCcName('');
+                    setCcCode('');
+                    setAddCostCenterOpen(false);
+                    await ctx.refreshAll();
+                    ctx.notify('تم إضافة مركز التكلفة', 'ok');
+                  } catch (err) {
+                    ctx.notify(err instanceof Error ? err.message : 'تعذر إضافة مركز التكلفة', 'err');
+                  }
+                }}
+                className={`${btnPrimary} w-full`}
+              >
+                إضافة مركز تكلفة
+              </button>
+            </div>
+          </BottomSheet>
         </div>
       );
     }
@@ -1058,195 +1049,217 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
 
     const hasReportFilters = Boolean(repFromDate || repToDate || repPartyId || repEmployeeId || repWarehouseId || repSearch);
 
+    const advFiltersCount = [repFromDate, repToDate, repPartyId, repEmployeeId, repWarehouseId].filter(Boolean).length;
+
     return (
       <div className="space-y-3">
         <ScreenHeader
           code={sc}
           lang={ctx.lang}
           actions={
-            <div className="flex flex-wrap gap-1.5 no-print">
+            <div className="flex items-center gap-1.5 no-print">
               {ctx.can(sc, 'export') && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sc === 'ORV-102'
-                        ? exportReportTablePDF({
-                            filename: 'orvex-inventory-valuation.pdf',
-                            title: 'تقرير تقييم المخزون والجرد',
-                            companyName: ctx.settings.commercialName || ctx.settings.name,
-                            taxNo: ctx.settings.taxNo,
-                            headers: ['الكود', 'الصنف', 'الكمية', 'التكلفة', 'قيمة التكلفة'],
-                            rows: inventoryRows.map((r) => [
-                              r.item.sku || '—',
-                              r.item.name,
-                              formatNum(r.qty, 0),
-                              formatMoney(r.item.cost, curr, ctx.lang),
-                              formatMoney(r.costVal, curr, ctx.lang),
-                            ]),
-                            summaryPairs: [
-                              { label: 'الأصناف', value: String(inventoryRows.length) },
-                              { label: 'تكلفة المخزون', value: formatMoney(invTotalCostVal, curr, ctx.lang) },
-                              { label: 'القيمة البيعية', value: formatMoney(invTotalRetailVal, curr, ctx.lang) },
-                            ],
-                            lang: ctx.lang,
-                          })
-                        : exportReportTablePDF({
-                            filename: `orvex-${sc.toLowerCase()}-report.pdf`,
-                            title: reportTabs.find((t) => t.id === sc)?.label || 'تقرير أروفكس',
-                            companyName: ctx.settings.commercialName || ctx.settings.name,
-                            taxNo: ctx.settings.taxNo,
-                            headers: ['الرمز', 'التاريخ', 'النوع', 'الطرف', 'الإجمالي', 'المتبقي'],
-                            rows: reportDocs.map((d) => [
-                              d.code,
-                              formatDateAr(d.date, ctx.lang),
-                              labelKind(d.kind, ctx.lang),
-                              d.party_name || 'نقدي',
-                              formatMoney(d.total, d.currency || curr, ctx.lang),
-                              formatMoney(d.remaining, d.currency || curr, ctx.lang),
-                            ]),
-                            summaryPairs: [
-                              { label: 'عدد المستندات', value: String(reportDocs.length) },
-                              { label: 'المبيعات', value: formatMoney(totalSalesDoc, curr, ctx.lang) },
-                              { label: 'المصروفات', value: formatMoney(totalExpensesDoc, curr, ctx.lang) },
-                            ],
-                            lang: ctx.lang,
-                          })
-                    }
-                    className={btnPrimary}
-                  >
-                    <FileText className="w-4 h-4" />
-                    <span>تصدير PDF</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sc === 'ORV-102'
-                        ? exportRowsXLSX(
-                            'orvex-inventory-valuation.xlsx',
-                            'تقييم المخزون',
-                            ['الكود', 'الصنف', 'الكمية', 'سعر التكلفة', 'قيمة التكلفة', 'سعر البيع', 'القيمة البيعية', 'الحد الأدنى'],
-                            inventoryRows.map((r) => [
-                              r.item.sku,
-                              r.item.name,
-                              r.qty,
-                              r.item.cost,
-                              r.costVal,
-                              r.item.price,
-                              r.retailVal,
-                              r.item.min_stock,
-                            ]),
-                            [ctx.settings.name, 'تقرير المخزون والجرد'],
-                          )
-                        : exportRowsXLSX(
-                            `orvex-${sc.toLowerCase()}-report.xlsx`,
-                            reportTabs.find((t) => t.id === sc)?.label || 'تقرير',
-                            ['الرمز', 'التاريخ', 'النوع', 'الطرف', 'الإجمالي', 'المدفوع', 'المتبقي', 'الحالة'],
-                            reportDocs.map((d) => [d.code, d.date, labelKind(d.kind, ctx.lang), d.party_name || '', d.total, d.paid, d.remaining, d.status]),
-                            [ctx.settings.name, reportTabs.find((t) => t.id === sc)?.label || 'تقرير'],
-                          )
-                    }
-                    className={btnEmerald}
-                  >
-                    <FileSpreadsheet className="w-4 h-4" />
-                    <span>Excel</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sc === 'ORV-102'
-                        ? exportRowsCSV(
-                            'orvex-inventory-valuation.csv',
-                            ['الكود', 'الصنف', 'الكمية', 'سعر التكلفة', 'قيمة التكلفة', 'سعر البيع', 'القيمة البيعية', 'الحد الأدنى', 'التالف'],
-                            inventoryRows.map((r) => [
-                              r.item.sku,
-                              r.item.name,
-                              r.qty,
-                              r.item.cost,
-                              r.costVal,
-                              r.item.price,
-                              r.retailVal,
-                              r.item.min_stock,
-                              r.item.damagedQty,
-                            ]),
-                          )
-                        : exportRowsCSV(
-                            `orvex-${sc.toLowerCase()}-report.csv`,
-                            ['الرمز', 'التاريخ', 'النوع', 'الطرف', 'الإجمالي', 'المدفوع', 'المتبقي', 'الحالة'],
-                            reportDocs.map((d) => [d.code, d.date, labelKind(d.kind, ctx.lang), d.party_name || '', d.total, d.paid, d.remaining, d.status]),
-                          )
-                    }
-                    className={btnSecondary}
-                  >
-                    <span>CSV</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      downloadFile(
-                        'orvex-report.json',
-                        JSON.stringify(
-                          {
-                            screen: sc,
-                            filters: { repFromDate, repToDate, repPartyId, repEmployeeId, repWarehouseId },
-                            docs: reportDocs,
-                            inventoryValuation: sc === 'ORV-102' ? inventoryRows : undefined,
-                            trialBalance: acc?.trialBalance,
-                            income: acc?.incomeStatement,
-                            cashFlow: acc?.cashFlow,
-                            aging: agingData,
-                            custody: ctx.custodyList,
-                          },
-                          null,
-                          2,
-                        ),
-                        'application/json',
-                      )
-                    }
-                    className={btnSecondary}
-                  >
-                    <Download className="w-4 h-4" />
-                    <span>JSON</span>
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() =>
+                    sc === 'ORV-102'
+                      ? exportReportTablePDF({
+                          filename: 'orvex-inventory-valuation.pdf',
+                          title: 'تقرير تقييم المخزون والجرد',
+                          companyName: ctx.settings.commercialName || ctx.settings.name,
+                          taxNo: ctx.settings.taxNo,
+                          headers: ['الكود', 'الصنف', 'الكمية', 'التكلفة', 'قيمة التكلفة'],
+                          rows: inventoryRows.map((r) => [
+                            r.item.sku || '—',
+                            r.item.name,
+                            formatNum(r.qty, 0),
+                            formatMoney(r.item.cost, curr, ctx.lang),
+                            formatMoney(r.costVal, curr, ctx.lang),
+                          ]),
+                          summaryPairs: [
+                            { label: 'الأصناف', value: String(inventoryRows.length) },
+                            { label: 'تكلفة المخزون', value: formatMoney(invTotalCostVal, curr, ctx.lang) },
+                            { label: 'القيمة البيعية', value: formatMoney(invTotalRetailVal, curr, ctx.lang) },
+                          ],
+                          lang: ctx.lang,
+                        })
+                      : exportReportTablePDF({
+                          filename: `orvex-${sc.toLowerCase()}-report.pdf`,
+                          title: reportTabs.find((t) => t.id === sc)?.label || 'تقرير أروفكس',
+                          companyName: ctx.settings.commercialName || ctx.settings.name,
+                          taxNo: ctx.settings.taxNo,
+                          headers: ['الرمز', 'التاريخ', 'النوع', 'الطرف', 'الإجمالي', 'المتبقي'],
+                          rows: reportDocs.map((d) => [
+                            d.code,
+                            formatDateAr(d.date, ctx.lang),
+                            labelKind(d.kind, ctx.lang),
+                            d.party_name || 'نقدي',
+                            formatMoney(d.total, d.currency || curr, ctx.lang),
+                            formatMoney(d.remaining, d.currency || curr, ctx.lang),
+                          ]),
+                          summaryPairs: [
+                            { label: 'عدد المستندات', value: String(reportDocs.length) },
+                            { label: 'المبيعات', value: formatMoney(totalSalesDoc, curr, ctx.lang) },
+                            { label: 'المصروفات', value: formatMoney(totalExpensesDoc, curr, ctx.lang) },
+                          ],
+                          lang: ctx.lang,
+                        })
+                  }
+                  className={btnPrimary}
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>PDF</span>
+                </button>
               )}
-              <PrintButton />
+              <button
+                type="button"
+                aria-label="خيارات التصدير والطباعة"
+                onClick={() => setExportMenuOpen('rep')}
+                className={btnSecondary}
+              >
+                <MoreHorizontal className="w-4 h-4" />
+                <span>تصدير</span>
+              </button>
             </div>
           }
         />
-        <SectionTabs tabs={reportTabs} activeId={reportTabs.some((t) => t.id === sc) ? sc : 'ORV-098'} onSelect={(id) => ctx.go(id)} />
+        <BottomSheet
+          open={exportMenuOpen === 'rep'}
+          onClose={() => setExportMenuOpen(null)}
+          title="تصدير وطباعة التقرير"
+        >
+          <div className="space-y-2">
+            {ctx.can(sc, 'export') && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (sc === 'ORV-102') {
+                      exportRowsXLSX(
+                        'orvex-inventory-valuation.xlsx',
+                        'تقييم المخزون',
+                        ['الكود', 'الصنف', 'الكمية', 'سعر التكلفة', 'قيمة التكلفة', 'سعر البيع', 'القيمة البيعية', 'الحد الأدنى'],
+                        inventoryRows.map((r) => [
+                          r.item.sku,
+                          r.item.name,
+                          r.qty,
+                          r.item.cost,
+                          r.costVal,
+                          r.item.price,
+                          r.retailVal,
+                          r.item.min_stock,
+                        ]),
+                        [ctx.settings.name, 'تقرير المخزون والجرد'],
+                      );
+                    } else {
+                      exportRowsXLSX(
+                        `orvex-${sc.toLowerCase()}-report.xlsx`,
+                        reportTabs.find((t) => t.id === sc)?.label || 'تقرير',
+                        ['الرمز', 'التاريخ', 'النوع', 'الطرف', 'الإجمالي', 'المدفوع', 'المتبقي', 'الحالة'],
+                        reportDocs.map((d) => [d.code, d.date, labelKind(d.kind, ctx.lang), d.party_name || '', d.total, d.paid, d.remaining, d.status]),
+                        [ctx.settings.name, reportTabs.find((t) => t.id === sc)?.label || 'تقرير'],
+                      );
+                    }
+                    setExportMenuOpen(null);
+                  }}
+                  className={`${btnEmerald} w-full justify-start`}
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  <span>تصدير Excel (.xlsx)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (sc === 'ORV-102') {
+                      exportRowsCSV(
+                        'orvex-inventory-valuation.csv',
+                        ['الكود', 'الصنف', 'الكمية', 'سعر التكلفة', 'قيمة التكلفة', 'سعر البيع', 'القيمة البيعية', 'الحد الأدنى', 'التالف'],
+                        inventoryRows.map((r) => [
+                          r.item.sku,
+                          r.item.name,
+                          r.qty,
+                          r.item.cost,
+                          r.costVal,
+                          r.item.price,
+                          r.retailVal,
+                          r.item.min_stock,
+                          r.item.damagedQty,
+                        ]),
+                      );
+                    } else {
+                      exportRowsCSV(
+                        `orvex-${sc.toLowerCase()}-report.csv`,
+                        ['الرمز', 'التاريخ', 'النوع', 'الطرف', 'الإجمالي', 'المدفوع', 'المتبقي', 'الحالة'],
+                        reportDocs.map((d) => [d.code, d.date, labelKind(d.kind, ctx.lang), d.party_name || '', d.total, d.paid, d.remaining, d.status]),
+                      );
+                    }
+                    setExportMenuOpen(null);
+                  }}
+                  className={`${btnSecondary} w-full justify-start`}
+                >
+                  <Download className="w-4 h-4" />
+                  <span>تصدير ملف CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadFile(
+                      'orvex-report.json',
+                      JSON.stringify(
+                        {
+                          screen: sc,
+                          filters: { repFromDate, repToDate, repPartyId, repEmployeeId, repWarehouseId },
+                          docs: reportDocs,
+                          inventoryValuation: sc === 'ORV-102' ? inventoryRows : undefined,
+                          trialBalance: acc?.trialBalance,
+                          income: acc?.incomeStatement,
+                          cashFlow: acc?.cashFlow,
+                          aging: agingData,
+                          custody: ctx.custodyList,
+                        },
+                        null,
+                        2,
+                      ),
+                      'application/json',
+                    );
+                    setExportMenuOpen(null);
+                  }}
+                  className={`${btnSecondary} w-full justify-start`}
+                >
+                  <Download className="w-4 h-4" />
+                  <span>تصدير حزمة JSON</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setExportMenuOpen(null);
+                setTimeout(() => window.print(), 120);
+              }}
+              className={`${btnSecondary} w-full justify-start`}
+            >
+              <Printer className="w-4 h-4" />
+              <span>طباعة التقرير</span>
+            </button>
+          </div>
+        </BottomSheet>
+        <ModuleInternalNav
+          ctx={ctx}
+          moduleId="reports"
+          activeScreen={sc}
+          mode={sc === 'ORV-098' ? 'hub' : 'strip'}
+          metaByCode={{
+            'ORV-099': formatMoney(Number(ctx.dashboard?.metrics?.salesTotal || 0), curr, ctx.lang),
+            'ORV-100': formatMoney(agingData?.buckets.total || 0, curr, ctx.lang),
+            'ORV-101': formatMoney(Number(ctx.dashboard?.metrics?.expensesTotal || 0), curr, ctx.lang),
+            'ORV-102': formatMoney(invTotalCostVal, curr, ctx.lang),
+            'ORV-104': formatMoney(acc?.incomeStatement.profit || 0, curr, ctx.lang),
+            'ORV-103': targetsList.length > 0 ? `${avgTargetPct}% إنجاز (${targetsList.length})` : undefined,
+          }}
+        />
 
-        {/* Summary Quick Cards (6 balanced 2/3-column grid) */}
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5">
-          <button type="button" onClick={() => ctx.go('ORV-099')} className={`${cardCls} p-3 text-start hover:border-[var(--brand)] active:border-[var(--brand)] cursor-pointer transition-colors ${sc === 'ORV-099' ? 'ring-1 ring-[var(--brand)]' : ''}`}>
-            <div className="text-[11px] text-[var(--text-muted)] font-medium">المبيعات والمشتريات</div>
-            <div className="font-bold text-sm text-[var(--brand)] mt-1 tabular-nums">{formatMoney(Number(ctx.dashboard?.metrics?.salesTotal || 0), curr, ctx.lang)}</div>
-          </button>
-          <button type="button" onClick={() => ctx.go('ORV-100')} className={`${cardCls} p-3 text-start hover:border-[var(--brand)] active:border-[var(--brand)] cursor-pointer transition-colors ${sc === 'ORV-100' ? 'ring-1 ring-[var(--brand)]' : ''}`}>
-            <div className="text-[11px] text-[var(--text-muted)] font-medium">أعمار الديون</div>
-            <div className="font-bold text-sm text-[var(--warning)] mt-1 tabular-nums">{formatMoney(agingData?.buckets.total || 0, curr, ctx.lang)}</div>
-          </button>
-          <button type="button" onClick={() => ctx.go('ORV-101')} className={`${cardCls} p-3 text-start hover:border-[var(--brand)] active:border-[var(--brand)] cursor-pointer transition-colors ${sc === 'ORV-101' ? 'ring-1 ring-[var(--brand)]' : ''}`}>
-            <div className="text-[11px] text-[var(--text-muted)] font-medium">العهدة والمصروفات</div>
-            <div className="font-bold text-sm text-[var(--expense)] mt-1 tabular-nums">{formatMoney(Number(ctx.dashboard?.metrics?.expensesTotal || 0), curr, ctx.lang)}</div>
-          </button>
-          <button type="button" onClick={() => ctx.go('ORV-102')} className={`${cardCls} p-3 text-start hover:border-[var(--brand)] active:border-[var(--brand)] cursor-pointer transition-colors ${sc === 'ORV-102' ? 'ring-1 ring-[var(--brand)]' : ''}`}>
-            <div className="text-[11px] text-[var(--text-muted)] font-medium">تقييم المخزون والجرد</div>
-            <div className="font-bold text-sm text-[var(--brand)] mt-1 tabular-nums">{formatMoney(invTotalCostVal, curr, ctx.lang)}</div>
-          </button>
-          <button type="button" onClick={() => ctx.go('ORV-104')} className={`${cardCls} p-3 text-start hover:border-[var(--brand)] active:border-[var(--brand)] cursor-pointer transition-colors ${sc === 'ORV-104' ? 'ring-1 ring-[var(--brand)]' : ''}`}>
-            <div className="text-[11px] text-[var(--text-muted)] font-medium">الأرباح والتسويات</div>
-            <div className="font-bold text-sm text-[var(--income)] mt-1 tabular-nums">{formatMoney(acc?.incomeStatement.profit || 0, curr, ctx.lang)}</div>
-          </button>
-          <button type="button" onClick={() => ctx.go('ORV-103')} className={`${cardCls} p-3 text-start hover:border-[var(--brand)] active:border-[var(--brand)] cursor-pointer transition-colors`}>
-            <div className="text-[11px] text-[var(--text-muted)] font-medium">الأهداف والعمولات</div>
-            <div className="font-bold text-sm text-[var(--income)] mt-1 tabular-nums">
-              {targetsList.length > 0 ? `${avgTargetPct}% إنجاز (${targetsList.length})` : 'عرض الأهداف ›'}
-            </div>
-          </button>
-        </div>
-
-        {/* Direct Filters Panel */}
+        {/* Compact Mobile-First Filters Panel */}
         <div className={`${cardCls} p-3.5 space-y-2.5 no-print`}>
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
             {[
@@ -1264,7 +1277,7 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
                     setRepFromDate(p.from);
                     setRepToDate(p.to);
                   }}
-                  className={`min-h-[40px] px-3 rounded-[var(--r-sm)] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`min-h-[42px] px-3 rounded-[var(--r-sm)] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
                     active ? 'orvex-pri-grad font-bold' : 'bg-[var(--surface-2)] text-[var(--text-muted)] border border-[var(--border)]'
                   }`}
                 >
@@ -1273,51 +1286,77 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
               );
             })}
           </div>
-          <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-            <div>
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">من تاريخ</label>
-              <input type="date" className={inputCls} value={repFromDate} onChange={(e) => setRepFromDate(e.target.value)} />
-            </div>
-            <div>
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">إلى تاريخ</label>
-              <input type="date" className={inputCls} value={repToDate} onChange={(e) => setRepToDate(e.target.value)} />
-            </div>
-            <div className="col-span-2 md:col-span-1">
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">بحث</label>
+
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
               <input
-                className={inputCls}
+                className={`${inputCls} ps-9 ${repSearch ? 'pe-10' : ''}`}
                 value={repSearch}
                 onChange={(e) => setRepSearch(e.target.value)}
-                placeholder="رمز المستند أو الصنف..."
+                placeholder="بحث برمز المستند أو الصنف..."
               />
+              {repSearch && (
+                <button
+                  type="button"
+                  aria-label="مسح البحث"
+                  onClick={() => setRepSearch('')}
+                  className="w-9 h-9 inline-flex items-center justify-center text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1.5 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
-            <select className={inputCls} value={repPartyId} onChange={(e) => setRepPartyId(e.target.value)} aria-label="تصفية بالعميل أو المورد">
-              <option value="">كل العملاء والموردين</option>
-              {ctx.parties.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({p.type === 'customer' ? 'عميل' : 'مورد'})
-                </option>
-              ))}
-            </select>
-            <select className={inputCls} value={repEmployeeId} onChange={(e) => setRepEmployeeId(e.target.value)} aria-label="تصفية بالمندوب">
-              <option value="">كل المندوبين والموظفين</option>
-              {(ctx.ops?.employees || []).map((emp) => (
-                <option key={emp.id} value={emp.id}>
-                  {emp.name}
-                </option>
-              ))}
-            </select>
-            {ctx.warehouses.length > 0 && (
-              <select className={inputCls} value={repWarehouseId} onChange={(e) => setRepWarehouseId(e.target.value)} aria-label="تصفية بالمستودع">
-                <option value="">كل المستودعات</option>
-                {ctx.warehouses.map((wh) => (
-                  <option key={wh.id} value={wh.id}>
-                    {wh.name}
+            <button
+              type="button"
+              onClick={() => setRepAdvOpen((v) => !v)}
+              className={`${repAdvOpen || advFiltersCount > 0 ? btnPrimary : btnSecondary} shrink-0 px-3`}
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+              <span>{advFiltersCount > 0 ? `تصفية (${advFiltersCount})` : 'تصفية'}</span>
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${repAdvOpen ? 'rotate-180' : ''}`} />
+            </button>
+          </div>
+
+          {repAdvOpen && (
+            <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-[var(--border)]">
+              <div>
+                <label className="block text-[11px] text-[var(--text-muted)] mb-1">من تاريخ</label>
+                <input type="date" className={inputCls} value={repFromDate} onChange={(e) => setRepFromDate(e.target.value)} />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[var(--text-muted)] mb-1">إلى تاريخ</label>
+                <input type="date" className={inputCls} value={repToDate} onChange={(e) => setRepToDate(e.target.value)} />
+              </div>
+              <select className={inputCls} value={repPartyId} onChange={(e) => setRepPartyId(e.target.value)} aria-label="تصفية بالعميل أو المورد">
+                <option value="">كل العملاء والموردين</option>
+                {ctx.parties.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.type === 'customer' ? 'عميل' : 'مورد'})
                   </option>
                 ))}
               </select>
-            )}
-          </div>
+              <select className={inputCls} value={repEmployeeId} onChange={(e) => setRepEmployeeId(e.target.value)} aria-label="تصفية بالمندوب">
+                <option value="">كل المندوبين والموظفين</option>
+                {(ctx.ops?.employees || []).map((emp) => (
+                  <option key={emp.id} value={emp.id}>
+                    {emp.name}
+                  </option>
+                ))}
+              </select>
+              {ctx.warehouses.length > 0 && (
+                <select className={`${inputCls} col-span-2`} value={repWarehouseId} onChange={(e) => setRepWarehouseId(e.target.value)} aria-label="تصفية بالمستودع">
+                  <option value="">كل المستودعات</option>
+                  {ctx.warehouses.map((wh) => (
+                    <option key={wh.id} value={wh.id}>
+                      {wh.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
+
           {hasReportFilters && (
             <button
               type="button"
@@ -1329,7 +1368,7 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
                 setRepWarehouseId('');
                 setRepSearch('');
               }}
-              className={`${btnSecondary} w-full md:w-auto text-xs`}
+              className={`${btnSecondary} w-full text-xs`}
             >
               إعادة ضبط الفلاتر
             </button>
@@ -1338,86 +1377,86 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
 
         {/* Specific Analytics Strip per Tab */}
         {sc === 'ORV-099' && (
-          <div className={`${cardCls} p-3.5 grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs`}>
+          <div className={`${cardCls} p-3.5 grid grid-cols-2 gap-2`}>
             <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-              <div className="text-[11px] text-[var(--text-muted)]">إجمالي المبيعات ونقاط البيع</div>
-              <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--income)]">{formatMoney(totalSalesDoc, curr, ctx.lang)}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">إجمالي المبيعات ونقاط البيع</div>
+              <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--income)]">{formatMoney(totalSalesDoc, curr, ctx.lang)}</div>
             </div>
             <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-              <div className="text-[11px] text-[var(--text-muted)]">مردودات المبيعات</div>
-              <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--expense)]">{formatMoney(totalSaleRetDoc, curr, ctx.lang)}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">مردودات المبيعات</div>
+              <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--expense)]">{formatMoney(totalSaleRetDoc, curr, ctx.lang)}</div>
             </div>
             <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-              <div className="text-[11px] text-[var(--text-muted)]">إجمالي المشتريات</div>
-              <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--brand)]">{formatMoney(totalPurchaseDoc, curr, ctx.lang)}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">إجمالي المشتريات</div>
+              <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--brand)]">{formatMoney(totalPurchaseDoc, curr, ctx.lang)}</div>
             </div>
             <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-              <div className="text-[11px] text-[var(--text-muted)]">مردودات المشتريات</div>
-              <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--warning)]">{formatMoney(totalPurRetDoc, curr, ctx.lang)}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">مردودات المشتريات</div>
+              <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--warning)]">{formatMoney(totalPurRetDoc, curr, ctx.lang)}</div>
             </div>
           </div>
         )}
 
         {sc === 'ORV-100' && (
-          <div className={`${cardCls} p-3.5 grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs`}>
+          <div className={`${cardCls} p-3.5 grid grid-cols-2 gap-2`}>
             <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-              <div className="text-[11px] text-[var(--text-muted)]">إجمالي التحصيلات والأقساط</div>
-              <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--income)]">{formatMoney(totalReceiptsDoc, curr, ctx.lang)}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">إجمالي التحصيلات والأقساط</div>
+              <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--income)]">{formatMoney(totalReceiptsDoc, curr, ctx.lang)}</div>
             </div>
             <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-              <div className="text-[11px] text-[var(--text-muted)]">سندات الصرف للموردين</div>
-              <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--expense)]">{formatMoney(totalPaymentsDoc, curr, ctx.lang)}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">سندات الصرف للموردين</div>
+              <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--expense)]">{formatMoney(totalPaymentsDoc, curr, ctx.lang)}</div>
             </div>
             <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-              <div className="text-[11px] text-[var(--text-muted)]">ذمم متجاوزة 30 يوماً</div>
-              <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--warning)]">{formatMoney(overdueReceivables, curr, ctx.lang)}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">ذمم متجاوزة 30 يوماً</div>
+              <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--warning)]">{formatMoney(overdueReceivables, curr, ctx.lang)}</div>
             </div>
             <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-              <div className="text-[11px] text-[var(--text-muted)]">فواتير ذات متبقي مفتوح</div>
-              <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--text)]">{ctx.docs.filter((d) => d.remaining > 0 && d.status === 'posted').length}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">فواتير ذات متبقي مفتوح</div>
+              <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--text)]">{ctx.docs.filter((d) => d.remaining > 0 && d.status === 'posted').length}</div>
             </div>
           </div>
         )}
 
         {sc === 'ORV-101' && (
           <div className={`${cardCls} p-3.5 space-y-3`}>
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+            <div className="grid grid-cols-2 gap-2">
               <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                <div className="text-[11px] text-[var(--text-muted)]">إجمالي العهد النقدية (1005)</div>
-                <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--brand)]">{formatMoney(totalCustodyCash, curr, ctx.lang)}</div>
+                <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">إجمالي العهد النقدية (1005)</div>
+                <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--brand)]">{formatMoney(totalCustodyCash, curr, ctx.lang)}</div>
               </div>
               <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                <div className="text-[11px] text-[var(--text-muted)]">بضاعة العهدة بالتكلفة (1260)</div>
-                <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--income)]">{formatMoney(totalCustodyGoods, curr, ctx.lang)}</div>
+                <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">بضاعة العهدة بالتكلفة (1260)</div>
+                <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--income)]">{formatMoney(totalCustodyGoods, curr, ctx.lang)}</div>
               </div>
               <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                <div className="text-[11px] text-[var(--text-muted)]">إجمالي المصروفات (ضمن التصفية)</div>
-                <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--expense)]">{formatMoney(totalExpensesDoc, curr, ctx.lang)}</div>
+                <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">إجمالي المصروفات</div>
+                <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--expense)]">{formatMoney(totalExpensesDoc, curr, ctx.lang)}</div>
               </div>
               <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                <div className="text-[11px] text-[var(--text-muted)]">مستحقات للمندوبين (2150)</div>
-                <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--warning)]">{formatMoney(totalOwedToReps, curr, ctx.lang)}</div>
+                <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">مستحقات للمندوبين (2150)</div>
+                <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--warning)]">{formatMoney(totalOwedToReps, curr, ctx.lang)}</div>
               </div>
             </div>
 
             {expenseByItem.length > 0 && (
               <div className="space-y-2 pt-2 border-t border-[var(--border)]">
-                <div className="text-xs font-bold text-[var(--text)]">تحليل المصروفات حسب البند والمصدر</div>
+                <div className="text-[14px] font-extrabold text-[var(--text)]">تحليل المصروفات حسب البند والمصدر</div>
                 {expenseBySource.length > 0 && (
-                  <div className="flex flex-wrap gap-2 text-[11px]">
+                  <div className="flex flex-wrap gap-2 text-[12.5px]">
                     {expenseBySource.map(([src, amt]) => (
                       <div key={src} className="px-2.5 py-1.5 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border)] tabular-nums">
-                        <span className="text-[var(--text-muted)]">{src}: </span>
+                        <span className="text-[var(--text-muted)] font-medium">{src}: </span>
                         <span className="font-bold text-[var(--expense)]">{formatMoney(amt, curr, ctx.lang)}</span>
                       </div>
                     ))}
                   </div>
                 )}
-                <div className="divide-y divide-[var(--border)] text-xs">
+                <div className="divide-y divide-[var(--border)]">
                   {expenseByItem.slice(0, 8).map(([itemLabel, amt]) => (
-                    <div key={itemLabel} className="py-2 flex items-center justify-between gap-2">
-                      <span className="font-medium text-[var(--text)] truncate">{itemLabel}</span>
-                      <span className="font-bold tabular-nums text-[var(--expense)] shrink-0">{formatMoney(amt, curr, ctx.lang)}</span>
+                    <div key={itemLabel} className="py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[14.5px] font-semibold text-[var(--text)] truncate">{itemLabel}</span>
+                      <span className="text-[14.5px] font-extrabold tabular-nums text-[var(--expense)] shrink-0">{formatMoney(amt, curr, ctx.lang)}</span>
                     </div>
                   ))}
                 </div>
@@ -1427,15 +1466,16 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
             {ctx.custodyList.length > 0 && (
               <div className="divide-y divide-[var(--border)] pt-2 border-t border-[var(--border)]">
                 {ctx.custodyList.map((c) => (
-                  <div key={c.repId} className="py-2.5 space-y-1 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-[var(--text)]">{c.employee.name}</span>
-                      <span className="font-mono-num font-bold text-[var(--brand)]">نقدي: {formatMoney(c.cash, curr, ctx.lang)}</span>
+                  <div key={c.repId} className="py-2.5 flex items-center justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <div className="text-[14.5px] font-bold text-[var(--text)] truncate">{c.employee.name}</div>
+                      <div className="text-[12.5px] font-medium font-mono-num text-[var(--text-muted)] mt-0.5 truncate">
+                        بضاعة: {formatMoney(c.goods, curr, ctx.lang)} · مصروف: <span className="text-[var(--expense)] font-semibold">{formatMoney(c.expenses, curr, ctx.lang)}</span>
+                      </div>
                     </div>
-                    <div className="flex items-center justify-between text-[11px] font-mono-num text-[var(--text-muted)]">
-                      <span>بضاعة: {formatMoney(c.goods, curr, ctx.lang)}</span>
-                      <span className="text-[var(--expense)]">مصروف: {formatMoney(c.expenses, curr, ctx.lang)}</span>
-                      <span>له: {formatMoney(c.owedToRep, curr, ctx.lang)}</span>
+                    <div className="text-end shrink-0 font-mono-num">
+                      <div className="text-[14.5px] font-extrabold text-[var(--brand)]">{formatMoney(c.cash, curr, ctx.lang)}</div>
+                      <div className="text-[12px] font-semibold text-[var(--text-muted)]">له: {formatMoney(c.owedToRep, curr, ctx.lang)}</div>
                     </div>
                   </div>
                 ))}
@@ -1446,114 +1486,75 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
 
         {sc === 'ORV-102' && (
           <div className="space-y-3" data-testid="inventory-report-panel">
-            <div className={`${cardCls} p-3.5 grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs`}>
+            <div className={`${cardCls} p-3.5 grid grid-cols-2 gap-2`}>
               <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                <div className="text-[11px] text-[var(--text-muted)]">قيمة المخزون بالتكلفة</div>
-                <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--brand)]">{formatMoney(invTotalCostVal, curr, ctx.lang)}</div>
+                <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">قيمة المخزون بالتكلفة</div>
+                <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--brand)]">{formatMoney(invTotalCostVal, curr, ctx.lang)}</div>
               </div>
               <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                <div className="text-[11px] text-[var(--text-muted)]">القيمة البيعية المتوقعة</div>
-                <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--income)]">{formatMoney(invTotalRetailVal, curr, ctx.lang)}</div>
+                <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">القيمة البيعية المتوقعة</div>
+                <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--income)]">{formatMoney(invTotalRetailVal, curr, ctx.lang)}</div>
               </div>
               <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                <div className="text-[11px] text-[var(--text-muted)]">أصناف بلغت حد الطلب / نفدت</div>
-                <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--warning)]">
+                <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">أصناف حد الطلب / نفدت</div>
+                <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--warning)]">
                   {invLowStockRows.length} منخفض · {invOutOfStockCount} نافد
                 </div>
               </div>
               <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                <div className="text-[11px] text-[var(--text-muted)]">كميات التالف والمعزول</div>
-                <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--expense)]">{formatNum(invDamagedQty)}</div>
+                <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">كميات التالف والمعزول</div>
+                <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--expense)]">{formatNum(invDamagedQty)}</div>
               </div>
             </div>
 
-            {/* Desktop Inventory Valuation Table */}
-            <div className="hidden md:block orvex-table-wrap">
-              <table className="orvex-table">
-                <thead>
-                  <tr>
-                    <th>الكود</th>
-                    <th>الصنف</th>
-                    <th className="text-end">الرصيد</th>
-                    <th className="text-end">الحد الأدنى</th>
-                    <th className="text-end">قيمة التكلفة</th>
-                    <th className="text-end">القيمة البيعية</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {inventoryRows.map(({ item, qty, costVal, retailVal }) => {
-                    const isOut = qty <= 0;
-                    const isLow = qty > 0 && qty <= Number(item.min_stock || 0);
-                    return (
-                      <tr key={item.id}>
-                        <td className="font-mono-num text-[var(--text-muted)]">{item.sku || '—'}</td>
-                        <td className="font-bold text-[var(--text)]">{item.name}</td>
-                        <td className={`text-end font-mono-num font-bold ${isOut ? 'text-[var(--expense)]' : isLow ? 'text-[var(--warning)]' : 'text-[var(--income)]'}`}>
-                          {formatNum(qty)} {item.unit_name || ''}
-                        </td>
-                        <td className="text-end font-mono-num text-[var(--text-muted)]">{formatNum(item.min_stock)}</td>
-                        <td className="text-end font-mono-num font-bold text-[var(--brand)]">{formatMoney(costVal, curr, ctx.lang)}</td>
-                        <td className="text-end font-mono-num text-[var(--text)]">{formatMoney(retailVal, curr, ctx.lang)}</td>
-                      </tr>
-                    );
-                  })}
-                  {inventoryRows.length === 0 && (
-                    <tr>
-                      <td colSpan={6} className="text-center text-xs text-[var(--text-muted)] py-6">لا توجد أصناف مخزنية مطابقة للتصفية.</td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            <div className={`md:hidden ${cardCls} divide-y divide-[var(--border)]`}>
+            <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
               {inventoryRows.map(({ item, qty, costVal }) => {
                 const isOut = qty <= 0;
                 const isLow = qty > 0 && qty <= Number(item.min_stock || 0);
                 return (
-                  <div key={item.id} className="p-3 flex items-center justify-between gap-2 text-xs">
+                  <div key={item.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2.5">
                     <div className="min-w-0">
-                      <div className="font-bold text-[13px] text-[var(--text)] truncate">{item.name}</div>
-                      <div className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
-                        {item.sku} · {item.unit_name || 'وحدة'} · حد أدنى: {formatNum(item.min_stock)}
-                        {item.damagedQty > 0 ? ` · تالف: ${formatNum(item.damagedQty)}` : ''}
+                      <div className="font-bold text-[15px] text-[var(--text)] truncate">{item.name}</div>
+                      <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 tabular-nums truncate">
+                        {item.sku} · {item.unit_name || 'وحدة'} · حد {formatNum(item.min_stock)}
+                        {item.damagedQty > 0 ? ` · تالف ${formatNum(item.damagedQty)}` : ''}
                       </div>
                     </div>
                     <div className="text-end shrink-0">
-                      <div className={`font-bold tabular-nums ${isOut ? 'text-[var(--expense)]' : isLow ? 'text-[var(--warning)]' : 'text-[var(--text)]'}`}>
+                      <div className={`text-[14.5px] font-extrabold tabular-nums ${isOut ? 'text-[var(--expense)]' : isLow ? 'text-[var(--warning)]' : 'text-[var(--text)]'}`}>
                         {formatNum(qty)} {item.unit_name || ''}
                       </div>
-                      <div className="text-[11px] text-[var(--brand)] font-semibold tabular-nums">{formatMoney(costVal, curr, ctx.lang)}</div>
+                      <div className="text-[12.5px] text-[var(--brand)] font-bold tabular-nums">{formatMoney(costVal, curr, ctx.lang)}</div>
                     </div>
                   </div>
                 );
               })}
               {inventoryRows.length === 0 && (
-                <div className="p-5 text-center text-xs text-[var(--text-muted)]">لا توجد أصناف مخزنية مطابقة للتصفية.</div>
+                <div className="p-6 text-center text-[14px] font-medium text-[var(--text-muted)]">لا توجد أصناف مخزنية مطابقة للتصفية.</div>
               )}
             </div>
           </div>
         )}
 
         {sc === 'ORV-104' && acc?.incomeStatement && (
-          <div className={`${cardCls} p-3.5 grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs`}>
+          <div className={`${cardCls} p-3.5 grid grid-cols-2 gap-2`}>
             <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-              <div className="text-[11px] text-[var(--text-muted)]">مجمل الربح</div>
-              <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--brand)]">{formatMoney(acc.incomeStatement.grossProfit, curr, ctx.lang)}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">مجمل الربح</div>
+              <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--brand)]">{formatMoney(acc.incomeStatement.grossProfit, curr, ctx.lang)}</div>
             </div>
             <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-              <div className="text-[11px] text-[var(--text-muted)]">صافي الربح المحاسبي</div>
-              <div className={`font-bold text-sm tabular-nums mt-0.5 ${acc.incomeStatement.profit >= 0 ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`}>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">صافي الربح المحاسبي</div>
+              <div className={`font-extrabold text-[15.5px] tabular-nums mt-0.5 ${acc.incomeStatement.profit >= 0 ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`}>
                 {formatMoney(acc.incomeStatement.profit, curr, ctx.lang)}
               </div>
             </div>
             <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-              <div className="text-[11px] text-[var(--text-muted)]">الإهلاك المحاسبي (6200)</div>
-              <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--warning)]">{formatMoney(acc.incomeStatement.depreciation, curr, ctx.lang)}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">الإهلاك المحاسبي (6200)</div>
+              <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--warning)]">{formatMoney(acc.incomeStatement.depreciation, curr, ctx.lang)}</div>
             </div>
             <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-              <div className="text-[11px] text-[var(--text-muted)]">التسويات والفروقات (6100)</div>
-              <div className="font-bold text-sm tabular-nums mt-0.5 text-[var(--text)]">{formatMoney(acc.incomeStatement.adjustments, curr, ctx.lang)}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">التسويات والفروقات (6100)</div>
+              <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--text)]">{formatMoney(acc.incomeStatement.adjustments, curr, ctx.lang)}</div>
             </div>
           </div>
         )}
@@ -1566,7 +1567,7 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
         {(sc === 'ORV-098' || sc === 'ORV-100' || !['ORV-099', 'ORV-101', 'ORV-102', 'ORV-104'].includes(sc)) && (
           <div className={`${cardCls} p-4 space-y-3`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-bold text-[13px] text-[var(--text)]">
+              <h3 className="font-extrabold text-[15px] text-[var(--text)]">
                 أعمار الديون ({agingType === 'receivable' ? 'ذمم العملاء' : 'ذمم الموردين'})
               </h3>
               <div className="flex gap-1.5 no-print">
@@ -1579,38 +1580,38 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 md:grid-cols-5 gap-2 text-xs">
+            <div className="grid grid-cols-2 gap-2">
               <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                <div className="text-[11px] text-[var(--text-muted)]">0–30 يوماً</div>
-                <div className="font-bold mt-0.5 tabular-nums text-[var(--text)]">{formatMoney(agingData?.buckets.current || 0, curr, ctx.lang)}</div>
+                <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">0–30 يوماً</div>
+                <div className="font-extrabold text-[14.5px] mt-0.5 tabular-nums text-[var(--text)]">{formatMoney(agingData?.buckets.current || 0, curr, ctx.lang)}</div>
               </div>
               <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                <div className="text-[11px] text-[var(--text-muted)]">31–60 يوماً</div>
-                <div className="font-bold mt-0.5 text-[var(--warning)] tabular-nums">{formatMoney(agingData?.buckets.d31_60 || 0, curr, ctx.lang)}</div>
+                <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">31–60 يوماً</div>
+                <div className="font-extrabold text-[14.5px] mt-0.5 text-[var(--warning)] tabular-nums">{formatMoney(agingData?.buckets.d31_60 || 0, curr, ctx.lang)}</div>
               </div>
               <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                <div className="text-[11px] text-[var(--text-muted)]">61–90 يوماً</div>
-                <div className="font-bold mt-0.5 text-[var(--warning)] tabular-nums">{formatMoney(agingData?.buckets.d61_90 || 0, curr, ctx.lang)}</div>
+                <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">61–90 يوماً</div>
+                <div className="font-extrabold text-[14.5px] mt-0.5 text-[var(--warning)] tabular-nums">{formatMoney(agingData?.buckets.d61_90 || 0, curr, ctx.lang)}</div>
               </div>
               <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                <div className="text-[11px] text-[var(--text-muted)]">+90 يوماً</div>
-                <div className="font-bold mt-0.5 text-[var(--expense)] tabular-nums">{formatMoney(agingData?.buckets.d90_plus || 0, curr, ctx.lang)}</div>
+                <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">+90 يوماً</div>
+                <div className="font-extrabold text-[14.5px] mt-0.5 text-[var(--expense)] tabular-nums">{formatMoney(agingData?.buckets.d90_plus || 0, curr, ctx.lang)}</div>
               </div>
-              <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--primary-soft)] border border-[var(--brand)]/25 col-span-2 md:col-span-1 flex md:flex-col items-center md:items-start justify-between">
-                <span className="text-[11px] text-[var(--brand)] font-semibold">الإجمالي القائم</span>
-                <span className="font-bold text-[var(--brand)] tabular-nums md:mt-0.5">{formatMoney(agingData?.buckets.total || 0, curr, ctx.lang)}</span>
+              <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--primary-soft)] border border-[var(--brand)]/25 col-span-2 flex items-center justify-between">
+                <span className="text-[12.5px] text-[var(--brand)] font-bold">الإجمالي القائم</span>
+                <span className="font-extrabold text-[15px] text-[var(--brand)] tabular-nums">{formatMoney(agingData?.buckets.total || 0, curr, ctx.lang)}</span>
               </div>
             </div>
 
             {(agingData?.parties || []).length > 0 && (
               <div className="divide-y divide-[var(--border)]">
                 {(agingData?.parties || []).map((row) => (
-                  <div key={row.partyId} className="py-2.5 space-y-1 text-xs">
+                  <div key={row.partyId} className="py-2.5 space-y-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-[var(--text)] truncate">{row.partyName}</span>
-                      <span className="font-mono-num font-bold text-[var(--brand)] shrink-0">{formatMoney(row.total, curr, ctx.lang)}</span>
+                      <span className="font-bold text-[14.5px] text-[var(--text)] truncate">{row.partyName}</span>
+                      <span className="font-mono-num text-[14.5px] font-extrabold text-[var(--brand)] shrink-0">{formatMoney(row.total, curr, ctx.lang)}</span>
                     </div>
-                    <div className="grid grid-cols-4 gap-1 text-[10.5px] font-mono-num text-[var(--text-muted)]">
+                    <div className="grid grid-cols-4 gap-1 text-[12px] font-semibold font-mono-num text-[var(--text-muted)]">
                       <span>0-30: {formatNum(row.current)}</span>
                       <span className="text-[var(--warning)]">31-60: {formatNum(row.d31_60)}</span>
                       <span className="text-[var(--warning)]">61-90: {formatNum(row.d61_90)}</span>
@@ -1623,56 +1624,23 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
           </div>
         )}
 
-        {/* Desktop Report Documents Table */}
-        <div className="hidden md:block orvex-table-wrap">
-          <table className="orvex-table">
-            <thead>
-              <tr>
-                <th>المرجع</th>
-                <th>النوع</th>
-                <th>الطرف / البيان</th>
-                <th>التاريخ</th>
-                <th>الحالة</th>
-                <th className="text-end">الإجمالي</th>
-              </tr>
-            </thead>
-            <tbody>
-              {reportDocs.slice(0, 60).map((d) => (
-                <tr key={d.id}>
-                  <td className="font-mono-num font-bold text-[var(--brand)]">{d.code}</td>
-                  <td><Chip tone="neutral" label={labelKind(d.kind, ctx.lang)} /></td>
-                  <td className="font-bold text-[var(--text)]">{d.party_name || d.memo || 'عام'}</td>
-                  <td dir="ltr" className="font-mono-num text-[var(--text-muted)]">{formatDateAr(d.date, ctx.lang)}</td>
-                  <td><Chip tone={d.status === 'posted' ? 'income' : 'warning'} label={d.status === 'posted' ? 'مرحل' : d.status} /></td>
-                  <td className="text-end font-mono-num font-bold text-[var(--text)]">{formatMoney(d.total, d.currency || curr, ctx.lang)}</td>
-                </tr>
-              ))}
-              {reportDocs.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="text-center text-xs text-[var(--text-muted)] py-6">لا توجد مستندات ضمن هذا التصنيف بعد.</td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        <div className="md:hidden space-y-2">
+        <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
           {reportDocs.slice(0, 60).map((d) => (
-            <div key={d.id} className={`${cardCls} p-3.5 flex items-start justify-between gap-2.5`}>
+            <div key={d.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2.5">
               <div className="min-w-0">
-                <div className="font-bold text-[13px] text-[var(--text)] leading-snug truncate">{d.party_name || d.memo || 'عام'}</div>
-                <div className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
+                <div className="font-bold text-[15px] text-[var(--text)] leading-snug truncate">{d.party_name || d.memo || 'عام'}</div>
+                <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 tabular-nums truncate">
                   {d.code} · {labelKind(d.kind, ctx.lang)} · <span dir="ltr" className="inline-block">{formatDateAr(d.date, ctx.lang)}</span>
                 </div>
               </div>
               <div className="text-end shrink-0">
-                <div className="font-bold text-[13px] tabular-nums text-[var(--text)]">{formatMoney(d.total, d.currency || curr, ctx.lang)}</div>
-                <div className="text-[11px] text-[var(--text-muted)]">{d.status}</div>
+                <div className="font-extrabold text-[15px] tabular-nums text-[var(--text)]">{formatMoney(d.total, d.currency || curr, ctx.lang)}</div>
+                <div className="text-[12px] font-semibold text-[var(--text-muted)]">{d.status === 'posted' ? 'مرحل' : d.status}</div>
               </div>
             </div>
           ))}
           {reportDocs.length === 0 && (
-            <div className={`${cardCls} p-5 text-center text-xs text-[var(--text-muted)]`}>لا توجد مستندات ضمن هذا التصنيف بعد.</div>
+            <div className="p-6 text-center text-[14px] font-medium text-[var(--text-muted)]">لا توجد مستندات ضمن هذا التصنيف بعد.</div>
           )}
         </div>
       </div>
@@ -1690,7 +1658,18 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
 
     return (
       <div className="space-y-3">
-        <ScreenHeader code={sc} lang={ctx.lang} />
+        <ScreenHeader
+          code={sc}
+          lang={ctx.lang}
+          actions={
+            sc !== 'ORV-124' && ctx.can('ORV-121', 'add') ? (
+              <button type="button" onClick={() => setAddInstOpen(true)} className={btnPrimary}>
+                <Plus className="w-4 h-4" />
+                <span>جدولة قسط</span>
+              </button>
+            ) : undefined
+          }
+        />
         <SectionTabs tabs={instTabs} activeId={sc === 'ORV-124' ? 'ORV-124' : 'ORV-121'} onSelect={(id) => ctx.go(id)} />
         {sc === 'ORV-124' ? (
           <div className={`${cardCls} p-4 space-y-3`}>
@@ -1722,8 +1701,62 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
           </div>
         ) : (
           <>
-            {ctx.can('ORV-121', 'add') && (
-              <div className={`${cardCls} p-3.5 space-y-2.5`}>
+            <div className="space-y-2.5">
+              {plans.map((pl) => {
+                const sched = JSON.parse(pl.schedule_json || '[]') as Array<{ id: string; no: number; due: string; amount: number; paid: number; status: string }>;
+                return (
+                  <div key={pl.id} className={`${listGroupCls} p-3.5 space-y-2`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-extrabold text-[15px] text-[var(--text)] truncate">{pl.party_name}</span>
+                      <span className="font-mono-num text-[15px] font-extrabold text-[var(--brand)] shrink-0">{formatMoney(pl.total_amount, curr, ctx.lang)}</span>
+                    </div>
+                    <div className="divide-y divide-[var(--border)]">
+                      {sched.map((row) => (
+                        <div key={row.id} className="py-2.5 flex items-center justify-between gap-2.5">
+                          <div className="min-w-0">
+                            <div className="text-[14px] font-bold font-mono-num text-[var(--text)]">قسط #{row.no} · {row.due}</div>
+                            <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 font-mono-num">
+                              {formatMoney(row.amount, curr, ctx.lang)} · مدفوع: {formatNum(row.paid)}
+                            </div>
+                          </div>
+                          {row.status !== 'paid' && ctx.can('ORV-121', 'post') ? (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await ctx.postDoc({
+                                    kind: 'installment_payment',
+                                    partyId: pl.party_id,
+                                    planId: pl.id,
+                                    scheduleId: row.id,
+                                    amount: row.amount - (row.paid || 0),
+                                  });
+                                } catch (err) {
+                                  ctx.notify(err instanceof Error ? err.message : 'تعذر سداد القسط', 'err');
+                                }
+                              }}
+                              className={`${btnEmerald} min-h-[38px] px-3 text-[13px]`}
+                            >
+                              سداد
+                            </button>
+                          ) : (
+                            <span className="text-[12.5px] font-bold text-[var(--income)]">مدفوع</span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+              {plans.length === 0 && <div className={`${cardCls} p-6 text-center text-[14px] font-medium text-[var(--text-muted)]`}>لا توجد خطط تقسيط مجدولة بعد.</div>}
+            </div>
+
+            <BottomSheet
+              open={addInstOpen}
+              onClose={() => setAddInstOpen(false)}
+              title="جدولة أقساط فاتورة"
+            >
+              <div className="space-y-3">
                 <div>
                   <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">الفاتورة الآجلة</label>
                   <select className={inputCls} value={instDocId} onChange={(e) => setInstDocId(e.target.value)}>
@@ -1751,6 +1784,7 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
                         method: 'POST',
                         body: JSON.stringify({ docId: instDocId, downPayment: instDown, count: instCount, freq: instFreq }),
                       });
+                      setAddInstOpen(false);
                       await ctx.refreshAll();
                       ctx.notify('تم إنشاء جدول الأقساط', 'ok');
                     } catch (err) {
@@ -1762,54 +1796,7 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
                   جدولة الأقساط
                 </button>
               </div>
-            )}
-
-            <div className="space-y-2.5">
-              {plans.map((pl) => {
-                const sched = JSON.parse(pl.schedule_json || '[]') as Array<{ id: string; no: number; due: string; amount: number; paid: number; status: string }>;
-                return (
-                  <div key={pl.id} className={`${cardCls} p-3.5 space-y-2.5`}>
-                    <div className="font-bold text-[13px] text-[var(--text)]">
-                      خطة عميل: {pl.party_name} · <span className="font-mono-num text-[var(--brand)]">{formatMoney(pl.total_amount, curr, ctx.lang)}</span>
-                    </div>
-                    <div className="space-y-2">
-                      {sched.map((row) => (
-                        <div key={row.id} className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)] flex items-center justify-between gap-2 text-xs">
-                          <div className="min-w-0">
-                            <div className="font-bold font-mono-num text-[var(--text)]">قسط #{row.no} · {row.due}</div>
-                            <div className="text-[11px] text-[var(--text-muted)] mt-0.5 font-mono-num">
-                              {formatMoney(row.amount, curr, ctx.lang)} · مدفوع: {formatNum(row.paid)}
-                            </div>
-                          </div>
-                          {row.status !== 'paid' && ctx.can('ORV-121', 'post') && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  await ctx.postDoc({
-                                    kind: 'installment_payment',
-                                    partyId: pl.party_id,
-                                    planId: pl.id,
-                                    scheduleId: row.id,
-                                    amount: row.amount - (row.paid || 0),
-                                  });
-                                } catch (err) {
-                                  ctx.notify(err instanceof Error ? err.message : 'تعذر سداد القسط', 'err');
-                                }
-                              }}
-                              className={btnEmerald}
-                            >
-                              سداد
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
-              {plans.length === 0 && <div className={`${cardCls} p-5 text-center text-xs text-[var(--text-muted)]`}>لا توجد خطط تقسيط مجدولة بعد.</div>}
-            </div>
+            </BottomSheet>
           </>
         )}
       </div>
@@ -1823,9 +1810,84 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
     const activeDisposalBv = activeDisposalAsset ? Math.max(0, activeDisposalAsset.cost - activeDisposalAsset.accum) : 0;
     return (
       <div className="space-y-3">
-        <ScreenHeader code={sc} lang={ctx.lang} actions={<PrintButton />} />
-        {ctx.can('ORV-126', 'add') && (
-          <div className={`${cardCls} p-3.5 space-y-2.5`}>
+        <ScreenHeader
+          code={sc}
+          lang={ctx.lang}
+          actions={
+            <div className="flex items-center gap-1.5">
+              {ctx.can('ORV-126', 'add') && (
+                <button type="button" onClick={() => setAddAssetOpen(true)} className={btnPrimary}>
+                  <Plus className="w-4 h-4" />
+                  <span>أصل</span>
+                </button>
+              )}
+              <PrintButton />
+            </div>
+          }
+        />
+
+        <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
+          {assets.map((as) => {
+            const bv = Math.max(0, as.cost - as.accum);
+            const monthlyDep = Math.round((as.cost / Math.max(1, as.life_years * 12)) * 100) / 100;
+            return (
+              <div key={as.id} className="px-3.5 py-3 space-y-2">
+                <div className="flex items-center justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-bold text-[15.5px] text-[var(--text)] truncate">{as.name}</span>
+                      <span className={`text-[12px] font-bold shrink-0 ${as.status === 'active' ? 'text-[var(--income)]' : 'text-[var(--text-muted)]'}`}>
+                        · {as.status === 'active' ? `نشط ${as.life_years} س` : 'مُتخارج'}
+                      </span>
+                    </div>
+                    <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 tabular-nums truncate">
+                      {as.category} · تكلفة {formatMoney(as.cost, curr, ctx.lang)} · مجمع {formatMoney(as.accum, curr, ctx.lang)}
+                    </div>
+                  </div>
+                  <div className="text-end shrink-0">
+                    <div className="text-[15px] font-extrabold tabular-nums text-[var(--income)]">{formatMoney(bv, curr, ctx.lang)}</div>
+                    <div className="text-[12px] font-semibold text-[var(--text-muted)]">الدفترية</div>
+                  </div>
+                </div>
+                {as.status === 'active' && ctx.can('ORV-126', 'post') && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await ctx.postDoc({ kind: 'depreciation', assetId: as.id, amount: monthlyDep, memo: `إهلاك شهري: ${as.name}` });
+                        } catch (err) {
+                          ctx.notify(err instanceof Error ? err.message : 'تعذر ترحيل قسط الإهلاك', 'err');
+                        }
+                      }}
+                      className={`${btnSecondary} min-h-[40px] text-[13px]`}
+                    >
+                      إهلاك ({formatNum(monthlyDep)})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDispAssetId(as.id);
+                        setDispPrice(bv);
+                      }}
+                      className={`${btnDanger} min-h-[40px] text-[13px]`}
+                    >
+                      تخارج / بيع
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {assets.length === 0 && <div className="p-6 text-center text-[14px] font-medium text-[var(--text-muted)]">لا توجد أصول ثابتة مسجلة.</div>}
+        </div>
+
+        <BottomSheet
+          open={addAssetOpen}
+          onClose={() => setAddAssetOpen(false)}
+          title="تسجيل أصل ثابت جديد"
+        >
+          <div className="space-y-3">
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">اسم الأصل الثابت</label>
@@ -1850,6 +1912,7 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
                 try {
                   await apiFetch('/api/assets', { method: 'POST', body: JSON.stringify({ name: assetName, category: assetCat, cost: assetCost, lifeYears: assetLife }) });
                   setAssetName('');
+                  setAddAssetOpen(false);
                   await ctx.refreshAll();
                   ctx.notify('تم شراء وإثبات الأصل الثابت محاسبياً', 'ok');
                 } catch (err) {
@@ -1862,106 +1925,53 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
               <span>تسجيل أصل ثابت</span>
             </button>
           </div>
-        )}
+        </BottomSheet>
 
-        {activeDisposalAsset && ctx.can('ORV-126', 'post') && (
-          <div className={`${cardCls} p-4 border-[var(--expense)]/40 space-y-3`}>
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="font-bold text-[13px] text-[var(--text)] truncate">استبعاد / بيع أصل: {activeDisposalAsset.name}</div>
-                <div className="text-xs text-[var(--text-muted)]">
-                  القيمة الدفترية: <strong className="tabular-nums text-[var(--text)]">{formatMoney(activeDisposalBv, curr, ctx.lang)}</strong>
-                </div>
+        <BottomSheet
+          open={Boolean(activeDisposalAsset && ctx.can('ORV-126', 'post'))}
+          onClose={() => setDispAssetId('')}
+          title={activeDisposalAsset ? `تخارج أصل: ${activeDisposalAsset.name}` : ''}
+          subtitle={`القيمة الدفترية: ${formatMoney(activeDisposalBv, curr, ctx.lang)}`}
+        >
+          {activeDisposalAsset && (
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">سعر البيع الفعلي ({curr})</label>
+                <input
+                  type="number"
+                  min={0}
+                  className={`${inputCls} tabular-nums`}
+                  value={dispPrice}
+                  onChange={(e) => setDispPrice(Number(e.target.value))}
+                />
               </div>
-              <button type="button" onClick={() => setDispAssetId('')} className={btnSecondary}>إلغاء</button>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">سعر البيع الفعلي ({curr})</label>
-              <input
-                type="number"
-                min={0}
-                className={`${inputCls} tabular-nums`}
-                value={dispPrice}
-                onChange={(e) => setDispPrice(Number(e.target.value))}
-              />
-            </div>
-            <div className="flex items-center justify-between text-xs font-medium text-[var(--text-muted)] tabular-nums">
-              <span>ربح/خسارة التخارج</span>
-              <strong className={dispPrice - activeDisposalBv >= 0 ? 'text-[var(--income)]' : 'text-[var(--expense)]'}>{formatMoney(dispPrice - activeDisposalBv, curr, ctx.lang)}</strong>
-            </div>
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  await ctx.postDoc({
-                    kind: 'asset_disposal',
-                    assetId: activeDisposalAsset.id,
-                    salePrice: Number(dispPrice || 0),
-                    memo: `تخارج أصل: ${activeDisposalAsset.name}`,
-                  });
-                  setDispAssetId('');
-                  setDispPrice(0);
-                } catch (err) {
-                  ctx.notify(err instanceof Error ? err.message : 'تعذر تنفيذ التخارج', 'err');
-                }
-              }}
-              className={`${btnDanger} w-full`}
-            >
-              تأكيد التخارج والترحيل
-            </button>
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-          {assets.map((as) => {
-            const bv = Math.max(0, as.cost - as.accum);
-            const monthlyDep = Math.round((as.cost / Math.max(1, as.life_years * 12)) * 100) / 100;
-            return (
-              <div key={as.id} className={`${cardCls} p-3.5 space-y-2`}>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="font-bold text-[13px] text-[var(--text)] truncate">{as.name}</div>
-                    <div className="text-[11px] text-[var(--text-muted)]">{as.category}</div>
-                  </div>
-                  <Chip tone={as.status === 'active' ? 'income' : 'neutral'} label={as.status === 'active' ? `نشط · ${as.life_years} س` : 'مُتخارج'} />
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums text-[var(--text-muted)]">
-                  <span>التكلفة: {formatMoney(as.cost, curr, ctx.lang)}</span>
-                  <span>مجمع: <strong className="text-[var(--warning)]">{formatMoney(as.accum, curr, ctx.lang)}</strong></span>
-                  <span>الدفترية: <strong className="text-[var(--income)]">{formatMoney(bv, curr, ctx.lang)}</strong></span>
-                </div>
-                {as.status === 'active' && ctx.can('ORV-126', 'post') && (
-                  <div className="grid grid-cols-2 gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await ctx.postDoc({ kind: 'depreciation', assetId: as.id, amount: monthlyDep, memo: `إهلاك شهري: ${as.name}` });
-                        } catch (err) {
-                          ctx.notify(err instanceof Error ? err.message : 'تعذر ترحيل قسط الإهلاك', 'err');
-                        }
-                      }}
-                      className={btnSecondary}
-                    >
-                      إهلاك ({formatNum(monthlyDep)})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDispAssetId(as.id);
-                        setDispPrice(bv);
-                      }}
-                      className={btnDanger}
-                    >
-                      تخارج / بيع
-                    </button>
-                  </div>
-                )}
+              <div className="flex items-center justify-between text-xs font-medium text-[var(--text-muted)] tabular-nums p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)]">
+                <span>ربح/خسارة التخارج</span>
+                <strong className={dispPrice - activeDisposalBv >= 0 ? 'text-[var(--income)]' : 'text-[var(--expense)]'}>{formatMoney(dispPrice - activeDisposalBv, curr, ctx.lang)}</strong>
               </div>
-            );
-          })}
-          {assets.length === 0 && <div className={`${cardCls} md:col-span-2 p-5 text-center text-xs text-[var(--text-muted)]`}>لا توجد أصول ثابتة مسجلة.</div>}
-        </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await ctx.postDoc({
+                      kind: 'asset_disposal',
+                      assetId: activeDisposalAsset.id,
+                      salePrice: Number(dispPrice || 0),
+                      memo: `تخارج أصل: ${activeDisposalAsset.name}`,
+                    });
+                    setDispAssetId('');
+                    setDispPrice(0);
+                  } catch (err) {
+                    ctx.notify(err instanceof Error ? err.message : 'تعذر تنفيذ التخارج', 'err');
+                  }
+                }}
+                className={`${btnDanger} w-full`}
+              >
+                تأكيد التخارج والترحيل
+              </button>
+            </div>
+          )}
+        </BottomSheet>
       </div>
     );
   }

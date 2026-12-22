@@ -6,11 +6,8 @@ import {
   CheckCircle2,
   Copy,
   Download,
-  ExternalLink,
   HelpCircle,
   Info,
-  Laptop,
-  Package,
   Plus,
   Printer,
   RefreshCw,
@@ -18,12 +15,12 @@ import {
   Share2,
   ShieldCheck,
   Smartphone,
-  Store,
   Trash2,
   Upload,
   Wallet,
   Warehouse,
   Wifi,
+  X,
 } from 'lucide-react';
 import { apiFetch, getAuthToken, resolveApiUrl } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
@@ -40,6 +37,7 @@ import {
 import type { DigitalWalletRecord, PrinterSettingsConfig } from '../shared/types';
 import { BarcodeScannerSheet } from './BarcodeScannerSheet';
 import {
+  BottomSheet,
   ConfirmSheet,
   EmptyState,
   FormattedMoneyValue,
@@ -53,6 +51,7 @@ import {
   btnSecondary,
   cardCls,
   inputCls,
+  listGroupCls,
 } from './UiPrimitives';
 
 const APP_VERSION = 'v2.4.0';
@@ -124,6 +123,7 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
   const [walletsLoading, setWalletsLoading] = useState(false);
   const [walletsSaving, setWalletsSaving] = useState(false);
   const [editingWalletId, setEditingWalletId] = useState<string | null>(null);
+  const [walletSheetOpen, setWalletSheetOpen] = useState(false);
   const [walletForm, setWalletForm] = useState({
     name: '',
     provider: 'STC Pay',
@@ -317,8 +317,21 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
                   if (exact) selectCheckedItem(exact.id);
                 }}
                 placeholder="امسح الباركود أو اكتب اسم الصنف أو الرمز..."
-                className={`${inputCls} ps-9`}
+                className={`${inputCls} ps-9 ${priceQuery ? 'pe-10' : ''}`}
               />
+              {priceQuery && (
+                <button
+                  type="button"
+                  aria-label="مسح البحث"
+                  onClick={() => {
+                    setPriceQuery('');
+                    priceInputRef.current?.focus();
+                  }}
+                  className="absolute end-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-[var(--r-xs)] inline-flex items-center justify-center text-[var(--text-muted)] active:text-[var(--text)] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
             <button
               type="button"
@@ -328,18 +341,6 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
             >
               <Barcode className="w-5 h-5 text-[var(--brand)]" />
             </button>
-            {priceQuery && (
-              <button
-                type="button"
-                onClick={() => {
-                  setPriceQuery('');
-                  priceInputRef.current?.focus();
-                }}
-                className={btnSecondary}
-              >
-                مسح
-              </button>
-            )}
           </div>
 
           {/* Recent Checked Shortcuts */}
@@ -480,12 +481,12 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
         )}
 
         {/* Matching Items Quick List */}
-        <div className={`${cardCls} p-3 space-y-2`}>
-          <div className="flex items-center justify-between text-xs font-bold text-[var(--text)]">
-            <span>قائمة الأصناف المطابقة ({formatInt(filteredPriceItems.length)})</span>
-            <span className="text-[11px] font-normal text-[var(--text-muted)]">اضغط للمعاينة</span>
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[14.5px] font-extrabold text-[var(--text)]">قائمة الأصناف المطابقة ({formatInt(filteredPriceItems.length)})</span>
+            <span className="text-[12.5px] font-medium text-[var(--text-muted)]">اضغط للمعاينة</span>
           </div>
-          <div className="divide-y divide-[var(--border)]">
+          <div className={listGroupCls}>
             {filteredPriceItems.slice(0, 15).map((it) => {
               const p = computePrices(Number(it.price || 0));
               const isSelected = matchedItem?.id === it.id;
@@ -494,23 +495,23 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
                   key={it.id}
                   type="button"
                   onClick={() => selectCheckedItem(it.id)}
-                  className={`w-full py-2.5 px-2 rounded-[var(--r-sm)] flex items-center justify-between gap-2 text-start cursor-pointer transition-colors ${
-                    isSelected ? 'bg-[var(--brand-soft)]/60' : 'active:bg-[var(--surface-2)]'
+                  className={`w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-2 text-start cursor-pointer transition-colors ${
+                    isSelected ? 'bg-[var(--brand-soft)]/70' : 'active:bg-[var(--surface-2)]'
                   }`}
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs font-bold text-[var(--text)] truncate">{it.name}</div>
-                    <div className="text-[11px] text-[var(--text-muted)] flex items-center gap-2">
+                    <div className="text-[14.5px] font-bold text-[var(--text)] truncate">{it.name}</div>
+                    <div className="text-[12.5px] font-medium text-[var(--text-muted)] flex items-center gap-2 mt-0.5">
                       <span dir="ltr" className="tabular-nums">{it.barcode || it.sku || '—'}</span>
                       <span>·</span>
                       <span>المخزون: {it.is_service ? 'خدمة' : formatNum(it.whQty, 0)}</span>
                     </div>
                   </div>
                   <div className="text-end shrink-0">
-                    <div className="text-xs font-bold tabular-nums text-[var(--brand)]">
+                    <div className="text-[15px] font-extrabold tabular-nums text-[var(--brand)]">
                       {formatMoney(p.gross, currency, ctx.lang)}
                     </div>
-                    <div className="text-[10px] text-[var(--text-muted)]">شامل الضريبة</div>
+                    <div className="text-[11.5px] font-medium text-[var(--text-muted)]">شامل الضريبة</div>
                   </div>
                 </button>
               );
@@ -564,6 +565,7 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
 
     const resetWalletForm = () => {
       setEditingWalletId(null);
+      setWalletSheetOpen(false);
       setWalletForm({
         name: '',
         provider: 'STC Pay',
@@ -619,24 +621,47 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
           title={ctx.lang === 'ar' ? 'المحافظ الرقمية وقنوات الدفع' : 'Digital Wallets'}
           subtitle="إدارة المحافظ الإلكترونية وربطها بحسابات البنك والنقدية في الدليل المحاسبي"
           actions={
-            ctx.can('ORV-074', 'add') && (
-              <button type="button" onClick={() => ctx.go('ORV-074')} className={btnSecondary}>
-                <Wallet className="w-4 h-4 text-[var(--brand)]" />
-                <span>تحويل رصيد</span>
-              </button>
-            )
+            <div className="flex items-center gap-1.5">
+              {canEditWallets && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingWalletId(null);
+                    setWalletForm({
+                      name: '',
+                      provider: 'STC Pay',
+                      accountCode: assetAccounts[0]?.code || '1010',
+                      accountNo: '',
+                      feePct: '0',
+                      active: true,
+                    });
+                    setWalletSheetOpen(true);
+                  }}
+                  className={btnPrimary}
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>محفظة</span>
+                </button>
+              )}
+              {ctx.can('ORV-074', 'add') && (
+                <button type="button" onClick={() => ctx.go('ORV-074')} className={btnSecondary}>
+                  <Wallet className="w-4 h-4 text-[var(--brand)]" />
+                  <span>تحويل</span>
+                </button>
+              )}
+            </div>
           }
         />
 
         {/* Summary KPI Strip */}
         <div className="grid grid-cols-2 gap-2.5">
           <div className={`${cardCls} p-3`}>
-            <div className="text-[11px] text-[var(--text-muted)]">المحافظ المسجلة</div>
-            <div className="text-[18px] font-bold tabular-nums text-[var(--text)] mt-0.5">{formatInt(wallets.length)}</div>
-            <div className="text-[11px] text-[var(--income)]">الفعالة: {formatInt(activeWalletsCount)}</div>
+            <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">المحافظ المسجلة</div>
+            <div className="text-[19px] font-extrabold tabular-nums text-[var(--text)] mt-0.5">{formatInt(wallets.length)}</div>
+            <div className="text-[12.5px] font-bold text-[var(--income)]">الفعالة: {formatInt(activeWalletsCount)}</div>
           </div>
           <div className={`${cardCls} p-3`}>
-            <div className="text-[11px] text-[var(--text-muted)]">الرصيد البنكي المربوط</div>
+            <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">الرصيد البنكي المربوط</div>
             <div className="mt-0.5 text-[var(--brand)]">
               <FormattedMoneyValue
                 value={formatMoney(
@@ -645,40 +670,38 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
                   ctx.lang,
                 )}
                 lang={ctx.lang}
-                numberClassName="text-[17px] font-bold tabular-nums"
+                numberClassName="text-[18px] font-extrabold tabular-nums"
               />
             </div>
-            <div className="text-[11px] text-[var(--text-muted)]">حساب 1010 الرئيسي</div>
+            <div className="text-[12.5px] font-medium text-[var(--text-muted)]">حساب 1010 الرئيسي</div>
           </div>
         </div>
 
         {/* Wallets List */}
-        <div className={`${cardCls} p-3.5 space-y-2.5`}>
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold text-[var(--text)]">قائمة المحافظ الرقمية</h3>
-            {walletsLoading && <span className="text-[11px] text-[var(--text-muted)]">جاري التحديث...</span>}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between px-1">
+            <h3 className="text-[15.5px] font-extrabold text-[var(--text)]">قائمة المحافظ الرقمية</h3>
+            {walletsLoading && <span className="text-[12.5px] font-medium text-[var(--text-muted)]">جاري التحديث...</span>}
           </div>
 
           {wallets.length === 0 ? (
             <EmptyState text="لا توجد محافظ مضافة — أضف محفظة إلكترونية لربطها بالتحصيلات والفواتير." />
           ) : (
-            <div className="space-y-2">
+            <div className={listGroupCls}>
               {wallets.map((w) => {
                 const glAcc = ctx.accounting?.accounts.find((a) => a.code === w.accountCode);
                 return (
                   <div
                     key={w.id}
-                    className={`rounded-[var(--r-tile)] border p-3 space-y-2 transition-colors ${
-                      w.active ? 'border-[var(--border)] bg-[var(--surface-2)]/60' : 'border-[var(--border)] bg-[var(--surface)] opacity-70'
+                    className={`px-3.5 py-3 space-y-2 transition-colors ${
+                      w.active ? '' : 'opacity-70'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-bold text-[var(--text)] truncate">{w.name}</span>
-                        </div>
-                        <div className="text-[11px] text-[var(--text-muted)] mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <span className="font-semibold text-[var(--brand)]">{w.provider}</span>
+                        <div className="text-[15px] font-extrabold text-[var(--text)] truncate">{w.name}</div>
+                        <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="font-bold text-[var(--brand)]">{w.provider}</span>
                           {w.accountNo && (
                             <>
                               <span>·</span>
@@ -690,7 +713,7 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
                         </div>
                       </div>
                       <span
-                        className={`text-[11px] font-bold shrink-0 ${
+                        className={`text-[12.5px] font-extrabold shrink-0 ${
                           w.active ? 'text-[var(--income)]' : 'text-[var(--text-muted)]'
                         }`}
                       >
@@ -698,9 +721,9 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
                       </span>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border)] text-[11px]">
-                      <div className="text-[var(--text-muted)] truncate">
-                        الحساب المحاسبي: <span className="font-semibold text-[var(--text)]">{w.accountCode} — {glAcc?.name_ar || 'البنك'}</span>
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border)]/70">
+                      <div className="text-[12.5px] font-medium text-[var(--text-muted)] truncate">
+                        الحساب: <span className="font-bold text-[var(--text)]">{w.accountCode} — {glAcc?.name_ar || 'البنك'}</span>
                       </div>
                       {canEditWallets && (
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -717,8 +740,9 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
                                 feePct: String(w.feePct),
                                 active: w.active,
                               });
+                              setWalletSheetOpen(true);
                             }}
-                            className="min-h-[48px] px-3 rounded-[var(--r-xs)] border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] active:border-[var(--brand)] cursor-pointer"
+                            className="min-h-[40px] px-3 rounded-[var(--r-xs)] border border-[var(--border)] bg-[var(--surface-2)] text-[13px] font-bold text-[var(--text)] active:border-[var(--brand)] cursor-pointer"
                           >
                             تعديل
                           </button>
@@ -731,9 +755,9 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
                                 w.active ? 'تم تعطيل المحفظة' : 'تم تفعيل المحفظة',
                               )
                             }
-                            className="min-h-[48px] px-3 rounded-[var(--r-xs)] border border-[var(--border)] bg-[var(--surface)] text-[var(--brand)] active:border-[var(--brand)] cursor-pointer"
+                            className="min-h-[40px] px-3 rounded-[var(--r-xs)] border border-[var(--border)] bg-[var(--surface-2)] text-[13px] font-bold text-[var(--brand)] active:border-[var(--brand)] cursor-pointer"
                           >
-                            {w.active ? 'تعطيل' : 'تفعيل'}
+                            {w.active ? 'إيقاف' : 'تفعيل'}
                           </button>
                           <button
                             type="button"
@@ -745,9 +769,9 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
                                 'تم حذف المحفظة الرقمية',
                               )
                             }
-                            className="min-w-[48px] min-h-[48px] inline-flex items-center justify-center rounded-[var(--r-xs)] border border-[var(--border)] bg-[var(--surface)] text-[var(--expense)] active:border-[var(--expense)] cursor-pointer"
+                            className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-[var(--r-xs)] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--expense)] active:border-[var(--expense)] cursor-pointer"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
                       )}
@@ -759,103 +783,99 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
           )}
         </div>
 
-        {/* Add / Edit Wallet Form */}
+        {/* Add / Edit Wallet BottomSheet */}
         {canEditWallets && (
-          <form onSubmit={handleSaveWallet} className={`${cardCls} p-3.5 space-y-3`}>
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold text-[var(--text)]">
-                {editingWalletId ? 'تعديل المحفظة المحددة' : 'إضافة محفظة إلكترونية جديدة'}
-              </h3>
-              {editingWalletId && (
-                <button type="button" onClick={resetWalletForm} className="text-[11px] text-[var(--brand)] font-semibold cursor-pointer">
-                  إلغاء التعديل
-                </button>
-              )}
-            </div>
+          <BottomSheet
+            open={walletSheetOpen}
+            onClose={resetWalletForm}
+            title={editingWalletId ? 'تعديل المحفظة المحددة' : 'إضافة محفظة إلكترونية جديدة'}
+            subtitle="ربط قناة الدفع الرقمية بحسابات البنك والنقدية"
+          >
+            <form onSubmit={handleSaveWallet} className="space-y-3">
+              <div className="grid grid-cols-1 gap-2.5">
+                <label className="space-y-1 text-xs">
+                  <span className="text-[var(--text-muted)]">اسم المحفظة</span>
+                  <input
+                    type="text"
+                    value={walletForm.name}
+                    onChange={(e) => setWalletForm((f) => ({ ...f, name: e.target.value }))}
+                    placeholder="مثال: محفظة STC Pay الفرع الرئيسي"
+                    className={inputCls}
+                  />
+                </label>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              <label className="space-y-1 text-xs">
-                <span className="text-[var(--text-muted)]">اسم المحفظة</span>
-                <input
-                  type="text"
-                  value={walletForm.name}
-                  onChange={(e) => setWalletForm((f) => ({ ...f, name: e.target.value }))}
-                  placeholder="مثال: محفظة STC Pay الفرع الرئيسي"
-                  className={inputCls}
-                />
-              </label>
+                <label className="space-y-1 text-xs">
+                  <span className="text-[var(--text-muted)]">مزود الخدمة</span>
+                  <select
+                    value={walletForm.provider}
+                    onChange={(e) => setWalletForm((f) => ({ ...f, provider: e.target.value }))}
+                    className={inputCls}
+                  >
+                    {WALLET_PROVIDERS.map((p) => (
+                      <option key={p} value={p}>
+                        {p}
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
-              <label className="space-y-1 text-xs">
-                <span className="text-[var(--text-muted)]">مزود الخدمة</span>
-                <select
-                  value={walletForm.provider}
-                  onChange={(e) => setWalletForm((f) => ({ ...f, provider: e.target.value }))}
-                  className={inputCls}
-                >
-                  {WALLET_PROVIDERS.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                <label className="space-y-1 text-xs">
+                  <span className="text-[var(--text-muted)]">الحساب المحاسبي المرتبط</span>
+                  <select
+                    value={walletForm.accountCode}
+                    onChange={(e) => setWalletForm((f) => ({ ...f, accountCode: e.target.value }))}
+                    className={inputCls}
+                  >
+                    {(assetAccounts.length > 0 ? assetAccounts : [{ code: '1010', name_ar: 'البنك' }, { code: '1000', name_ar: 'الصندوق' }]).map((a) => (
+                      <option key={a.code} value={a.code}>
+                        {a.code} — {a.name_ar}
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
-              <label className="space-y-1 text-xs">
-                <span className="text-[var(--text-muted)]">الحساب المحاسبي المرتبط</span>
-                <select
-                  value={walletForm.accountCode}
-                  onChange={(e) => setWalletForm((f) => ({ ...f, accountCode: e.target.value }))}
-                  className={inputCls}
-                >
-                  {(assetAccounts.length > 0 ? assetAccounts : [{ code: '1010', name_ar: 'البنك' }, { code: '1000', name_ar: 'الصندوق' }]).map((a) => (
-                    <option key={a.code} value={a.code}>
-                      {a.code} — {a.name_ar}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                <label className="space-y-1 text-xs">
+                  <span className="text-[var(--text-muted)]">رقم التاجر / المعرّف</span>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={walletForm.accountNo}
+                    onChange={(e) => setWalletForm((f) => ({ ...f, accountNo: e.target.value }))}
+                    placeholder="05XXXXXXXX / TERM-01"
+                    className={inputCls}
+                  />
+                </label>
 
-              <label className="space-y-1 text-xs">
-                <span className="text-[var(--text-muted)]">رقم التاجر / المعرّف</span>
-                <input
-                  type="text"
-                  dir="ltr"
-                  value={walletForm.accountNo}
-                  onChange={(e) => setWalletForm((f) => ({ ...f, accountNo: e.target.value }))}
-                  placeholder="05XXXXXXXX / TERM-01"
-                  className={inputCls}
-                />
-              </label>
+                <label className="space-y-1 text-xs">
+                  <span className="text-[var(--text-muted)]">نسبة العمولة التقديرية (%)</span>
+                  <input
+                    type="number"
+                    step="0.05"
+                    min="0"
+                    max="25"
+                    dir="ltr"
+                    value={walletForm.feePct}
+                    onChange={(e) => setWalletForm((f) => ({ ...f, feePct: e.target.value }))}
+                    className={inputCls}
+                  />
+                </label>
 
-              <label className="space-y-1 text-xs">
-                <span className="text-[var(--text-muted)]">نسبة العمولة التقديرية (%)</span>
-                <input
-                  type="number"
-                  step="0.05"
-                  min="0"
-                  max="25"
-                  dir="ltr"
-                  value={walletForm.feePct}
-                  onChange={(e) => setWalletForm((f) => ({ ...f, feePct: e.target.value }))}
-                  className={inputCls}
-                />
-              </label>
-
-              <div className="flex items-center justify-between gap-2 pt-3 text-xs text-[var(--text)]">
-                <span>تفعيل المحفظة في قنوات الدفع</span>
-                <ToggleSwitch
-                  checked={walletForm.active}
-                  onChange={(next) => setWalletForm((f) => ({ ...f, active: next }))}
-                  ariaLabel="تفعيل المحفظة في قنوات الدفع"
-                />
+                <div className="flex items-center justify-between gap-2 pt-3 text-xs text-[var(--text)]">
+                  <span>تفعيل المحفظة في قنوات الدفع</span>
+                  <ToggleSwitch
+                    checked={walletForm.active}
+                    onChange={(next) => setWalletForm((f) => ({ ...f, active: next }))}
+                    ariaLabel="تفعيل المحفظة في قنوات الدفع"
+                  />
+                </div>
               </div>
-            </div>
 
-            <button type="submit" disabled={walletsSaving} className={`${btnPrimary} w-full`}>
-              <Plus className="w-4 h-4" />
-              <span>{walletsSaving ? 'جاري الحفظ...' : editingWalletId ? 'حفظ التعديلات' : 'إضافة وحفظ المحفظة'}</span>
-            </button>
-          </form>
+              <button type="submit" disabled={walletsSaving} className={`${btnPrimary} w-full`}>
+                <Plus className="w-4 h-4" />
+                <span>{walletsSaving ? 'جاري الحفظ...' : editingWalletId ? 'حفظ التعديلات' : 'إضافة وحفظ المحفظة'}</span>
+              </button>
+            </form>
+          </BottomSheet>
         )}
       </div>
     );
@@ -915,7 +935,7 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
           />
 
           <div className={`${cardCls} p-3.5 space-y-3`}>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 gap-2.5">
               <label className="space-y-1 text-xs">
                 <span className="text-[var(--text-muted)]">طريقة الاتصال</span>
                 <select
@@ -1169,7 +1189,7 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
     );
   }
 
-  // ==================== ORV-145: Desktop & Cross-Device Pairing ====================
+  // ==================== ORV-145: Mobile Device Transfer & QR Share ====================
   if (sc === 'ORV-145') {
     const canExport = ctx.can('ORV-117', 'export') || ctx.can('ORV-145', 'view');
     const canImport = ctx.can('ORV-117', 'add') || ctx.can('ORV-145', 'edit');
@@ -1208,7 +1228,7 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
         if (!res.ok) throw new Error('تعذر تصدير حزمة الربط');
         const text = await res.text();
         downloadFile(`orvex-sync-${new Date().toISOString().slice(0, 10)}.json`, text, 'application/json;charset=utf-8');
-        ctx.notify('تم تنزيل حزمة البيانات الكاملة لنقلها للكمبيوتر أو أي جهاز آخر', 'ok');
+        ctx.notify('تم تنزيل حزمة البيانات الكاملة لنقلها إلى هاتف آخر', 'ok');
       } catch (err) {
         ctx.notify(err instanceof Error ? err.message : 'فشل التصدير', 'err');
       } finally {
@@ -1239,15 +1259,15 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
         <ScreenHeader
           code="ORV-145"
           lang={ctx.lang}
-          title={ctx.lang === 'ar' ? 'الربط مع نسخة الكمبيوتر والأجهزة' : 'Desktop & Device Pairing'}
-          subtitle="افتح نفس المنشأة والبيانات عبر متصفح الكمبيوتر أو انقل حزمة البيانات بضغطة زر"
+          title={ctx.lang === 'ar' ? 'نقل البيانات ومشاركة الجلسة' : 'Mobile Data Transfer & QR Share'}
+          subtitle="انقل حزمة بيانات المنشأة إلى هاتف Android آخر أو شارك رمز الجلسة بضغطة زر"
         />
 
         {/* QR & Live URL Card */}
         <div className={`${cardCls} p-4 space-y-3 text-center`}>
           <div className="flex items-center justify-center gap-2 text-xs font-bold text-[var(--text)]">
-            <Laptop className="w-4 h-4 text-[var(--brand)]" />
-            <span>امسح الرمز من الكمبيوتر أو الجهاز الآخر</span>
+            <Smartphone className="w-4 h-4 text-[var(--brand)]" />
+            <span>امسح الرمز من الهاتف الآخر لفتح الجلسة</span>
           </div>
 
           {pairingQrUrl && (
@@ -1267,7 +1287,7 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
             </button>
             <button type="button" onClick={handleSharePairingUrl} className={`${btnSecondary} flex-1`}>
               <Share2 className="w-4 h-4 text-[var(--brand)]" />
-              <span>مشاركة للكمبيوتر</span>
+              <span>مشاركة لهاتف آخر</span>
             </button>
           </div>
         </div>
@@ -1289,16 +1309,16 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
             </div>
           </div>
           <div className="rounded-[var(--r-sm)] bg-[var(--surface-2)] p-2.5 flex items-center justify-between gap-2">
-            <span className="text-[var(--text-muted)]">بريد الدخول للمتصفح الآخر:</span>
+            <span className="text-[var(--text-muted)]">بريد الدخول للهاتف الآخر:</span>
             <span dir="ltr" className="font-bold text-[var(--brand)] truncate">{ctx.user.email}</span>
           </div>
         </div>
 
-        {/* Cross-Device JSON Transfer */}
+        {/* Mobile JSON Transfer */}
         <div className={`${cardCls} p-3.5 space-y-2.5`}>
-          <div className="text-xs font-bold text-[var(--text)]">نقل الحزمة المحاسبية بين الأجهزة (ملف JSON)</div>
+          <div className="text-xs font-bold text-[var(--text)]">نقل الحزمة المحاسبية بين الهواتف (ملف JSON)</div>
           <p className="text-[11.5px] text-[var(--text-muted)] leading-relaxed">
-            لتشغيل نفس البيانات على نسخة كمبيوتر مستقلة أو استعادتها لاحقاً، صدّر حزمة المنشأة الكاملة أو استوردها مباشرة.
+            لتشغيل نفس البيانات على هاتف Android آخر أو استعادتها لاحقاً، صدّر حزمة المنشأة الكاملة أو استوردها مباشرة.
           </p>
           <div className="flex flex-wrap items-center gap-2">
             {canExport && (

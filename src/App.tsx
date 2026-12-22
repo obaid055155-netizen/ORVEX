@@ -258,7 +258,7 @@ export default function App() {
     }
   }, [historyStack, screen]);
 
-  // Keep browser & Android hardware back button and direct URL hashes synced inside the app
+  // Keep browser & Android hardware back button (WebView & Capacitor) synced inside the app
   useEffect(() => {
     if (!user) return;
     const handlePopState = () => {
@@ -277,25 +277,77 @@ export default function App() {
         setScreenParam(null);
       }
     };
+    const handleAndroidBack = (ev: Event) => {
+      if (historyStack.length > 0 || screen !== 'ORV-007') {
+        ev.preventDefault();
+        goBack();
+      }
+    };
     window.addEventListener('popstate', handlePopState);
     window.addEventListener('hashchange', handleHashChange);
+    document.addEventListener('backbutton', handleAndroidBack);
+
+    const capApp = (
+      window as unknown as {
+        Capacitor?: {
+          Plugins?: {
+            App?: {
+              addListener?: (
+                eventName: string,
+                cb: () => void,
+              ) => Promise<{ remove: () => void }> | { remove: () => void };
+              exitApp?: () => void;
+            };
+          };
+        };
+      }
+    ).Capacitor?.Plugins?.App;
+
+    let capBackHandle: { remove: () => void } | null = null;
+    if (capApp?.addListener) {
+      const maybe = capApp.addListener('backButton', () => {
+        if (historyStack.length > 0 || screen !== 'ORV-007') {
+          goBack();
+        } else {
+          capApp.exitApp?.();
+        }
+      });
+      if (maybe && typeof (maybe as Promise<{ remove: () => void }>).then === 'function') {
+        (maybe as Promise<{ remove: () => void }>).then((h) => {
+          capBackHandle = h;
+        }).catch(() => undefined);
+      } else if (maybe && 'remove' in maybe) {
+        capBackHandle = maybe as { remove: () => void };
+      }
+    }
+
     return () => {
       window.removeEventListener('popstate', handlePopState);
       window.removeEventListener('hashchange', handleHashChange);
+      document.removeEventListener('backbutton', handleAndroidBack);
+      capBackHandle?.remove();
     };
-  }, [user, screen, goBack]);
+  }, [user, screen, historyStack.length, goBack]);
+
+  const refreshInFlightRef = useRef<Promise<void> | null>(null);
+  const lastAuthCheckRef = useRef<number>(0);
 
   const refreshAll = useCallback(async () => {
     if (!user) return;
-    const tId = user.tenantId;
-    const ob = await listOutbox(tId);
-    setOutbox(ob);
+    if (refreshInFlightRef.current) return refreshInFlightRef.current;
 
-    const dashPromise = apiFetch<DashboardData>('/api/dashboard', { cacheKey: `dash:${tId}` });
-    const opsPromise = apiFetch<OperationsBundle>('/api/operations/bundle', { cacheKey: `ops:${tId}` });
-    const mePromise = online ? apiFetch<{ user: UserSession | null }>('/api/auth/me').catch(() => null) : Promise.resolve(null);
+    const run = async () => {
+      const tId = user.tenantId;
+      const ob = await listOutbox(tId);
+      setOutbox(ob);
 
-    const [dashRes, opsRes, meRes] = await Promise.allSettled([dashPromise, opsPromise, mePromise]);
+      const shouldCheckAuth = online && Date.now() - lastAuthCheckRef.current > 30_000;
+      const dashPromise = apiFetch<DashboardData>('/api/dashboard', { cacheKey: `dash:${tId}` });
+      const opsPromise = apiFetch<OperationsBundle>('/api/operations/bundle', { cacheKey: `ops:${tId}` });
+      const mePromise = shouldCheckAuth ? apiFetch<{ user: UserSession | null }>('/api/auth/me').catch(() => null) : Promise.resolve(null);
+      if (shouldCheckAuth) lastAuthCheckRef.current = Date.now();
+
+      const [dashRes, opsRes, meRes] = await Promise.allSettled([dashPromise, opsPromise, mePromise]);
     if (meRes.status === 'fulfilled' && meRes.value?.user && userRef.current) {
       const nextU = meRes.value.user;
       const curU = userRef.current;
@@ -392,6 +444,15 @@ export default function App() {
     else setAccounting(null);
     if (tgtRes.status === 'fulfilled' && tgtRes.value) setTargetsBundle(tgtRes.value);
     else setTargetsBundle(null);
+    };
+
+    const p = run().finally(() => {
+      if (refreshInFlightRef.current === p) {
+        refreshInFlightRef.current = null;
+      }
+    });
+    refreshInFlightRef.current = p;
+    return p;
   }, [user, online, can]);
 
   useEffect(() => {
@@ -401,6 +462,7 @@ export default function App() {
         const res = await apiFetch<{ user: UserSession | null; settings?: TenantSettings }>('/api/auth/me');
         if (!active) return;
         if (res.user) {
+          lastAuthCheckRef.current = Date.now();
           setUser(res.user);
           if (res.settings) setSettings(res.settings);
           return;
@@ -418,6 +480,7 @@ export default function App() {
           });
           if (!active) return;
           if (demo?.user) {
+            lastAuthCheckRef.current = Date.now();
             setAuthToken(demo.token);
             setUser(demo.user);
             if (demo.settings) setSettings(demo.settings);
@@ -434,20 +497,19 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => {
-    if (user) refreshAll();
-  }, [user, refreshAll]);
-
   const scannedTenantRef = useRef<string>('');
   useEffect(() => {
     if (!user || !online || user.roleKey === 'platform') return;
     if (scannedTenantRef.current === `${user.tenantId}:${user.id}`) return;
-    scannedTenantRef.current = `${user.tenantId}:${user.id}`;
-    apiFetch<{ created: number }>('/api/notifications/scan', { method: 'POST' })
-      .then((res) => {
-        if (res.created > 0) refreshAll();
-      })
-      .catch(() => undefined);
+    const timer = window.setTimeout(() => {
+      scannedTenantRef.current = `${user.tenantId}:${user.id}`;
+      apiFetch<{ created: number }>('/api/notifications/scan', { method: 'POST' })
+        .then((res) => {
+          if (res.created > 0) refreshAll();
+        })
+        .catch(() => undefined);
+    }, 3000);
+    return () => window.clearTimeout(timer);
   }, [user, online, refreshAll]);
 
   const runSync = useCallback(async () => {
@@ -464,9 +526,21 @@ export default function App() {
     }
   }, [user, online, notify, refreshAll]);
 
+  const lastBootSyncRef = useRef<string>('');
   useEffect(() => {
-    if (online && user) runSync();
-  }, [online, user, runSync]);
+    if (!user) {
+      lastBootSyncRef.current = '';
+      return;
+    }
+    const syncKey = `${user.tenantId}:${user.id}:${online ? 1 : 0}`;
+    if (lastBootSyncRef.current === syncKey) return;
+    lastBootSyncRef.current = syncKey;
+    if (online) {
+      void runSync();
+    } else {
+      void refreshAll();
+    }
+  }, [user, online, runSync, refreshAll]);
 
   const postDoc = useCallback(
     async (payload: Record<string, unknown>, label?: string) => {

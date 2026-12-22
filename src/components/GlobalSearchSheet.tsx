@@ -186,14 +186,14 @@ export function GlobalSearchSheet({
 
           {/* Recent Queries */}
           {!q && recent.length > 0 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-              <History className="w-3.5 h-3.5 text-[var(--mu)] shrink-0" />
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+              <History className="w-4 h-4 text-[var(--mu)] shrink-0" />
               {recent.map((rq) => (
                 <button
                   key={rq}
                   type="button"
                   onClick={() => setQuery(rq)}
-                  className="min-h-[48px] px-3 rounded-[var(--r-sm)] border border-[var(--bd)] bg-[var(--surface-2)] text-[11.5px] text-[var(--tx)] whitespace-nowrap shrink-0 cursor-pointer"
+                  className="min-h-[40px] px-3 py-1.5 rounded-[12px] border border-[var(--bd)] bg-[var(--surface-2)] text-[12px] font-semibold text-[var(--tx)] whitespace-nowrap shrink-0 cursor-pointer active:scale-95 transition-transform shadow-sm"
                 >
                   {rq}
                 </button>
@@ -202,16 +202,16 @@ export function GlobalSearchSheet({
           )}
 
           {/* Category Tabs */}
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
             {tabs.map((t) => (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`min-h-[48px] px-3 rounded-[var(--r-sm)] text-xs whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`min-h-[40px] px-3.5 rounded-[12px] text-[12.5px] whitespace-nowrap shrink-0 cursor-pointer transition-all active:scale-95 shadow-sm ${
                   tab === t.id
-                    ? 'orvex-pri-grad font-bold'
-                    : 'bg-[var(--surface-2)] text-[var(--mu)] font-semibold'
+                    ? 'orvex-pri-grad font-bold text-[var(--onpri)]'
+                    : 'bg-[var(--surface-2)] text-[var(--mu)] font-semibold border border-[var(--bd)]/60 hover:text-[var(--tx)]'
                 }`}
               >
                 {t.label} ({t.count})
@@ -220,14 +220,14 @@ export function GlobalSearchSheet({
           </div>
 
           {/* Results */}
-          <div className="space-y-3 max-h-[54vh] overflow-y-auto pe-0.5">
+          <div className="space-y-3.5 max-h-[54vh] overflow-y-auto pe-0.5">
             {showItems && itemMatches.length > 0 && (
               <div className="space-y-1.5">
-                <div className="text-[11px] font-bold text-[var(--mu)] flex items-center gap-1.5">
-                  <Package className="w-3.5 h-3.5 text-[var(--ok)]" />
+                <div className="text-[13px] font-extrabold text-[var(--mu)] flex items-center gap-1.5 px-1">
+                  <Package className="w-4 h-4 text-[var(--ok)]" />
                   <span>الأصناف والمنتجات</span>
                 </div>
-                <div className="space-y-1.5">
+                <div className="divide-y divide-[var(--bd)] rounded-[var(--r-card)] border border-[var(--bd)] bg-[var(--card)] overflow-hidden">
                   {itemMatches.map((it) => (
                     <button
                       key={it.id}
@@ -239,17 +239,17 @@ export function GlobalSearchSheet({
                           commitJump('ORV-042');
                         }
                       }}
-                      className="w-full min-h-[48px] p-2.5 rounded-[var(--r-control)] border border-[var(--bd)] bg-[var(--surface-2)]/70 active:border-[var(--pri)] flex items-center justify-between gap-2 text-start cursor-pointer"
+                      className="w-full min-h-[54px] px-3.5 py-2.5 active:bg-[var(--surface-2)] flex items-center justify-between gap-2 text-start cursor-pointer"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-bold text-[var(--tx)] truncate">{it.name}</div>
-                        <div className="text-[11px] text-[var(--mu)] flex items-center gap-2">
+                        <div className="text-[14.5px] font-bold text-[var(--tx)] truncate">{it.name}</div>
+                        <div className="text-[12.5px] font-medium text-[var(--mu)] flex items-center gap-2 mt-0.5">
                           <span dir="ltr" className="tabular-nums">{it.barcode || it.sku || '—'}</span>
                           <span>·</span>
                           <span>الرصيد: {it.is_service ? 'خدمة' : formatNum(it.whQty, 0)}</span>
                         </div>
                       </div>
-                      <div className="text-xs font-bold tabular-nums text-[var(--pri)] shrink-0">
+                      <div className="text-[15px] font-extrabold tabular-nums text-[var(--pri)] shrink-0">
                         {formatMoney(it.price, currency, ctx.lang)}
                       </div>
                     </button>
@@ -260,11 +260,11 @@ export function GlobalSearchSheet({
 
             {showParties && partyMatches.length > 0 && (
               <div className="space-y-1.5">
-                <div className="text-[11px] font-bold text-[var(--mu)] flex items-center gap-1.5">
-                  <Users className="w-3.5 h-3.5 text-[var(--pri)]" />
+                <div className="text-[13px] font-extrabold text-[var(--mu)] flex items-center gap-1.5 px-1">
+                  <Users className="w-4 h-4 text-[var(--pri)]" />
                   <span>العملاء والموردون</span>
                 </div>
-                <div className="space-y-1.5">
+                <div className="divide-y divide-[var(--bd)] rounded-[var(--r-card)] border border-[var(--bd)] bg-[var(--card)] overflow-hidden">
                   {partyMatches.map((p) => {
                     const isSup = p.type === 'supplier';
                     return (
@@ -283,23 +283,23 @@ export function GlobalSearchSheet({
                             { partyId: p.id },
                           )
                         }
-                        className="w-full min-h-[48px] p-2.5 rounded-[var(--r-control)] border border-[var(--bd)] bg-[var(--surface-2)]/70 active:border-[var(--pri)] flex items-center justify-between gap-2 text-start cursor-pointer"
+                        className="w-full min-h-[54px] px-3.5 py-2.5 active:bg-[var(--surface-2)] flex items-center justify-between gap-2 text-start cursor-pointer"
                       >
-                        <div className="min-w-0 flex-1 flex items-center gap-2">
+                        <div className="min-w-0 flex-1 flex items-center gap-2.5">
                           {isSup ? (
                             <Truck className="w-4 h-4 text-[var(--wa)] shrink-0" />
                           ) : (
                             <Users className="w-4 h-4 text-[var(--pri)] shrink-0" />
                           )}
                           <div className="min-w-0">
-                            <div className="text-xs font-bold text-[var(--tx)] truncate">{p.name}</div>
-                            <div className="text-[11px] text-[var(--mu)] truncate">
+                            <div className="text-[14.5px] font-bold text-[var(--tx)] truncate">{p.name}</div>
+                            <div className="text-[12.5px] font-medium text-[var(--mu)] truncate mt-0.5">
                               {isSup ? 'مورد' : 'عميل'} {p.phone ? `· ${p.phone}` : ''}
                             </div>
                           </div>
                         </div>
                         <div
-                          className={`text-xs font-bold tabular-nums shrink-0 ${
+                          className={`text-[15px] font-extrabold tabular-nums shrink-0 ${
                             p.balance > 0 ? (isSup ? 'text-[var(--wa)]' : 'text-[var(--er)]') : 'text-[var(--ok)]'
                           }`}
                         >
@@ -314,29 +314,29 @@ export function GlobalSearchSheet({
 
             {showDocs && docMatches.length > 0 && (
               <div className="space-y-1.5">
-                <div className="text-[11px] font-bold text-[var(--mu)] flex items-center gap-1.5">
-                  <FileText className="w-3.5 h-3.5 text-[var(--accent)]" />
+                <div className="text-[13px] font-extrabold text-[var(--mu)] flex items-center gap-1.5 px-1">
+                  <FileText className="w-4 h-4 text-[var(--accent)]" />
                   <span>الفواتير والمستندات</span>
                 </div>
-                <div className="space-y-1.5">
+                <div className="divide-y divide-[var(--bd)] rounded-[var(--r-card)] border border-[var(--bd)] bg-[var(--card)] overflow-hidden">
                   {docMatches.map((d) => (
                     <button
                       key={d.id}
                       type="button"
                       onClick={() => commitJump('ORV-016', { docId: d.id })}
-                      className="w-full min-h-[48px] p-2.5 rounded-[var(--r-control)] border border-[var(--bd)] bg-[var(--surface-2)]/70 active:border-[var(--pri)] flex items-center justify-between gap-2 text-start cursor-pointer"
+                      className="w-full min-h-[54px] px-3.5 py-2.5 active:bg-[var(--surface-2)] flex items-center justify-between gap-2 text-start cursor-pointer"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-bold text-[var(--tx)] flex items-center gap-1.5">
-                          <span dir="ltr" className="text-[var(--pri)]">{d.code}</span>
+                        <div className="text-[14.5px] font-bold text-[var(--tx)] flex items-center gap-1.5">
+                          <span dir="ltr" className="text-[var(--pri)] font-extrabold">{d.code}</span>
                           <span>·</span>
                           <span className="truncate">{labelKind(d.kind, ctx.lang)}</span>
                         </div>
-                        <div className="text-[11px] text-[var(--mu)] truncate">
+                        <div className="text-[12.5px] font-medium text-[var(--mu)] truncate mt-0.5">
                           {d.party_name || 'نقدي'} · {formatDateAr(d.date, ctx.lang)}
                         </div>
                       </div>
-                      <div className="text-xs font-bold tabular-nums text-[var(--tx)] shrink-0">
+                      <div className="text-[15px] font-extrabold tabular-nums text-[var(--tx)] shrink-0">
                         {formatMoney(d.total, d.currency || currency, ctx.lang)}
                       </div>
                     </button>
@@ -347,11 +347,11 @@ export function GlobalSearchSheet({
 
             {showScreens && screenMatches.length > 0 && (
               <div className="space-y-1.5">
-                <div className="text-[11px] font-bold text-[var(--mu)] flex items-center gap-1.5">
-                  <LayoutGrid className="w-3.5 h-3.5 text-[var(--pri)]" />
+                <div className="text-[13px] font-extrabold text-[var(--mu)] flex items-center gap-1.5 px-1">
+                  <LayoutGrid className="w-4 h-4 text-[var(--pri)]" />
                   <span>الشاشات والأقسام</span>
                 </div>
-                <div className="divide-y divide-[var(--bd)] rounded-[var(--r-control)] border border-[var(--bd)] bg-[var(--card)] overflow-hidden">
+                <div className="divide-y divide-[var(--bd)] rounded-[var(--r-card)] border border-[var(--bd)] bg-[var(--card)] overflow-hidden">
                   {screenMatches.map((sc) => {
                     const mod = getModuleForScreen(sc.code);
                     return (
@@ -359,17 +359,17 @@ export function GlobalSearchSheet({
                         key={sc.code}
                         type="button"
                         onClick={() => commitJump(sc.code)}
-                        className="w-full min-h-[48px] text-start px-3 py-2 active:bg-[var(--surface-2)] flex items-center justify-between gap-2 cursor-pointer"
+                        className="w-full min-h-[52px] text-start px-3.5 py-2.5 active:bg-[var(--surface-2)] flex items-center justify-between gap-2 cursor-pointer"
                       >
                         <div className="min-w-0">
-                          <div className="text-xs font-bold text-[var(--tx)] truncate">
+                          <div className="text-[14.5px] font-bold text-[var(--tx)] truncate">
                             {ctx.lang === 'ar' ? sc.nameAr : sc.nameEn}
                           </div>
-                          <div className="text-[10.5px] text-[var(--mu)] truncate">
+                          <div className="text-[12.5px] font-medium text-[var(--mu)] truncate mt-0.5">
                             {ctx.lang === 'ar' ? mod.nameAr : mod.nameEn}
                           </div>
                         </div>
-                        <span dir="ltr" className="text-[10.5px] font-bold text-[var(--pri)] shrink-0">
+                        <span dir="ltr" className="text-[12.5px] font-bold text-[var(--pri)] shrink-0">
                           {sc.code}
                         </span>
                       </button>

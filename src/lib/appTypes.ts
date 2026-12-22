@@ -41,6 +41,7 @@ export interface PartyRow {
   group_name: string;
   opening: number;
   branch_id?: string | null;
+  rep_id?: string | null;
   active: number;
   balance: number;
   created_at: string;

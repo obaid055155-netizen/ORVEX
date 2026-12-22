@@ -11,14 +11,12 @@ import {
   Briefcase,
   Building2,
   Check,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
   Download,
   ExternalLink,
   Eye,
-  FileText,
   Fingerprint,
   FlaskConical,
   Globe,
@@ -27,7 +25,6 @@ import {
   Layers,
   Lock,
   MapPin,
-  Monitor,
   Moon,
   Package,
   Plus,
@@ -39,6 +36,7 @@ import {
   ShoppingBag,
   ShoppingCart,
   Sliders,
+  SlidersHorizontal,
   Smartphone,
   Sun,
   Target,
@@ -84,7 +82,9 @@ import {
   btnSecondary,
   cardCls,
   inputCls,
+  listGroupCls,
 } from './UiPrimitives';
+import { ModuleInternalNav } from './ModuleInternalNav';
 
 const ACTIONS: PermissionAction[] = ['view', 'add', 'edit', 'delete', 'approve', 'post', 'void', 'export'];
 const WORKDAY_LABELS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
@@ -193,6 +193,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [actBranch, setActBranch] = useState('');
   const [actActor, setActActor] = useState('');
   const [actLimit, setActLimit] = useState(40);
+  const [actAdvOpen, setActAdvOpen] = useState(false);
   const [selectedActivity, setSelectedActivity] = useState<CompanyActivityEntry | null>(null);
   const [auditActionFilter, setAuditActionFilter] = useState<string>('all');
   const [selectedAudit, setSelectedAudit] = useState<NonNullable<NonNullable<AppCtx['ops']>['audit']>[number] | null>(null);
@@ -226,6 +227,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [uIsRep, setUIsRep] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState('');
+  const [advancedUserOpen, setAdvancedUserOpen] = useState(false);
   const [editingUserInfo, setEditingUserInfo] = useState<NonNullable<AppCtx['ops']>['users'][number] | null>(null);
   const [editUName, setEditUName] = useState('');
   const [editUEmail, setEditUEmail] = useState('');
@@ -247,7 +249,6 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [previewMatrixOpen, setPreviewMatrixOpen] = useState(false);
   const [previewCatalogRole, setPreviewCatalogRole] = useState<{ roleKey: RoleKey; nameAr: string; perms: PermissionMap } | null>(null);
   const [expandedModIds, setExpandedModIds] = useState<Record<string, boolean>>({ sales: true, customers: true });
-  const [showDemoCreds, setShowDemoCreds] = useState(false);
   const [payEmpId, setPayEmpId] = useState('');
   const [payAmount, setPayAmount] = useState(4500);
   const [payDeduct, setPayDeduct] = useState(0);
@@ -623,22 +624,22 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               </div>
               <div className="divide-y divide-[var(--border)]">
                 {visits.map((v, i) => (
-                  <div key={v.id} className="py-2.5 space-y-2 text-xs">
+                  <div key={v.id} className="py-3 space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
-                        <div className="font-bold text-sm text-[var(--text)]">
-                          {v.party_name} <span className="tabular-nums text-[11px] font-normal text-[var(--text-muted)]">· {v.time}</span>
+                        <div className="text-[15px] font-bold text-[var(--text)]">
+                          {v.party_name} <span className="tabular-nums text-[12.5px] font-semibold text-[var(--text-muted)]">· {v.time}</span>
                         </div>
-                        <div className="text-[11px] text-[var(--text-muted)] mt-0.5 flex items-center gap-1">
-                          {v.status === 'done' && <Check className="w-3 h-3 text-[var(--income)] shrink-0" />}
+                        <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 flex items-center gap-1">
+                          {v.status === 'done' && <Check className="w-3.5 h-3.5 text-[var(--income)] shrink-0" />}
                           <span>الحالة: {v.status === 'done' ? `منجزة${v.result ? ` — ${v.result}` : ''}` : 'مخططة'}</span>
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
-                        <button type="button" onClick={() => moveVisit(i, -1)} className="min-w-[48px] min-h-[48px] inline-flex items-center justify-center rounded-[var(--r-sm)] border border-[var(--border)] text-[var(--text-muted)] active:bg-[var(--surface-2)] cursor-pointer"><ArrowUp className="w-3.5 h-3.5" /></button>
-                        <button type="button" onClick={() => moveVisit(i, 1)} className="min-w-[48px] min-h-[48px] inline-flex items-center justify-center rounded-[var(--r-sm)] border border-[var(--border)] text-[var(--text-muted)] active:bg-[var(--surface-2)] cursor-pointer"><ArrowDown className="w-3.5 h-3.5" /></button>
+                        <button type="button" onClick={() => moveVisit(i, -1)} className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-[var(--r-sm)] border border-[var(--border)] text-[var(--text-muted)] active:bg-[var(--surface-2)] cursor-pointer"><ArrowUp className="w-4 h-4" /></button>
+                        <button type="button" onClick={() => moveVisit(i, 1)} className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-[var(--r-sm)] border border-[var(--border)] text-[var(--text-muted)] active:bg-[var(--surface-2)] cursor-pointer"><ArrowDown className="w-4 h-4" /></button>
                         {v.lat && v.lng && (
-                          <a href={`https://www.google.com/maps/dir/?api=1&destination=${v.lat},${v.lng}`} target="_blank" rel="noreferrer" className={`${btnSecondary} min-h-[48px] px-2 text-[11px]`}>
+                          <a href={`https://www.google.com/maps/dir/?api=1&destination=${v.lat},${v.lng}`} target="_blank" rel="noreferrer" className={`${btnSecondary} min-h-[40px] px-2.5 text-[12.5px]`}>
                             <MapPin className="w-3.5 h-3.5" />
                             <span>اتجاهات</span>
                           </a>
@@ -648,7 +649,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     {v.status !== 'done' && (
                       <div className="flex items-center gap-2">
                         <input
-                          className={`${inputCls} text-xs py-1.5 min-h-[48px] flex-1 min-w-0`}
+                          className={`${inputCls} text-[13.5px] py-1.5 min-h-[44px] flex-1 min-w-0`}
                           value={visitNotesDraft[v.id] ?? ''}
                           onChange={(e) => setVisitNotesDraft((prev) => ({ ...prev, [v.id]: e.target.value }))}
                           placeholder="نتيجة / ملاحظة..."
@@ -670,7 +671,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                               ctx.notify(err instanceof Error ? err.message : 'تعذر تسجيل الزيارة', 'err');
                             }
                           }}
-                          className={`${btnEmerald} min-h-[48px] px-3 text-xs shrink-0`}
+                          className={`${btnEmerald} min-h-[44px] px-3.5 text-[13px] shrink-0`}
                         >
                           إتمام
                         </button>
@@ -678,14 +679,14 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     )}
                   </div>
                 ))}
-                {visits.length === 0 && <div className="py-5 text-center text-xs text-[var(--text-muted)]">لا توجد زيارات مجدولة اليوم.</div>}
+                {visits.length === 0 && <div className="py-5 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد زيارات مجدولة اليوم.</div>}
               </div>
             </div>
 
             <div className={`${cardCls} p-3.5 space-y-3`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-bold text-sm text-[var(--text)]">المهام اليومية</h2>
-                <div className="flex gap-1 text-[11px]">
+                <h2 className="font-extrabold text-[15.5px] text-[var(--text)]">المهام اليومية</h2>
+                <div className="flex gap-1 text-[12.5px] font-bold">
                   {(
                     [
                       ['all', 'الكل'],
@@ -697,7 +698,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                       key={fk}
                       type="button"
                       onClick={() => setTFilter(fk)}
-                      className={`px-2.5 py-1 rounded-[var(--r-sm)] border cursor-pointer transition-colors ${
+                      className={`px-3 py-1.5 rounded-[var(--r-sm)] border cursor-pointer transition-colors ${
                         tFilter === fk
                           ? 'bg-[var(--primary-solid)] text-[var(--on-primary)] border-[var(--primary-solid)]'
                           : 'border-[var(--border)] text-[var(--text-muted)] bg-[var(--surface-2)]'
@@ -731,16 +732,16 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   </button>
                 </div>
               </div>
-              <div className="space-y-2">
+              <div className={listGroupCls}>
                 {tasks
                   .filter((t) => (tFilter === 'pending' ? !t.done : tFilter === 'done' ? Boolean(t.done) : true))
                   .map((t) => (
-                    <div key={t.id} className="flex items-center justify-between gap-2 text-sm p-2.5 rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/40">
+                    <div key={t.id} className="flex items-center justify-between gap-2 px-3.5 py-2.5">
                       <label className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={Boolean(t.done)}
-                          className="accent-[var(--brand)]"
+                          className="accent-[var(--brand)] w-4 h-4 shrink-0"
                           onChange={async (e) => {
                             try {
                               await apiFetch('/api/tasks', { method: 'POST', body: JSON.stringify({ id: t.id, done: e.target.checked }) });
@@ -751,8 +752,8 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                           }}
                         />
                         <div className="min-w-0">
-                          <div className={t.done ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text)]'}>{t.title}</div>
-                          {t.date && <div className="text-[11px] text-[var(--text-muted)]">{formatDateAr(t.date, ctx.lang)}</div>}
+                          <div className={`text-[14.5px] font-bold ${t.done ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text)]'}`}>{t.title}</div>
+                          {t.date && <div className="text-[12.5px] font-medium text-[var(--text-muted)]">{formatDateAr(t.date, ctx.lang)}</div>}
                         </div>
                       </label>
                       <button
@@ -766,15 +767,15 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                             ctx.notify(err instanceof Error ? err.message : 'تعذر حذف المهمة', 'err');
                           }
                         }}
-                        className="min-w-[48px] min-h-[48px] inline-flex items-center justify-center text-[var(--expense)] active:bg-[var(--expense-soft)] rounded-[var(--r-sm)] cursor-pointer shrink-0"
+                        className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--expense)] active:bg-[var(--expense-soft)] rounded-[var(--r-sm)] cursor-pointer shrink-0"
                         title="حذف المهمة"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
                   ))}
                 {tasks.filter((t) => (tFilter === 'pending' ? !t.done : tFilter === 'done' ? Boolean(t.done) : true)).length === 0 && (
-                  <div className="py-4 text-center text-xs text-[var(--text-muted)]">لا توجد مهام مطابقة.</div>
+                  <div className="py-5 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد مهام مطابقة.</div>
                 )}
               </div>
             </div>
@@ -873,26 +874,26 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
           lang={ctx.lang}
         />
 
-        <div className={`${cardCls} divide-y divide-[var(--border)] overflow-hidden`} data-testid="admin-finance-units-grid">
+        <div className={listGroupCls} data-testid="admin-finance-units-grid">
           {unitCards.map((u) => (
             <button
               key={u.code}
               type="button"
               data-testid={`admin-unit-card-${u.code}`}
               onClick={() => ctx.go(u.code)}
-              className="w-full min-h-[58px] px-3.5 py-2.5 text-start flex items-center justify-between gap-3 active:bg-[var(--surface-2)]/60 cursor-pointer transition-colors"
+              className="w-full min-h-[60px] px-3.5 py-3 text-start flex items-center justify-between gap-3 active:bg-[var(--surface-2)]/60 cursor-pointer transition-colors"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <span className="w-9 h-9 rounded-[var(--r-tile)] bg-[var(--surface-2)] text-[var(--brand)] inline-flex items-center justify-center shrink-0">
+                <span className="w-10 h-10 rounded-[var(--r-tile)] bg-[var(--surface-2)] text-[var(--brand)] inline-flex items-center justify-center shrink-0">
                   {u.icon}
                 </span>
                 <div className="min-w-0">
-                  <div className="text-[13px] font-bold text-[var(--text)] leading-snug">{u.title}</div>
-                  <div className="text-[11px] text-[var(--text-muted)] leading-snug mt-0.5">{u.caption}</div>
+                  <div className="text-[15px] font-extrabold text-[var(--text)] leading-snug">{u.title}</div>
+                  <div className="text-[12.5px] font-medium text-[var(--text-muted)] leading-snug mt-0.5">{u.caption}</div>
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <span className="text-[12px] font-semibold tabular-nums text-[var(--brand)]">{u.value}</span>
+                <span className="text-[14px] font-extrabold tabular-nums text-[var(--brand)]">{u.value}</span>
                 <DirChevron className="w-4 h-4 text-[var(--text-muted)]" />
               </div>
             </button>
@@ -1040,12 +1041,12 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
         {/* KPI Summary */}
         <div className="grid grid-cols-2 gap-2.5">
           <div className={`${cardCls} p-3`}>
-            <div className="text-[11px] text-[var(--text-muted)]">العمليات المطابقة</div>
-            <div className="font-bold text-base tabular-nums text-[var(--text)] mt-0.5">{formatInt(filteredFeed.length)}</div>
+            <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">العمليات المطابقة</div>
+            <div className="font-extrabold text-[18px] tabular-nums text-[var(--text)] mt-0.5">{formatInt(filteredFeed.length)}</div>
           </div>
           <div className={`${cardCls} p-3`}>
-            <div className="text-[11px] text-[var(--text-muted)]">إجمالي القيم المالية</div>
-            <div className="font-bold text-base tabular-nums text-[var(--brand)] mt-0.5">{formatMoney(totalValueFiltered, curr, ctx.lang)}</div>
+            <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">إجمالي القيم المالية</div>
+            <div className="font-extrabold text-[18px] tabular-nums text-[var(--brand)] mt-0.5">{formatMoney(totalValueFiltered, curr, ctx.lang)}</div>
           </div>
         </div>
 
@@ -1070,45 +1071,70 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               </button>
             ))}
           </div>
-          <input
-            className={inputCls}
-            value={auditQ}
-            onChange={(e) => setAuditQ(e.target.value)}
-            placeholder="بحث في الحركات، الفواتير، العملاء، المنفذين..."
-          />
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">من تاريخ</label>
-              <input type="date" className={inputCls} value={actFrom} onChange={(e) => setActFrom(e.target.value)} />
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                className={`${inputCls} ps-9 ${auditQ ? 'pe-10' : ''}`}
+                value={auditQ}
+                onChange={(e) => setAuditQ(e.target.value)}
+                placeholder="بحث في الحركات، الفواتير، العملاء، المنفذين..."
+              />
+              {auditQ && (
+                <button
+                  type="button"
+                  aria-label="مسح البحث"
+                  onClick={() => setAuditQ('')}
+                  className="absolute end-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-[var(--r-xs)] inline-flex items-center justify-center text-[var(--text-muted)] active:text-[var(--text)] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
-            <div>
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">إلى تاريخ</label>
-              <input type="date" className={inputCls} value={actTo} onChange={(e) => setActTo(e.target.value)} />
-            </div>
-            {branchesList.length > 1 && (
-              <select className={inputCls} value={actBranch} onChange={(e) => setActBranch(e.target.value)} aria-label="تصفية بالفرع">
-                <option value="">كل الفروع</option>
-                {branchesList.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
+            <button
+              type="button"
+              onClick={() => setActAdvOpen((v) => !v)}
+              className={`${btnSecondary} shrink-0 px-3 text-xs ${actAdvOpen || actFrom || actTo || actBranch || actActor ? 'border-[var(--brand)] text-[var(--brand)]' : ''}`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>تصفية{(actFrom || actTo || actBranch || actActor) ? ' •' : ''}</span>
+            </button>
+          </div>
+          {(actAdvOpen || Boolean(actFrom || actTo || actBranch || actActor)) && (
+            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[var(--border)]">
+              <div>
+                <label className="block text-[11px] text-[var(--text-muted)] mb-1">من تاريخ</label>
+                <input type="date" className={inputCls} value={actFrom} onChange={(e) => setActFrom(e.target.value)} />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[var(--text-muted)] mb-1">إلى تاريخ</label>
+                <input type="date" className={inputCls} value={actTo} onChange={(e) => setActTo(e.target.value)} />
+              </div>
+              {branchesList.length > 1 && (
+                <select className={inputCls} value={actBranch} onChange={(e) => setActBranch(e.target.value)} aria-label="تصفية بالفرع">
+                  <option value="">كل الفروع</option>
+                  {branchesList.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <select
+                className={`${inputCls} ${branchesList.length <= 1 ? 'col-span-2' : ''}`}
+                value={actActor}
+                onChange={(e) => setActActor(e.target.value)}
+                aria-label="تصفية بالمنفذ"
+              >
+                <option value="">كل المنفذين / الموظفين</option>
+                {actorsList.map((actor) => (
+                  <option key={actor} value={actor}>
+                    {actor}
                   </option>
                 ))}
               </select>
-            )}
-            <select
-              className={`${inputCls} ${branchesList.length <= 1 ? 'col-span-2' : ''}`}
-              value={actActor}
-              onChange={(e) => setActActor(e.target.value)}
-              aria-label="تصفية بالمنفذ"
-            >
-              <option value="">كل المنفذين / الموظفين</option>
-              {actorsList.map((actor) => (
-                <option key={actor} value={actor}>
-                  {actor}
-                </option>
-              ))}
-            </select>
-          </div>
+            </div>
+          )}
           {hasActiveFilters && (
             <button
               type="button"
@@ -1120,6 +1146,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 setActBranch('');
                 setActActor('');
                 setActLimit(40);
+                setActAdvOpen(false);
               }}
               className={`${btnSecondary} w-full text-xs`}
             >
@@ -1130,7 +1157,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
         </div>
 
         {/* Interactive Unified Activity Timeline */}
-        <div className={`${cardCls} divide-y divide-[var(--border)]`} data-testid="company-activity-feed">
+        <div className={listGroupCls} data-testid="company-activity-feed">
           {filteredFeed.slice(0, actLimit).map((item) => {
             const amountColor =
               item.category === 'expenses' || item.category === 'purchases'
@@ -1143,22 +1170,22 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 key={item.id}
                 type="button"
                 onClick={() => setSelectedActivity(item)}
-                className="w-full p-3.5 flex items-center justify-between gap-3 text-start active:bg-[var(--surface-2)]/70 cursor-pointer transition-colors"
+                className="w-full px-3.5 py-3 flex items-center justify-between gap-3 text-start active:bg-[var(--surface-2)]/70 cursor-pointer transition-colors"
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex items-center gap-2 min-w-0">
                     <Activity className="w-4 h-4 text-[var(--brand)] shrink-0" />
-                    <span className="text-[13px] font-bold text-[var(--text)] leading-snug truncate">{item.title}</span>
+                    <span className="text-[14.5px] font-bold text-[var(--text)] leading-snug truncate">{item.title}</span>
                   </div>
-                  <div className="text-xs text-[var(--text-muted)] leading-snug truncate">{item.subtitle}</div>
-                  <div className="text-[11px] text-[var(--text-muted)] flex flex-wrap items-center gap-1.5">
+                  <div className="text-[13px] font-medium text-[var(--text-muted)] leading-snug truncate">{item.subtitle}</div>
+                  <div className="text-[12.5px] font-medium text-[var(--text-muted)] flex flex-wrap items-center gap-1.5">
                     <span>{item.actor}</span>
                     <span>·</span>
                     <span dir="ltr" className="tabular-nums">{item.dateStr}</span>
                   </div>
                 </div>
                 {typeof item.amount === 'number' && (
-                  <div className={`text-end shrink-0 font-bold text-sm tabular-nums ${amountColor}`}>
+                  <div className={`text-end shrink-0 font-extrabold text-[15px] tabular-nums ${amountColor}`}>
                     {formatMoney(item.amount, item.currency || curr, ctx.lang)}
                   </div>
                 )}
@@ -1166,7 +1193,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             );
           })}
           {filteredFeed.length === 0 && (
-            <div className="p-6 text-center text-xs text-[var(--text-muted)]">لا توجد حركات مطابقة للبحث أو التصنيف المحدد.</div>
+            <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد حركات مطابقة للبحث أو التصنيف المحدد.</div>
           )}
         </div>
 
@@ -1303,37 +1330,67 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               </button>
             ))}
           </div>
-          <input className={inputCls} value={auditQ} onChange={(e) => setAuditQ(e.target.value)} placeholder="بحث في العمليات، المستخدمين، الأسباب..." />
-          <div className="grid grid-cols-2 gap-2">
-            <input type="date" className={inputCls} value={actFrom} onChange={(e) => setActFrom(e.target.value)} aria-label="من تاريخ" />
-            <input type="date" className={inputCls} value={actTo} onChange={(e) => setActTo(e.target.value)} aria-label="إلى تاريخ" />
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                className={`${inputCls} ps-9 ${auditQ ? 'pe-10' : ''}`}
+                value={auditQ}
+                onChange={(e) => setAuditQ(e.target.value)}
+                placeholder="بحث في العمليات، المستخدمين، الأسباب..."
+              />
+              {auditQ && (
+                <button
+                  type="button"
+                  aria-label="مسح البحث"
+                  onClick={() => setAuditQ('')}
+                  className="absolute end-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-[var(--r-xs)] inline-flex items-center justify-center text-[var(--text-muted)] active:text-[var(--text)] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setActAdvOpen((v) => !v)}
+              className={`${btnSecondary} shrink-0 px-3 text-xs ${actAdvOpen || actFrom || actTo ? 'border-[var(--brand)] text-[var(--brand)]' : ''}`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>التاريخ</span>
+            </button>
           </div>
+          {(actAdvOpen || Boolean(actFrom || actTo)) && (
+            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[var(--border)]">
+              <input type="date" className={inputCls} value={actFrom} onChange={(e) => setActFrom(e.target.value)} aria-label="من تاريخ" />
+              <input type="date" className={inputCls} value={actTo} onChange={(e) => setActTo(e.target.value)} aria-label="إلى تاريخ" />
+            </div>
+          )}
         </div>
 
-        <div className={`${cardCls} divide-y divide-[var(--border)]`}>
+        <div className={listGroupCls}>
           {rows.slice(0, 80).map((a) => (
             <button
               key={a.id}
               type="button"
               onClick={() => setSelectedAudit(a)}
-              className="w-full p-3.5 space-y-1 text-xs text-start active:bg-[var(--surface-2)]/70 cursor-pointer transition-colors"
+              className="w-full px-3.5 py-3 space-y-1 text-start active:bg-[var(--surface-2)]/70 cursor-pointer transition-colors"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-[var(--text)]">{a.user_name}</span>
-                <span className="text-[var(--text-muted)] tabular-nums" dir="ltr">{formatDateAr(a.at, ctx.lang)} {a.at.slice(11, 16)}</span>
+                <span className="text-[14.5px] font-bold text-[var(--text)]">{a.user_name}</span>
+                <span className="text-[12.5px] font-medium text-[var(--text-muted)] tabular-nums" dir="ltr">{formatDateAr(a.at, ctx.lang)} {a.at.slice(11, 16)}</span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-[var(--brand)] font-semibold">
+                <div className="flex items-center gap-2 text-[13px] text-[var(--brand)] font-bold">
                   <span>{labelAuditAction(a.action)}</span>
                   <span className="text-[var(--text-muted)]">·</span>
                   <span className="text-[var(--text)]">{labelAuditEntity(a.entity)}</span>
                 </div>
-                <span className="text-[11px] text-[var(--text-muted)]">التفاصيل ›</span>
+                <span className="text-[12.5px] font-semibold text-[var(--text-muted)]">التفاصيل ›</span>
               </div>
-              {a.reason && <div className="text-[var(--text-muted)]">{a.reason}</div>}
+              {a.reason && <div className="text-[12.5px] font-medium text-[var(--text-muted)]">{a.reason}</div>}
             </button>
           ))}
-          {rows.length === 0 && <div className="p-6 text-center text-xs text-[var(--text-muted)]">لا توجد سجلات تدقيق مطابقة.</div>}
+          {rows.length === 0 && <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد سجلات تدقيق مطابقة.</div>}
         </div>
 
         <BottomSheet
@@ -1798,122 +1855,151 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
         return `${usr.name} ${usr.email} ${usr.phone || ''}`.toLowerCase().includes(q);
       });
 
-      const isSoloMode = ctx.settings.operationMode === 'solo';
       const ownerCount = (ctx.ops?.users || []).filter((x) => x.role_key === 'owner').length;
 
       return (
         <div className="space-y-3">
-          <ScreenHeader code="ORV-080" lang={ctx.lang} />
+          <ScreenHeader
+            code="ORV-080"
+            lang={ctx.lang}
+            actions={
+              <button type="button" onClick={() => setAdvancedUserOpen(true)} className={`${btnSecondary} text-xs`}>
+                <Plus className="w-4 h-4 text-[var(--brand)]" />
+                <span>مستخدم مخصص</span>
+              </button>
+            }
+          />
           <SectionTabs tabs={hrTabs} activeId="ORV-080" onSelect={(id) => ctx.go(id)} />
 
           {ctx.user.roleKey === 'owner' && <TeamWorkersCard ctx={ctx} />}
 
-          <div className={`${cardCls} p-3.5 space-y-2.5`}>
-            <div className="grid grid-cols-2 gap-2">
-              <input className={inputCls} value={uName} onChange={(e) => setUName(e.target.value)} placeholder="الاسم" />
-              <input className={inputCls} value={uPhone} onChange={(e) => setUPhone(e.target.value)} placeholder="الجوال (اختياري)" />
-              <input className={inputCls} value={uEmail} onChange={(e) => setUEmail(e.target.value)} placeholder="البريد" />
-              <input className={inputCls} value={uPass} onChange={(e) => setUPass(e.target.value)} placeholder="كلمة المرور" />
-              <select className={inputCls} value={uRoleId} onChange={(e) => setURoleId(e.target.value)} aria-label="الدور">
-                {tenantRoles.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.name_ar}
-                  </option>
-                ))}
-              </select>
-              <select className={inputCls} value={uBranchId} onChange={(e) => setUBranchId(e.target.value)} aria-label="الفرع">
-                {branchesList.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-              {(ctx.ops?.employees || []).length > 0 && (
-                <select className={`${inputCls} col-span-2`} value={uEmployeeId} onChange={(e) => setUEmployeeId(e.target.value)} aria-label="ربط بملف موظف">
-                  <option value="">ربط بملف موظف (اختياري)</option>
-                  {(ctx.ops?.employees || []).map((emp) => (
-                    <option key={emp.id} value={emp.id}>
-                      {emp.name} · {emp.job}
+          <BottomSheet
+            open={advancedUserOpen}
+            onClose={() => setAdvancedUserOpen(false)}
+            title="إضافة مستخدم مخصص"
+            subtitle="تعيين دور مخصص وفرع وتقييد مستودعات"
+          >
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-2 gap-2">
+                <input className={inputCls} value={uName} onChange={(e) => setUName(e.target.value)} placeholder="الاسم" />
+                <input className={inputCls} value={uPhone} onChange={(e) => setUPhone(e.target.value)} placeholder="الجوال (اختياري)" />
+                <input className={inputCls} value={uEmail} onChange={(e) => setUEmail(e.target.value)} placeholder="البريد" />
+                <input className={inputCls} value={uPass} onChange={(e) => setUPass(e.target.value)} placeholder="كلمة المرور" />
+                <select className={inputCls} value={uRoleId} onChange={(e) => setURoleId(e.target.value)} aria-label="الدور">
+                  {tenantRoles.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name_ar}
                     </option>
                   ))}
                 </select>
-              )}
-              {ctx.warehouses.length > 0 && (
-                <div className="col-span-2 space-y-1.5 pt-1">
-                  <div className="text-[11px] font-semibold text-[var(--text-muted)]">تقييد المستودعات (اختياري — اتركه فارغاً للسماح بالكل)</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {ctx.warehouses.map((wh) => {
-                      const active = uAllowedWh.includes(wh.id);
-                      return (
-                        <button
-                          key={wh.id}
-                          type="button"
-                          onClick={() =>
-                            setUAllowedWh((prev) => (prev.includes(wh.id) ? prev.filter((x) => x !== wh.id) : [...prev, wh.id]))
-                          }
-                          className={`min-h-[48px] px-2.5 rounded-[var(--r-sm)] text-[11px] font-semibold border cursor-pointer ${
-                            active
-                              ? 'bg-[var(--primary-solid)] text-[var(--on-primary)] border-[var(--primary-solid)]'
-                              : 'bg-[var(--surface-2)] text-[var(--text-muted)] border-[var(--border)]'
-                          }`}
-                        >
-                          {wh.name}
-                        </button>
-                      );
-                    })}
+                <select className={inputCls} value={uBranchId} onChange={(e) => setUBranchId(e.target.value)} aria-label="الفرع">
+                  {branchesList.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+                {(ctx.ops?.employees || []).length > 0 && (
+                  <select className={`${inputCls} col-span-2`} value={uEmployeeId} onChange={(e) => setUEmployeeId(e.target.value)} aria-label="ربط بملف موظف">
+                    <option value="">ربط بملف موظف (اختياري)</option>
+                    {(ctx.ops?.employees || []).map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.name} · {emp.job}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {ctx.warehouses.length > 0 && (
+                  <div className="col-span-2 space-y-1.5 pt-1">
+                    <div className="text-[11px] font-semibold text-[var(--text-muted)]">تقييد المستودعات (اختياري — اتركه فارغاً للسماح بالكل)</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ctx.warehouses.map((wh) => {
+                        const active = uAllowedWh.includes(wh.id);
+                        return (
+                          <button
+                            key={wh.id}
+                            type="button"
+                            onClick={() =>
+                              setUAllowedWh((prev) => (prev.includes(wh.id) ? prev.filter((x) => x !== wh.id) : [...prev, wh.id]))
+                            }
+                            className={`min-h-[48px] px-2.5 rounded-[var(--r-sm)] text-[11px] font-semibold border cursor-pointer ${
+                              active
+                                ? 'bg-[var(--primary-solid)] text-[var(--on-primary)] border-[var(--primary-solid)]'
+                                : 'bg-[var(--surface-2)] text-[var(--text-muted)] border-[var(--border)]'
+                            }`}
+                          >
+                            {wh.name}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
+                )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await apiFetch('/api/hr/users', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                          name: uName,
+                          email: uEmail,
+                          phone: uPhone,
+                          password: uPass,
+                          roleId: uRoleId,
+                          branchId: uBranchId,
+                          employeeId: uEmployeeId || undefined,
+                          allowedWarehouses: uAllowedWh,
+                          isRep: isSalesNewRole ? uIsRep : false,
+                        }),
+                      });
+                      setUName('');
+                      setUEmail('');
+                      setUPhone('');
+                      setUEmployeeId('');
+                      setUAllowedWh([]);
+                      setUIsRep(false);
+                      setAdvancedUserOpen(false);
+                      await ctx.refreshAll();
+                      ctx.notify('تم إضافة المستخدم وتعيين فرعه وصلاحياته', 'ok');
+                    } catch (err) {
+                      ctx.notify(err instanceof Error ? err.message : 'تعذر الإضافة', 'err');
+                    }
+                  }}
+                  className={`${btnPrimary} col-span-2`}
+                >
+                  إضافة مستخدم
+                </button>
+              </div>
+              {isSalesNewRole && (
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--text-muted)] cursor-pointer">
+                  <input type="checkbox" checked={uIsRep} onChange={(e) => setUIsRep(e.target.checked)} className="accent-[var(--brand)]" />
+                  <span>ربط كمندوب بعهدة ميدانية (عند تركه غير محدد يعمل كموظف مبيعات دون تقييد عهدة)</span>
+                </label>
               )}
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await apiFetch('/api/hr/users', {
-                      method: 'POST',
-                      body: JSON.stringify({
-                        name: uName,
-                        email: uEmail,
-                        phone: uPhone,
-                        password: uPass,
-                        roleId: uRoleId,
-                        branchId: uBranchId,
-                        employeeId: uEmployeeId || undefined,
-                        allowedWarehouses: uAllowedWh,
-                        isRep: isSalesNewRole ? uIsRep : false,
-                      }),
-                    });
-                    setUName('');
-                    setUEmail('');
-                    setUPhone('');
-                    setUEmployeeId('');
-                    setUAllowedWh([]);
-                    setUIsRep(false);
-                    await ctx.refreshAll();
-                    ctx.notify('تم إضافة المستخدم وتعيين فرعه وصلاحياته', 'ok');
-                  } catch (err) {
-                    ctx.notify(err instanceof Error ? err.message : 'تعذر الإضافة', 'err');
-                  }
-                }}
-                className={`${btnPrimary} col-span-2`}
-              >
-                إضافة مستخدم
-              </button>
             </div>
-            {isSalesNewRole && (
-              <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--text-muted)] cursor-pointer">
-                <input type="checkbox" checked={uIsRep} onChange={(e) => setUIsRep(e.target.checked)} className="accent-[var(--brand)]" />
-                <span>ربط كمندوب بعهدة ميدانية (عند تركه غير محدد يعمل كموظف مبيعات دون تقييد عهدة)</span>
-              </label>
-            )}
-          </div>
+          </BottomSheet>
 
           <div className={`${cardCls} p-3 grid grid-cols-2 gap-2`}>
-            <input
-              className={inputCls}
-              value={userSearch}
-              onChange={(e) => setUserSearch(e.target.value)}
-              placeholder="بحث بالاسم أو البريد..."
-            />
+            <div className="relative min-w-0">
+              <Search className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                className={`${inputCls} ps-9 ${userSearch ? 'pe-9' : ''}`}
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="بحث بالاسم أو البريد..."
+              />
+              {userSearch && (
+                <button
+                  type="button"
+                  aria-label="مسح البحث"
+                  onClick={() => setUserSearch('')}
+                  className="absolute end-1 top-1/2 -translate-y-1/2 w-8 h-8 rounded-[var(--r-xs)] inline-flex items-center justify-center text-[var(--text-muted)] active:text-[var(--text)] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
             <select className={inputCls} value={userRoleFilter} onChange={(e) => setUserRoleFilter(e.target.value)} aria-label="تصفية بالدور">
               <option value="">كل الأدوار</option>
               {Object.entries(ROLE_CATALOG).map(([rk, meta]) => (
@@ -1924,7 +2010,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             </select>
           </div>
 
-          <div className="space-y-2.5">
+          <div className={listGroupCls}>
             {filteredUsers.map((usr) => {
               const effectiveMap = resolveUserPermsMap(usr);
               const activeCaps = PERMISSION_CAPABILITIES.filter((cap) => isCapabilityEnabled(effectiveMap, cap.id)).map((cap) => cap.nameAr.replace('صلاحية ', ''));
@@ -1941,16 +2027,16 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 }
               }
               return (
-                <div key={usr.id} className={`${cardCls} p-3.5 space-y-2.5 text-xs`}>
+                <div key={usr.id} className="px-3.5 py-3 space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="font-bold text-sm text-[var(--text)]">{usr.name}</div>
-                      <div className="font-mono-num text-[11px] text-[var(--text-muted)] break-all">
+                      <div className="text-[15px] font-extrabold text-[var(--text)]">{usr.name}</div>
+                      <div className="font-mono-num text-[12.5px] font-medium text-[var(--text-muted)] break-all">
                         {usr.email}
                         {usr.phone ? ` · ${usr.phone}` : ''}
                       </div>
-                      <div className="text-[11px] text-[var(--text-muted)] mt-0.5 flex flex-wrap items-center gap-1.5">
-                        {isRepUser && <span className="text-[var(--brand)] font-semibold">مندوب عهدة</span>}
+                      <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 flex flex-wrap items-center gap-1.5">
+                        {isRepUser && <span className="text-[var(--brand)] font-bold">مندوب عهدة</span>}
                         {linkedEmp && <span>الموظف: {linkedEmp.name}</span>}
                         {whCount > 0 && <span>مقيد بـ {whCount} مستودع</span>}
                         {usr.last_login_at && (
@@ -1960,16 +2046,16 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                         )}
                       </div>
                     </div>
-                    <span className={`font-semibold shrink-0 ${usr.active ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`}>
+                    <span className={`text-[12.5px] font-extrabold shrink-0 ${usr.active ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`}>
                       {usr.active ? 'نشط' : 'معطل'}
                     </span>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <div className="text-[11px] text-[var(--text-muted)] mb-1">الدور الأساسي</div>
+                      <div className="text-[12.5px] font-semibold text-[var(--text-muted)] mb-1">الدور الأساسي</div>
                       <select
-                        className={`${inputCls} py-1.5 min-h-[48px] text-xs`}
+                        className={`${inputCls} py-1.5 min-h-[44px] text-[13px]`}
                         value={usr.role_id}
                         disabled={usr.id === ctx.user.id || usr.role_key === 'platform'}
                         onChange={async (e) => {
@@ -1991,9 +2077,9 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                       </select>
                     </div>
                     <div>
-                      <div className="text-[11px] text-[var(--text-muted)] mb-1">الفرع</div>
+                      <div className="text-[12.5px] font-semibold text-[var(--text-muted)] mb-1">الفرع</div>
                       <select
-                        className={`${inputCls} py-1.5 min-h-[48px] text-xs`}
+                        className={`${inputCls} py-1.5 min-h-[44px] text-[13px]`}
                         value={usr.branch_id || branchesList[0]?.id || ''}
                         disabled={usr.id === ctx.user.id}
                         onChange={async (e) => {
@@ -2016,11 +2102,11 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     </div>
                   </div>
 
-                  <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)]">
-                    <div className="font-semibold text-[var(--brand)]">
+                  <div className="px-3 py-2 rounded-[var(--r-tile)] bg-[var(--surface-2)]/70">
+                    <div className="text-[13px] font-bold text-[var(--brand)]">
                       {hasCustom ? 'صلاحيات مخصصة للمستخدم' : 'افتراضي الدور'}
                     </div>
-                    <div className="text-[11px] text-[var(--text-muted)] mt-0.5 leading-snug">
+                    <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 leading-snug">
                       {usr.role_key === 'owner'
                         ? 'صلاحيات المنشأة الكاملة'
                         : activeCaps.slice(0, 3).join(' · ') || 'عرض أساسي'}
@@ -2028,13 +2114,13 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap gap-2 pt-1">
+                  <div className="flex flex-wrap gap-2 pt-0.5">
                     {usr.role_key !== 'platform' && ctx.can('ORV-080', 'edit') && (
                       <button
                         type="button"
                         data-testid={`edit-user-${usr.id}`}
                         onClick={() => openUserInfoEditor(usr)}
-                        className={`${btnSecondary} text-xs`}
+                        className={`${btnSecondary} min-h-[40px] px-3 text-[13px]`}
                       >
                         تعديل الحساب
                       </button>
@@ -2044,7 +2130,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                         type="button"
                         data-testid={`customize-perms-${usr.id}`}
                         onClick={() => openUserPermEditor(usr)}
-                        className={`${btnSecondary} flex-1 text-xs`}
+                        className={`${btnSecondary} min-h-[40px] flex-1 px-3 text-[13px]`}
                       >
                         <Sliders className="w-3.5 h-3.5" />
                         <span>تخصيص الصلاحيات</span>
@@ -2062,7 +2148,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                           ctx.notify(err instanceof Error ? err.message : 'تعذر التبديل', 'err');
                         }
                       }}
-                      className={`${btnSecondary} text-xs`}
+                      className={`${btnSecondary} min-h-[40px] px-3 text-[13px]`}
                     >
                       {usr.active ? 'تعطيل' : 'تفعيل'}
                     </button>
@@ -2071,7 +2157,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                         type="button"
                         data-testid={`delete-user-${usr.id}`}
                         onClick={() => setDeletingUser(usr)}
-                        className={`${btnDanger} text-xs`}
+                        className={`${btnDanger} min-h-[40px] px-3 text-[13px]`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>حذف</span>
@@ -2082,7 +2168,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               );
             })}
             {filteredUsers.length === 0 && (
-              <div className={`${cardCls} p-6 text-center text-xs text-[var(--text-muted)]`}>لا يوجد مستخدمون مطابقون للبحث.</div>
+              <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا يوجد مستخدمون مطابقون للبحث.</div>
             )}
           </div>
 
@@ -2498,33 +2584,33 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
 
           <div className="grid grid-cols-3 gap-2">
             <div className={`${cardCls} p-3`}>
-              <div className="text-[11px] text-[var(--text-muted)]">حضور اليوم</div>
-              <div className="font-bold text-base tabular-nums text-[var(--income)] mt-0.5">{presentCount}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">حضور اليوم</div>
+              <div className="font-extrabold text-[18px] tabular-nums text-[var(--income)] mt-0.5">{presentCount}</div>
             </div>
             <div className={`${cardCls} p-3`}>
-              <div className="text-[11px] text-[var(--text-muted)]">مسجل انصراف</div>
-              <div className="font-bold text-base tabular-nums text-[var(--brand)] mt-0.5">{checkedOutCount}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">مسجل انصراف</div>
+              <div className="font-extrabold text-[18px] tabular-nums text-[var(--brand)] mt-0.5">{checkedOutCount}</div>
             </div>
             <div className={`${cardCls} p-3`}>
-              <div className="text-[11px] text-[var(--text-muted)]">إجمالي السجلات</div>
-              <div className="font-bold text-base tabular-nums text-[var(--text)] mt-0.5">{attendanceList.length}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">إجمالي السجلات</div>
+              <div className="font-extrabold text-[18px] tabular-nums text-[var(--text)] mt-0.5">{attendanceList.length}</div>
             </div>
           </div>
 
-          <div className={`${cardCls} divide-y divide-[var(--border)]`}>
+          <div className={listGroupCls}>
             {attendanceList.map((at) => (
-              <div key={at.id} className="p-3.5 flex items-center justify-between gap-2 text-xs">
+              <div key={at.id} className="px-3.5 py-3 flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="font-semibold text-sm text-[var(--text)]">{employeesList.find((e) => e.id === at.employee_id)?.name || at.employee_id}</div>
-                  <div className="text-[var(--text-muted)] mt-0.5">{formatDateAr(at.date, ctx.lang)}</div>
+                  <div className="font-bold text-[15px] text-[var(--text)]">{employeesList.find((e) => e.id === at.employee_id)?.name || at.employee_id}</div>
+                  <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5">{formatDateAr(at.date, ctx.lang)}</div>
                 </div>
-                <div className="text-end tabular-nums shrink-0">
-                  <div className="text-[var(--income)] font-semibold">دخول: {at.check_in}</div>
-                  <div className="text-[var(--text-muted)]">خروج: {at.check_out || '—'}</div>
+                <div className="text-end tabular-nums shrink-0 text-[13px]">
+                  <div className="text-[var(--income)] font-bold">دخول: {at.check_in}</div>
+                  <div className="font-medium text-[var(--text-muted)]">خروج: {at.check_out || '—'}</div>
                 </div>
               </div>
             ))}
-            {attendanceList.length === 0 && <div className="p-6 text-center text-xs text-[var(--text-muted)]">لا توجد سجلات حضور بعد.</div>}
+            {attendanceList.length === 0 && <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد سجلات حضور بعد.</div>}
           </div>
         </div>
       );
@@ -2544,12 +2630,12 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
 
           <div className="grid grid-cols-2 gap-2.5">
             <div className={`${cardCls} p-3.5`}>
-              <div className="text-[11px] text-[var(--text-muted)]">إجمالي الرواتب المصروفة</div>
-              <div className="font-bold text-base tabular-nums text-[var(--brand)] mt-0.5">{formatMoney(totalPayrollPosted, curr, ctx.lang)}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">إجمالي الرواتب المصروفة</div>
+              <div className="font-extrabold text-[18px] tabular-nums text-[var(--brand)] mt-0.5">{formatMoney(totalPayrollPosted, curr, ctx.lang)}</div>
             </div>
             <div className={`${cardCls} p-3.5`}>
-              <div className="text-[11px] text-[var(--text-muted)]">إجمالي السلف المصروفة</div>
-              <div className="font-bold text-base tabular-nums text-[var(--warning)] mt-0.5">{formatMoney(totalLoansPosted, curr, ctx.lang)}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">إجمالي السلف المصروفة</div>
+              <div className="font-extrabold text-[18px] tabular-nums text-[var(--warning)] mt-0.5">{formatMoney(totalLoansPosted, curr, ctx.lang)}</div>
             </div>
           </div>
 
@@ -2664,24 +2750,24 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             </div>
           </div>
 
-          <div className={`${cardCls} divide-y divide-[var(--border)]`}>
+          <div className={listGroupCls}>
             {hrDocs.map((d) => {
               const empObj = (ctx.ops?.employees || []).find((e) => e.id === d.party_id);
               return (
-                <div key={d.id} className="p-3.5 flex items-center justify-between gap-3 text-xs">
+                <div key={d.id} className="px-3.5 py-3 flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="font-bold text-sm text-[var(--text)]">
+                    <div className="font-bold text-[15px] text-[var(--text)]">
                       {empObj?.name || d.memo || d.code} · {labelKind(d.kind, ctx.lang)}
                     </div>
-                    <div className="text-[var(--text-muted)] mt-0.5 tabular-nums">
+                    <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 tabular-nums">
                       {d.code} · {formatDateAr(d.date, ctx.lang)} · {d.pay_method === 'bank' ? 'تحويل بنكي (1010)' : 'صندوق (1000)'}
                     </div>
                   </div>
-                  <div className="font-bold text-sm tabular-nums text-[var(--brand)] shrink-0">{formatMoney(d.total, curr, ctx.lang)}</div>
+                  <div className="font-extrabold text-[15px] tabular-nums text-[var(--brand)] shrink-0">{formatMoney(d.total, curr, ctx.lang)}</div>
                 </div>
               );
             })}
-            {hrDocs.length === 0 && <div className="p-6 text-center text-xs text-[var(--text-muted)]">لا توجد مسيرات رواتب أو سلف مرحلة بعد.</div>}
+            {hrDocs.length === 0 && <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد مسيرات رواتب أو سلف مرحلة بعد.</div>}
           </div>
         </div>
       );
@@ -2719,7 +2805,15 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     return (
       <div className="space-y-3">
         <ScreenHeader code={sc} lang={ctx.lang} />
-        <SectionTabs tabs={hrTabs} activeId={sc === 'ORV-079' ? 'ORV-079' : hrTabs[0]?.id || sc} onSelect={(id) => ctx.go(id)} />
+        <ModuleInternalNav
+          ctx={ctx}
+          moduleId="employees"
+          activeScreen={sc}
+          mode={sc === 'ORV-079' ? 'inline' : 'strip'}
+          metaByCode={{
+            'ORV-079': `${ctx.ops?.employees?.length || 0} موظف`,
+          }}
+        />
         {sc === 'ORV-079' && ctx.can('ORV-079', 'add') && (
           <div className={`${cardCls} p-3.5 grid grid-cols-2 gap-2`}>
             <input className={inputCls} value={empName} onChange={(e) => setEmpName(e.target.value)} placeholder="اسم الموظف" />
@@ -2789,46 +2883,59 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
           </select>
         </div>
 
-        <div className={`${cardCls} divide-y divide-[var(--border)]`}>
+        <div className={listGroupCls}>
           {filteredEmployees.map((e) => {
             const linkedAccount = (ctx.ops?.users || []).find((u) => u.id === e.user_id || u.rep_id === e.id);
             const loanBal = getEmpLoanBalance(e.id);
             return (
-              <div key={e.id} className="p-3.5 flex items-center justify-between gap-2 text-xs">
-                <div className="min-w-0 space-y-0.5">
-                  <div className="font-bold text-sm text-[var(--text)]">{e.name}</div>
-                  <div className="text-[var(--text-muted)]">
-                    {e.job} · {branchNameOf(e.branch_id)}
-                    {e.phone ? ` · ${e.phone}` : ''}
-                    {' · '}
-                    <span className={e.active ? 'text-[var(--income)] font-semibold' : 'text-[var(--expense)] font-semibold'}>
+              <div key={e.id} className="px-3.5 py-2.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 flex items-center gap-1.5">
+                    <span className="font-extrabold text-[15px] text-[var(--text)] truncate">{e.name}</span>
+                    <span
+                      className={`text-[11px] font-bold px-1.5 py-0.5 rounded-[6px] shrink-0 ${
+                        e.active ? 'bg-[var(--success-soft)] text-[var(--income)]' : 'bg-[var(--expense-soft)] text-[var(--expense)]'
+                      }`}
+                    >
                       {e.active ? 'نشط' : 'معطل'}
                     </span>
                   </div>
-                  <div className="text-[11px] text-[var(--text-muted)] flex flex-wrap items-center gap-1.5">
-                    {linkedAccount && <span className="text-[var(--brand)]">حساب: {linkedAccount.email}</span>}
-                    {loanBal > 0 && (
-                      <span className="text-[var(--warning)] font-semibold tabular-nums">
-                        سلفة قائمة: {formatMoney(loanBal, curr, ctx.lang)}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div className="flex flex-col items-end gap-1.5 shrink-0">
-                  <div className="tabular-nums font-bold text-[var(--brand)]">
+                  <div className="text-[15px] tabular-nums font-extrabold text-[var(--brand)] shrink-0">
                     {formatMoney(Number(e.salary || 0) + Number(e.allowance || 0), curr, ctx.lang)}
                   </div>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="text-[12.5px] font-medium text-[var(--text-muted)] leading-snug">
+                      {e.job} · {branchNameOf(e.branch_id)}
+                      {e.phone ? ` · ${e.phone}` : ''}
+                    </div>
+                    {(linkedAccount || loanBal > 0) && (
+                      <div className="text-[12px] font-medium text-[var(--text-muted)] flex flex-wrap items-center gap-1.5">
+                        {linkedAccount && <span className="text-[var(--brand)] truncate">{linkedAccount.email}</span>}
+                        {loanBal > 0 && (
+                          <span className="text-[var(--warning)] font-bold tabular-nums shrink-0">
+                            سلفة: {formatMoney(loanBal, curr, ctx.lang)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
                   {ctx.can('ORV-079', 'edit') && (
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         data-testid={`edit-emp-${e.id}`}
                         onClick={() => openEmployeeEditor(e)}
-                        className={`${btnSecondary} min-h-[48px] px-2.5 text-[11px]`}
+                        className="inline-flex items-center justify-center h-[34px] px-2.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)] font-bold text-[12px] hover:border-[var(--brand)]/50 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
                       >
                         تعديل
                       </button>
-                      <button type="button" onClick={() => toggleEmployeeActive(e.id)} className={`${btnSecondary} min-h-[48px] px-2.5 text-[11px]`}>
+                      <button
+                        type="button"
+                        onClick={() => toggleEmployeeActive(e.id)}
+                        className="inline-flex items-center justify-center h-[34px] px-2.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)] font-bold text-[12px] hover:border-[var(--brand)]/50 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+                      >
                         {e.active ? 'تعطيل' : 'تفعيل'}
                       </button>
                     </div>
@@ -2838,7 +2945,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             );
           })}
           {filteredEmployees.length === 0 && (
-            <div className="p-6 text-center text-xs text-[var(--text-muted)]">لا يوجد موظفون مطابقون للبحث.</div>
+            <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا يوجد موظفون مطابقون للبحث.</div>
           )}
         </div>
 
@@ -2977,22 +3084,22 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             </div>
           </div>
 
-          <div className={`${cardCls} divide-y divide-[var(--border)]`}>
+          <div className={listGroupCls}>
             {(ctx.ops?.branches || []).map((b) => {
               const isDef = b.id === defBranchId;
               return (
-                <div key={b.id} className="p-3.5 space-y-2 text-sm">
+                <div key={b.id} className="px-3.5 py-3 space-y-2">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-bold text-[var(--text)]">{b.name}</span>
+                        <span className="text-[15px] font-extrabold text-[var(--text)]">{b.name}</span>
                         {isDef && (
-                          <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-[var(--r-xs)] bg-[var(--brand-soft)] text-[var(--brand)]">
+                          <span className="text-[12px] font-bold px-2 py-0.5 rounded-[var(--r-xs)] bg-[var(--brand-soft)] text-[var(--brand)]">
                             الفرع الافتراضي
                           </span>
                         )}
                       </div>
-                      <div className="text-xs text-[var(--text-muted)] mt-0.5">
+                      <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5">
                         {[b.city, b.address].filter(Boolean).join(' · ') || 'بدون مدينة محددة'}
                       </div>
                     </div>
@@ -3265,18 +3372,18 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               حفظ السعر
             </button>
           </div>
-          <div className={`${cardCls} divide-y divide-[var(--border)]`}>
+          <div className={listGroupCls}>
             {(ctx.ops?.exchangeRates || []).map((r) => (
-              <div key={r.id} className="p-3.5 flex items-center justify-between gap-2 text-xs">
+              <div key={r.id} className="px-3.5 py-3 flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="font-mono-num font-bold text-sm text-[var(--text)]">{r.currency}</div>
-                  <div className="font-mono-num text-[11px] text-[var(--text-muted)] mt-0.5">آخر تحديث: {formatDateAr(r.updated_at, ctx.lang)}</div>
+                  <div className="font-mono-num font-extrabold text-[15px] text-[var(--text)]">{r.currency}</div>
+                  <div className="font-mono-num text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5">آخر تحديث: {formatDateAr(r.updated_at, ctx.lang)}</div>
                 </div>
-                <div className="font-mono-num font-bold text-sm text-[var(--brand)] shrink-0">{r.rate_to_base}</div>
+                <div className="font-mono-num font-extrabold text-[16px] text-[var(--brand)] shrink-0">{r.rate_to_base}</div>
               </div>
             ))}
             {(ctx.ops?.exchangeRates || []).length === 0 && (
-              <div className="p-6 text-center text-xs text-[var(--text-muted)]">لا توجد أسعار صرف مضافة بعد.</div>
+              <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد أسعار صرف مضافة بعد.</div>
             )}
           </div>
         </div>
@@ -3303,7 +3410,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 <Printer className="w-4 h-4 text-[var(--brand)]" />
                 <span>اختر مقاس ورق الطباعة الافتراضي</span>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 gap-2">
                 {paperOptions.map((opt) => {
                   const active = sPaper === opt.id;
                   return (
@@ -3334,7 +3441,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 })}
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-2 border-t border-[var(--border)]">
+              <div className="grid grid-cols-1 gap-2.5 pt-2 border-t border-[var(--border)]">
                 <div>
                   <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">الرقم الضريبي الظاهر في الفاتورة</label>
                   <input className={`${inputCls} font-mono-num`} value={sTaxNo} onChange={(e) => setSTaxNo(e.target.value)} />
@@ -3351,7 +3458,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">ملاحظات وشروط أسفل الفاتورة</label>
                   <input className={inputCls} value={sPrintNotes} onChange={(e) => setSPrintNotes(e.target.value)} placeholder="البضاعة المباعة ترد وتستبدل خلال 7 أيام..." />
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-xs md:col-span-2">
+                <div className="grid grid-cols-1 gap-2 pt-1 text-xs">
                   <div className="flex items-center justify-between gap-2 p-2 rounded-[var(--r-sm)] bg-[var(--surface-2)]/40 border border-[var(--bd)] text-[var(--text)]">
                     <span>إظهار الرقم الضريبي</span>
                     <ToggleSwitch checked={sPrintShowTaxNo} onChange={setSPrintShowTaxNo} ariaLabel="إظهار الرقم الضريبي" />
@@ -3484,31 +3591,31 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 </button>
               }
             />
-            <div className="space-y-2.5">
+            <div className={listGroupCls}>
               {platformTenants.map((t) => {
                 const busy = platformBusyId === t.id;
                 const isPlatformSelf = t.id === ctx.user.tenantId;
                 return (
-                  <div key={t.id} className={`${cardCls} p-3.5 space-y-2.5 text-xs`}>
+                  <div key={t.id} className="px-3.5 py-3 space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="font-bold text-sm text-[var(--text)]">{t.name}</div>
-                        <div className="font-mono-num text-[11px] text-[var(--text-muted)]">{t.id} · {t.kind} · {t.currency}</div>
+                        <div className="font-extrabold text-[15px] text-[var(--text)]">{t.name}</div>
+                        <div className="font-mono-num text-[12.5px] font-medium text-[var(--text-muted)]">{t.id} · {t.kind} · {t.currency}</div>
                       </div>
-                      <span className={`px-2 py-0.5 rounded-[var(--r-tile)] font-bold shrink-0 ${t.subscription.status === 'active' ? 'bg-[var(--income-soft)] text-[var(--income)]' : 'bg-[var(--expense-soft)] text-[var(--expense)]'}`}>
+                      <span className={`px-2.5 py-0.5 rounded-[var(--r-tile)] text-[12.5px] font-bold shrink-0 ${t.subscription.status === 'active' ? 'bg-[var(--income-soft)] text-[var(--income)]' : 'bg-[var(--expense-soft)] text-[var(--expense)]'}`}>
                         {t.subscription.status === 'active' ? 'مفعّل' : 'موقوف'}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[var(--text-muted)]">المستخدمون: <strong className="font-mono-num text-[var(--text)]">{formatInt(t.usersCount)}</strong></span>
-                      <span className="text-[var(--text-muted)] font-mono-num">
+                    <div className="flex items-center justify-between gap-2 text-[13px]">
+                      <span className="font-medium text-[var(--text-muted)]">المستخدمون: <strong className="font-mono-num text-[var(--text)]">{formatInt(t.usersCount)}</strong></span>
+                      <span className="font-semibold text-[var(--text-muted)] font-mono-num">
                         {t.subscription.plan === 'trial' ? `حد ${t.subscription.limit} عملية` : 'مفتوح'}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 pt-1">
+                    <div className="flex items-center gap-2 pt-0.5">
                       <select
                         disabled={busy || isPlatformSelf}
-                        className={`${inputCls} py-1.5 min-h-[48px] text-xs flex-1`}
+                        className={`${inputCls} py-1.5 min-h-[44px] text-[13px] flex-1`}
                         value={t.subscription.plan}
                         onChange={(e) => updateSub(t.id, { plan: e.target.value as 'trial' | 'monthly' | 'yearly' })}
                       >
@@ -3522,7 +3629,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                           disabled={busy}
                           data-testid={`toggle-tenant-${t.id}`}
                           onClick={() => updateSub(t.id, { status: t.subscription.status === 'active' ? 'expired' : 'active' })}
-                          className={`${t.subscription.status === 'active' ? btnDanger : btnEmerald} min-h-[48px] px-3 text-xs shrink-0`}
+                          className={`${t.subscription.status === 'active' ? btnDanger : btnEmerald} min-h-[44px] px-3.5 text-[13px] shrink-0`}
                         >
                           {t.subscription.status === 'active' ? 'إيقاف' : 'تفعيل'}
                         </button>
@@ -3532,7 +3639,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 );
               })}
               {platformTenants.length === 0 && (
-                <div className={`${cardCls} p-6 text-center text-xs text-[var(--text-muted)]`}>لا توجد منشآت مسجلة حالياً.</div>
+                <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد منشآت مسجلة حالياً.</div>
               )}
             </div>
           </div>
@@ -3782,11 +3889,14 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     if (!file) return;
                     try {
                       const txt = await file.text();
+                      JSON.parse(txt);
                       await apiFetch('/api/backup/restore', { method: 'POST', body: txt });
                       await ctx.refreshAll();
                       ctx.notify('تمت الاستعادة من النسخة الاحتياطية', 'ok');
                     } catch (err) {
-                      ctx.notify(err instanceof Error ? err.message : 'تعذر الاستعادة من الملف', 'err');
+                      ctx.notify(err instanceof Error ? err.message : 'تعذر قراءة أو استعادة ملف النسخة الاحتياطية', 'err');
+                    } finally {
+                      e.target.value = '';
                     }
                   }}
                 />
@@ -3952,7 +4062,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   [
                     { id: 'light', label: 'فاتح', Icon: Sun },
                     { id: 'dark', label: 'داكن', Icon: Moon },
-                    { id: 'auto', label: 'تلقائي', Icon: Monitor },
+                    { id: 'auto', label: 'تلقائي', Icon: Smartphone },
                   ] as const
                 ).map(({ id, label, Icon }) => {
                   const selected = ctx.themeMode === id;
@@ -4433,7 +4543,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             {/* 13 Organized Settings Groups */}
             <div
               data-testid="settings-13-groups"
-              className={`${cardCls} divide-y divide-[var(--border)] overflow-hidden`}
+              className={listGroupCls}
             >
               {visibleGroups.map((grp) => {
                 const locked = grp.sensitive && !canEditSettings;
@@ -4446,18 +4556,18 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                       setSettingsSaveError('');
                       setActiveSettingsGroup(grp.id);
                     }}
-                    className="w-full min-h-[58px] px-3.5 py-2.5 text-start flex items-center justify-between gap-3 active:bg-[var(--surface-2)]/60 cursor-pointer transition-colors"
+                    className="w-full min-h-[60px] px-3.5 py-3 text-start flex items-center justify-between gap-3 active:bg-[var(--surface-2)]/60 cursor-pointer transition-colors"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <span className="w-9 h-9 rounded-[var(--r-tile)] bg-[var(--surface-2)] text-[var(--brand)] inline-flex items-center justify-center shrink-0">
+                      <span className="w-10 h-10 rounded-[var(--r-tile)] bg-[var(--surface-2)] text-[var(--brand)] inline-flex items-center justify-center shrink-0">
                         {grp.icon}
                       </span>
                       <div className="min-w-0">
-                        <div className="text-[13px] font-bold text-[var(--text)] leading-snug">
+                        <div className="text-[15px] font-extrabold text-[var(--text)] leading-snug">
                           <span className="text-[var(--brand)] tabular-nums me-1">{grp.num}.</span>
                           {grp.title}
                         </div>
-                        <div className="text-[11px] text-[var(--text-muted)] leading-snug mt-0.5">{grp.desc}</div>
+                        <div className="text-[12.5px] font-medium text-[var(--text-muted)] leading-snug mt-0.5">{grp.desc}</div>
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -4636,10 +4746,21 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                           className="hidden"
                           onChange={(e) => {
                             const file = e.target.files?.[0];
+                            e.target.value = '';
                             if (!file) return;
+                            if (!file.type.startsWith('image/')) {
+                              ctx.notify('يرجى اختيار ملف صورة صالح للشعار.', 'err');
+                              return;
+                            }
                             const reader = new FileReader();
+                            reader.onerror = () => {
+                              ctx.notify('تعذر قراءة ملف الشعار.', 'err');
+                            };
                             reader.onload = () => {
                               const img = new Image();
+                              img.onerror = () => {
+                                ctx.notify('ملف الصورة تالف أو غير مدعوم.', 'err');
+                              };
                               img.onload = () => {
                                 const maxDim = 256;
                                 const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
@@ -4697,7 +4818,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   <input className={inputCls} disabled={!canEditSettings} value={sPrintNotes} onChange={(e) => setSPrintNotes(e.target.value)} placeholder="البضاعة المباعة ترد خلال 7 أيام وفق الشروط..." />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-1">
+                <div className="grid grid-cols-1 gap-2 text-xs pt-1">
                   <div className="flex items-center justify-between gap-2 p-2 rounded-[var(--r-sm)] bg-[var(--surface-2)]/40 border border-[var(--bd)]">
                     <span>إظهار الرقم الضريبي</span>
                     <ToggleSwitch disabled={!canEditSettings} checked={sPrintShowTaxNo} onChange={setSPrintShowTaxNo} ariaLabel="إظهار الرقم الضريبي" />
@@ -5246,7 +5367,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                       />
                     </div>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <div className="grid grid-cols-1 gap-2 text-xs">
                     <div className="flex items-center justify-between gap-2 p-2 rounded-[var(--r-sm)] bg-[var(--surface-2)]/40 border border-[var(--bd)]">
                       <span>شامل الضريبة</span>
                       <ToggleSwitch
@@ -5385,7 +5506,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                       [
                         { id: 'light', label: 'فاتح', Icon: Sun },
                         { id: 'dark', label: 'داكن', Icon: Moon },
-                        { id: 'auto', label: 'تلقائي', Icon: Monitor },
+                        { id: 'auto', label: 'تلقائي', Icon: Smartphone },
                       ] as const
                     ).map(({ id, label, Icon }) => {
                       const selected = ctx.themeMode === id;
@@ -5582,7 +5703,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
 
             {/* Direct Linked Screens for this Group */}
             {selectedGroup.links && selectedGroup.links.length > 0 && (
-              <div className={`${cardCls} divide-y divide-[var(--border)] overflow-hidden`}>
+              <div className={listGroupCls}>
                 {selectedGroup.links
                   .filter((lnk) => ctx.can(lnk.code, 'view'))
                   .map((lnk) => (
@@ -5590,11 +5711,11 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                       key={lnk.code}
                       type="button"
                       onClick={() => ctx.go(lnk.code)}
-                      className="w-full min-h-[54px] px-3.5 py-2.5 text-start flex items-center justify-between gap-3 active:bg-[var(--surface-2)]/60 cursor-pointer transition-colors"
+                      className="w-full min-h-[56px] px-3.5 py-3 text-start flex items-center justify-between gap-3 active:bg-[var(--surface-2)]/60 cursor-pointer transition-colors"
                     >
                       <div className="min-w-0">
-                        <div className="text-[13px] font-bold text-[var(--text)] leading-snug">{lnk.label}</div>
-                        <div className="text-[11px] text-[var(--text-muted)] leading-snug mt-0.5">{lnk.desc}</div>
+                        <div className="text-[15px] font-bold text-[var(--text)] leading-snug">{lnk.label}</div>
+                        <div className="text-[12.5px] font-medium text-[var(--text-muted)] leading-snug mt-0.5">{lnk.desc}</div>
                       </div>
                       <DirChevron className="w-4 h-4 text-[var(--brand)] shrink-0" />
                     </button>
@@ -5670,13 +5791,13 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 المفتاح (يظهر مرة واحدة): {createdKey}
               </div>
             )}
-            <div className="divide-y divide-[var(--border)] text-xs">
+            <div className="divide-y divide-[var(--border)]">
               {(ctx.ops?.apikeys || []).map((k) => (
                 <div key={k.id} className="py-2.5 flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="font-semibold text-[var(--text)]">{k.name}</div>
-                    <div className="font-mono-num text-[11px] text-[var(--text-muted)]">
-                      {k.key_prefix}•••• · {k.scopes} · <span className={k.active ? 'text-[var(--income)]' : 'text-[var(--expense)]'}>{k.active ? 'نشط' : 'معطل'}</span>
+                    <div className="text-[14.5px] font-bold text-[var(--text)]">{k.name}</div>
+                    <div className="font-mono-num text-[12.5px] font-medium text-[var(--text-muted)]">
+                      {k.key_prefix}•••• · {k.scopes} · <span className={k.active ? 'text-[var(--income)] font-bold' : 'text-[var(--expense)] font-bold'}>{k.active ? 'نشط' : 'معطل'}</span>
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -5692,7 +5813,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                             ctx.notify(err instanceof Error ? err.message : 'تعذر تحديث حالة المفتاح', 'err');
                           }
                         }}
-                        className={`${btnSecondary} min-h-[48px] px-2.5 text-xs`}
+                        className={`${btnSecondary} min-h-[40px] px-3 text-[13px]`}
                       >
                         {k.active ? 'تعطيل' : 'تفعيل'}
                       </button>
@@ -5709,7 +5830,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                             ctx.notify(err instanceof Error ? err.message : 'تعذر حذف المفتاح', 'err');
                           }
                         }}
-                        className={`${btnDanger} min-h-[48px] px-2.5`}
+                        className={`${btnDanger} min-h-[40px] px-3`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -5718,21 +5839,21 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 </div>
               ))}
               {(ctx.ops?.apikeys || []).length === 0 && (
-                <div className="py-4 text-center text-xs text-[var(--text-muted)]">لا توجد مفاتيح ربط برمجي مضافة.</div>
+                <div className="py-4 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد مفاتيح ربط برمجي مضافة.</div>
               )}
             </div>
           </div>
 
           <div className={`${cardCls} p-3.5 space-y-2.5`}>
-            <h2 className="font-bold text-sm text-[var(--text)]">مشاركة واتساب والبريد المباشرة</h2>
+            <h2 className="font-extrabold text-[15px] text-[var(--text)]">مشاركة واتساب والبريد المباشرة</h2>
             <input className={`${inputCls} font-mono-num`} value={waPhone} onChange={(e) => setWaPhone(e.target.value)} placeholder="9665xxxxxxxx" />
             <textarea rows={2} className={inputCls} value={waMsg} onChange={(e) => setWaMsg(e.target.value)} />
             <div className="grid grid-cols-2 gap-2">
-              <a href={`https://wa.me/${waPhone}?text=${encodeURIComponent(waMsg)}`} target="_blank" rel="noreferrer" className={`${btnEmerald} w-full text-xs`}>
+              <a href={`https://wa.me/${waPhone}?text=${encodeURIComponent(waMsg)}`} target="_blank" rel="noreferrer" className={`${btnEmerald} w-full text-[13.5px]`}>
                 <ExternalLink className="w-4 h-4" />
                 <span>فتح في واتساب</span>
               </a>
-              <a href={`mailto:?subject=${encodeURIComponent('مستند ORVEX')}&body=${encodeURIComponent(waMsg)}`} className={`${btnSecondary} w-full text-xs`}>
+              <a href={`mailto:?subject=${encodeURIComponent('مستند ORVEX')}&body=${encodeURIComponent(waMsg)}`} className={`${btnSecondary} w-full text-[13.5px]`}>
                 <span>إرسال بريد</span>
               </a>
             </div>
@@ -5740,7 +5861,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
         </div>
 
         <div className={`${cardCls} p-3.5 space-y-2.5`}>
-          <h2 className="font-bold text-sm text-[var(--text)]">قواعد التنبيهات الذكية والقنوات</h2>
+          <h2 className="font-extrabold text-[15px] text-[var(--text)]">قواعد التنبيهات الذكية والقنوات</h2>
           <div className="grid grid-cols-2 gap-2">
             <select className={inputCls} value={ruleKind} onChange={(e) => setRuleKind(e.target.value)}>
               <option value="low_stock">انخفاض مخزون</option>
@@ -5806,11 +5927,11 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
         <div className="space-y-3">
           <div className={`${cardCls} min-w-0 p-3.5 space-y-3`}>
             <div>
-              <h2 className="font-bold text-sm flex items-center gap-2 text-[var(--text)]">
+              <h2 className="font-extrabold text-[15.5px] flex items-center gap-2 text-[var(--text)]">
                 <Download className="w-4 h-4 text-[var(--brand)]" />
                 <span>تنزيل حزمة المشروع الكاملة والوثائق المرجعية</span>
               </h2>
-              <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">
+              <p className="text-[13.5px] font-medium text-[var(--text-muted)] mt-1 leading-relaxed">
                 نزّل الكود المصدري الكامل للتطبيق الموحد مع قاعدة البيانات والخادم ودليل التشغيل والمشاركة بصيغة ZIP جاهزة للتشغيل الفوري.
               </p>
               <div className="flex flex-wrap gap-2 mt-3">
@@ -5819,7 +5940,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   <span>تنزيل المشروع الكامل (ZIP)</span>
                 </button>
                 {ctx.can('ORV-117', 'view') && ctx.user.roleKey !== 'platform' && (
-                  <button type="button" onClick={() => ctx.go('ORV-117')} className={`${btnSecondary} w-full text-xs`}>
+                  <button type="button" onClick={() => ctx.go('ORV-117')} className={`${btnSecondary} w-full text-[13.5px]`}>
                     <Archive className="w-4 h-4 text-[var(--brand)]" />
                     <span>الإصدارات المستقرة</span>
                   </button>
@@ -5829,14 +5950,14 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
           </div>
 
           <div className={`${cardCls} min-w-0 p-3.5 space-y-2.5`}>
-            <h2 className="font-bold text-sm flex items-center gap-2 text-[var(--text)]"><Smartphone className="w-4 h-4 text-[var(--income)]" /><span>التشغيل والمشاركة وتجهيز Android (Capacitor)</span></h2>
-            <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+            <h2 className="font-extrabold text-[15.5px] flex items-center gap-2 text-[var(--text)]"><Smartphone className="w-4 h-4 text-[var(--income)]" /><span>التشغيل والمشاركة وتجهيز Android (Capacitor)</span></h2>
+            <p className="text-[13.5px] font-medium text-[var(--text-muted)] leading-relaxed">
               تطبيق الجوال مهيأ كـ PWA كامل مع Service Worker وملف <code>capacitor.config.ts</code>. بعد فك ضغط ملف <code>orvex-unified-app.zip</code> يمكنك تشغيله محلياً أو تغليفه لمتجر Google Play:
             </p>
             {pwa.canPromptInstall && (
               <button type="button" onClick={() => pwa.install()} className={`${btnEmerald} w-full`}>تثبيت التطبيق الآن (PWA)</button>
             )}
-            <pre className="p-3 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)] text-[var(--text)] text-[11px] font-mono-num overflow-x-auto max-w-full" dir="ltr">
+            <pre className="p-3 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)] text-[var(--text)] text-[12px] font-mono-num overflow-x-auto max-w-full" dir="ltr">
 {`# 1. تشغيل التطبيق محلياً
 npm install
 npm run dev
@@ -5847,7 +5968,7 @@ npx cap add android
 npx cap sync android
 cd android && ./gradlew assembleRelease bundleRelease`}
             </pre>
-            <div className="text-xs text-[var(--text-muted)] leading-relaxed space-y-1">
+            <div className="text-[13px] font-medium text-[var(--text-muted)] leading-relaxed space-y-1">
               <div>• رابط المعاينة المباشرة للتجربة الفورية على الجوال متاح عبر الخادم المباشر.</div>
               <div>• يتضمن الأرشيف ملف <code>README_RUN_AND_SHARE.md</code> لشرح خطوات التشغيل بالتفصيل.</div>
             </div>
@@ -5892,18 +6013,18 @@ cd android && ./gradlew assembleRelease bundleRelease`}
 
         {qaResults ? (
           <div className={`${cardCls} p-3.5 space-y-3`}>
-            <div className="font-bold text-sm flex items-center gap-2 text-[var(--text)]">
+            <div className="font-extrabold text-[15px] flex items-center gap-2 text-[var(--text)]">
               <ShieldCheck className={`w-5 h-5 ${qaResults.passed === qaResults.total ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`} />
               <span>النتيجة: {qaResults.passed} / {qaResults.total} اختبار محاسبي وأمني ناجح</span>
             </div>
             <div className="divide-y divide-[var(--border)]">
               {qaResults.results.map((r, i) => (
-                <div key={i} className="py-2 flex items-center justify-between gap-2 text-xs">
-                  <span className="text-[var(--text)]">{r.name}</span>
+                <div key={i} className="py-2.5 flex items-center justify-between gap-2 text-[13.5px]">
+                  <span className="font-semibold text-[var(--text)]">{r.name}</span>
                   <span className={`font-bold shrink-0 inline-flex items-center gap-1 ${r.pass ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`}>
                     {r.pass ? (
                       <>
-                        <Check className="w-3.5 h-3.5 shrink-0" />
+                        <Check className="w-4 h-4 shrink-0" />
                         <span>PASS</span>
                       </>
                     ) : (
@@ -5915,7 +6036,7 @@ cd android && ./gradlew assembleRelease bundleRelease`}
             </div>
           </div>
         ) : (
-          <div className={`${cardCls} p-6 text-center text-xs text-[var(--text-muted)] leading-relaxed`}>
+          <div className={`${cardCls} p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)] leading-relaxed`}>
             اضغط على زر "تشغيل الاختبارات (28)" لاختبار القيود، المخزون، المرتجعات الصالحة والتالفة، العهد، الترحيل المكرر، وتوازن الميزان فعلياً.
           </div>
         )}

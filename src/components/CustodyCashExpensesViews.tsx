@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, FileSpreadsheet, Package, Plus, Repeat, Search, ShieldCheck, Wallet, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, FileSpreadsheet, MoreHorizontal, Package, Plus, Repeat, Search, ShieldCheck, Wallet, X, XCircle } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
 import { EXPENSE_SOURCE_LABELS, exportRowsCSV, formatDateAr, formatMoney, formatNum, labelKind } from '../lib/i18n';
 import { useDraftState } from '../lib/navContext';
 import {
+  BottomSheet,
   Chip,
   EyeMetricCard,
   PrintButton,
@@ -17,7 +18,9 @@ import {
   btnSecondary,
   cardCls,
   inputCls,
+  listGroupCls,
 } from './UiPrimitives';
+import { ModuleInternalNav } from './ModuleInternalNav';
 
 interface CustodyStatementData {
   employee: { id: string; name: string; job: string; phone: string };
@@ -146,8 +149,11 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
   const [bankReconciliations, setBankReconciliations] = useState<BankReconciliationRow[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
-  // Approvals reject reason
+  // Approvals reject reason & mobile disclosure states
   const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
+  const [custodyMoreOpen, setCustodyMoreOpen] = useState(false);
+  const [showEquationDetails, setShowEquationDetails] = useState(false);
+  const [cashMoreOpen, setCashMoreOpen] = useState(false);
 
   useEffect(() => {
     if (sc === 'ORV-060' || sc === 'ORV-068' || sc === 'ORV-069') {
@@ -217,7 +223,7 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
         <div className="space-y-3">
           <ScreenHeader code="ORV-063" lang={ctx.lang} />
           <SectionTabs tabs={custodyTabs} activeId={sc} onSelect={(id) => ctx.go(id)} />
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 gap-2.5">
             {ctx.approvals.map((ap) => (
               <div key={ap.id} className={`${cardCls} p-3.5 space-y-2.5 flex flex-col justify-between`}>
                 <div className="min-w-0">
@@ -288,7 +294,7 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
               </div>
             ))}
             {ctx.approvals.length === 0 && (
-              <div className={`${cardCls} md:col-span-2 p-6 text-center text-xs text-[var(--text-muted)]`}>لا توجد طلبات اعتماد مسجلة.</div>
+              <div className={`${cardCls} p-6 text-center text-xs text-[var(--text-muted)]`}>لا توجد طلبات اعتماد مسجلة.</div>
             )}
           </div>
         </div>
@@ -303,7 +309,7 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
           <ScreenHeader code={sc} lang={ctx.lang} />
           <SectionTabs tabs={custodyTabs} activeId={sc === 'ORV-064' ? 'ORV-061' : sc} onSelect={(id) => ctx.go(id)} />
           <div className={`${cardCls} max-w-2xl p-4 space-y-3`}>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 gap-2.5">
               <div>
                 <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">المندوب</label>
                 <select className={inputCls} value={selectedRep} disabled={Boolean(ctx.user.repId) && !ctx.user.isIndependent} onChange={(e) => setSelectedRep(e.target.value)}>
@@ -358,7 +364,7 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
           <div className={`${cardCls} max-w-2xl p-4 space-y-3`}>
             <div>
               <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1.5">مصدر المصروف (اختيار إلزامي)</label>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 gap-2">
                 {(['custody', 'personal', 'rep_paid'] as const).map((src) => (
                   <label
                     key={src}
@@ -374,7 +380,7 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                 ))}
               </div>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 gap-2.5">
               <div>
                 <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">المندوب</label>
                 <select className={inputCls} value={selectedRep} disabled={Boolean(ctx.user.repId) && !ctx.user.isIndependent} onChange={(e) => setSelectedRep(e.target.value)}>
@@ -607,7 +613,7 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                   <span className="text-xs font-semibold text-[var(--text-muted)]">جرد الإغلاق اليومي للصندوق</span>
                   <span className="text-base font-bold font-mono-num text-[var(--brand)]">{formatMoney(expectedCash, curr, ctx.lang)}</span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 gap-2.5">
                   <div>
                     <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">الجرد النقدي الفعلي</label>
                     <input type="number" className={`${inputCls} font-mono-num`} value={dailyActualCash} onChange={(e) => setDailyActualCash(Number(e.target.value))} />
@@ -650,53 +656,57 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                 )}
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                <div className={`${cardCls} p-4 space-y-2`}>
-                  <h3 className="font-bold text-[13px] text-[var(--text)]">سجل تسويات العهد ({settlementsList.length})</h3>
+              <div className="grid grid-cols-1 gap-3">
+                <div className={`${listGroupCls} p-3.5 space-y-2`}>
+                  <h3 className="font-extrabold text-[15px] text-[var(--text)]">سجل تسويات العهد ({settlementsList.length})</h3>
                   <div className="divide-y divide-[var(--border)]">
                     {settlementsList.map((st) => (
-                      <div key={st.id} className="py-2.5 flex items-start justify-between gap-2 text-xs">
+                      <div key={st.id} className="py-2.5 flex items-center justify-between gap-2.5">
                         <div className="min-w-0">
-                          <div className="font-bold text-[var(--text)]">{st.rep_name || st.rep_id}</div>
-                          <div className="text-[11px] font-mono-num text-[var(--text-muted)]" dir="ltr">
+                          <div className="text-[14.5px] font-bold text-[var(--text)] truncate">{st.rep_name || st.rep_id}</div>
+                          <div className="text-[12.5px] font-medium font-mono-num text-[var(--text-muted)] mt-0.5" dir="ltr">
                             {formatDateAr(st.period_start, ctx.lang)}
                           </div>
                         </div>
-                        <div className="text-end shrink-0 space-y-0.5 font-mono-num text-[11px]">
-                          <div className={st.cash_variance !== 0 ? 'text-[var(--warning)] font-bold' : 'text-[var(--text-muted)]'}>
+                        <div className="text-end shrink-0 space-y-0.5 font-mono-num">
+                          <div className={`text-[13px] font-bold ${st.cash_variance !== 0 ? 'text-[var(--warning)]' : 'text-[var(--text-muted)]'}`}>
                             نقد: {formatMoney(st.cash_variance, curr, ctx.lang)} · بضاعة: {formatMoney(st.goods_variance_val, curr, ctx.lang)}
                           </div>
-                          <Chip tone={st.status === 'settled' ? 'income' : 'warning'} label={st.status === 'settled' ? 'معتمدة' : 'معلق'} />
+                          <div className={`text-[12px] font-bold ${st.status === 'settled' ? 'text-[var(--income)]' : 'text-[var(--warning)]'}`}>
+                            {st.status === 'settled' ? 'معتمدة' : 'معلق'}
+                          </div>
                         </div>
                       </div>
                     ))}
                     {settlementsList.length === 0 && (
-                      <div className="py-3 text-center text-xs text-[var(--text-muted)]">لا توجد تسويات مسجلة بعد.</div>
+                      <div className="py-4 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد تسويات مسجلة بعد.</div>
                     )}
                   </div>
                 </div>
 
-                <div className={`${cardCls} p-4 space-y-2`}>
-                  <h3 className="font-bold text-[13px] text-[var(--text)]">سجل الإغلاقات اليومية ({dailyClosesList.length})</h3>
+                <div className={`${listGroupCls} p-3.5 space-y-2`}>
+                  <h3 className="font-extrabold text-[15px] text-[var(--text)]">سجل الإغلاقات اليومية ({dailyClosesList.length})</h3>
                   <div className="divide-y divide-[var(--border)]">
                     {dailyClosesList.map((dc) => (
-                      <div key={dc.id} className="py-2.5 flex items-start justify-between gap-2 text-xs">
+                      <div key={dc.id} className="py-2.5 flex items-center justify-between gap-2.5">
                         <div className="min-w-0">
-                          <div className="font-mono-num font-bold text-[var(--text)]" dir="ltr">{formatDateAr(dc.date, ctx.lang)}</div>
-                          <div className="text-[11px] text-[var(--text-muted)] font-mono-num mt-0.5">
+                          <div className="font-mono-num text-[14.5px] font-bold text-[var(--text)]" dir="ltr">{formatDateAr(dc.date, ctx.lang)}</div>
+                          <div className="text-[12.5px] font-medium text-[var(--text-muted)] font-mono-num mt-0.5 truncate">
                             المتوقع: {formatMoney(dc.cash_expected, curr, ctx.lang)} · الفعلي: {formatMoney(dc.cash_actual, curr, ctx.lang)}
                           </div>
                         </div>
                         <div className="text-end shrink-0 space-y-0.5">
-                          <div className={`font-mono-num font-bold ${dc.cash_variance !== 0 ? 'text-[var(--warning)]' : 'text-[var(--income)]'}`}>
+                          <div className={`font-mono-num text-[14.5px] font-extrabold ${dc.cash_variance !== 0 ? 'text-[var(--warning)]' : 'text-[var(--income)]'}`}>
                             {formatMoney(dc.cash_variance, curr, ctx.lang)}
                           </div>
-                          <Chip tone={dc.status === 'closed' ? 'income' : 'warning'} label={dc.status === 'closed' ? 'مغلق' : 'فارق'} />
+                          <div className={`text-[12px] font-bold ${dc.status === 'closed' ? 'text-[var(--income)]' : 'text-[var(--warning)]'}`}>
+                            {dc.status === 'closed' ? 'مغلق' : 'فارق'}
+                          </div>
                         </div>
                       </div>
                     ))}
                     {dailyClosesList.length === 0 && (
-                      <div className="py-3 text-center text-xs text-[var(--text-muted)]">لا توجد إغلاقات يومية مسجلة بعد.</div>
+                      <div className="py-4 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد إغلاقات يومية مسجلة بعد.</div>
                     )}
                   </div>
                 </div>
@@ -705,43 +715,21 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
           )}
 
           {custodyGoodsStock.length > 0 && (
-            <div className={`${cardCls} p-4 space-y-2.5`}>
-              <h3 className="font-bold text-[13px] flex items-center gap-2 text-[var(--text)]">
+            <div className={`${listGroupCls} p-3.5 space-y-2.5`}>
+              <h3 className="font-extrabold text-[15px] flex items-center gap-2 text-[var(--text)]">
                 <Package className="w-4 h-4 text-[var(--brand)]" />
                 <span>أرصدة البضاعة الحالية في عهدة المندوب ({custodyGoodsStock.length})</span>
               </h3>
-              <div className="hidden md:block orvex-table-wrap">
-                <table className="orvex-table">
-                  <thead>
-                    <tr>
-                      <th>الصنف</th>
-                      <th>الرمز</th>
-                      <th>الكمية المتبقية</th>
-                      <th className="text-end">القيمة بالتكلفة</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {custodyGoodsStock.map((g, idx) => (
-                      <tr key={idx}>
-                        <td className="font-bold text-[var(--text)]">{g.itemName}</td>
-                        <td className="font-mono-num text-[var(--text-muted)]">{g.sku}</td>
-                        <td className="font-mono-num font-bold text-[var(--income)]">{formatNum(g.qty)}</td>
-                        <td className="text-end font-mono-num font-bold text-[var(--text)]">{formatMoney(g.value, curr, ctx.lang)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div className="md:hidden divide-y divide-[var(--border)]">
+              <div className="divide-y divide-[var(--border)]">
                 {custodyGoodsStock.map((g, idx) => (
-                  <div key={idx} className="py-2 flex items-center justify-between gap-2 text-xs">
+                  <div key={idx} className="py-2.5 flex items-center justify-between gap-2.5">
                     <div className="min-w-0">
-                      <div className="font-semibold text-[var(--text)]">{g.itemName}</div>
-                      <div className="font-mono-num text-[11px] text-[var(--text-muted)]">{g.sku}</div>
+                      <div className="text-[14.5px] font-bold text-[var(--text)] truncate">{g.itemName}</div>
+                      <div className="font-mono-num text-[12.5px] font-medium text-[var(--text-muted)]">{g.sku}</div>
                     </div>
                     <div className="text-end shrink-0 font-mono-num">
-                      <div className="font-bold text-[var(--income)]">الكمية: {formatNum(g.qty)}</div>
-                      <div className="text-[11px] text-[var(--text-muted)]">{formatMoney(g.value, curr, ctx.lang)}</div>
+                      <div className="text-[14.5px] font-extrabold text-[var(--income)]">الكمية: {formatNum(g.qty)}</div>
+                      <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">{formatMoney(g.value, curr, ctx.lang)}</div>
                     </div>
                   </div>
                 ))}
@@ -749,58 +737,23 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
             </div>
           )}
 
-          {/* Desktop Financial Ledger Table */}
-          <div className="hidden md:block orvex-table-wrap">
-            <table className="orvex-table">
-              <thead>
-                <tr>
-                  <th>المرجع</th>
-                  <th>النوع</th>
-                  <th>التاريخ</th>
-                  <th>المصدر / البيان</th>
-                  <th className="text-end">المبلغ</th>
-                </tr>
-              </thead>
-              <tbody>
-                {cashDocs.map((d) => (
-                  <tr key={d.id}>
-                    <td className="font-mono-num font-bold text-[var(--brand)]">{d.code}</td>
-                    <td><Chip tone="brand" label={labelKind(d.kind, ctx.lang)} /></td>
-                    <td dir="ltr" className="font-mono-num text-[var(--text-muted)]">{formatDateAr(d.date, ctx.lang)}</td>
-                    <td className="text-[var(--text)]">{d.source ? EXPENSE_SOURCE_LABELS[d.source]?.ar || d.source : d.memo || '—'}</td>
-                    <td className="text-end font-mono-num font-bold text-[var(--text)]">{formatMoney(d.total, curr, ctx.lang)}</td>
-                  </tr>
-                ))}
-                {cashDocs.length === 0 && (
-                  <tr>
-                    <td colSpan={5} className="text-center text-xs text-[var(--text-muted)] py-6">لا توجد حركات مسجلة لهذا المندوب.</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="md:hidden space-y-2">
+          <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
             {cashDocs.map((d) => (
-              <div key={d.id} className={`${cardCls} p-3 flex items-start justify-between gap-3`}>
+              <div key={d.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2.5">
                 <div className="min-w-0">
-                  <div className="font-mono-num font-bold text-[13px] text-[var(--brand)]">{d.code}</div>
-                  <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                    {labelKind(d.kind, ctx.lang)} · <span dir="ltr" className="inline-block">{formatDateAr(d.date, ctx.lang)}</span>
+                  <div className="font-mono-num font-bold text-[14.5px] text-[var(--brand)] truncate">{d.code} · {labelKind(d.kind, ctx.lang)}</div>
+                  <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 truncate">
+                    <span dir="ltr" className="inline-block">{formatDateAr(d.date, ctx.lang)}</span>
+                    {d.source || d.memo ? ` · ${d.source ? EXPENSE_SOURCE_LABELS[d.source]?.ar || d.source : d.memo}` : ''}
                   </div>
-                  {(d.source || d.memo) && (
-                    <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                      {d.source ? EXPENSE_SOURCE_LABELS[d.source]?.ar || d.source : d.memo}
-                    </div>
-                  )}
                 </div>
-                <div className="text-end font-mono-num font-bold text-[13px] text-[var(--text)] shrink-0">
+                <div className="text-end font-mono-num font-extrabold text-[15px] text-[var(--text)] shrink-0">
                   {formatMoney(d.total, curr, ctx.lang)}
                 </div>
               </div>
             ))}
             {cashDocs.length === 0 && (
-              <div className={`${cardCls} p-5 text-center text-xs text-[var(--text-muted)]`}>لا توجد حركات مسجلة لهذا المندوب.</div>
+              <div className="p-6 text-center text-[14px] font-medium text-[var(--text-muted)]">لا توجد حركات مسجلة لهذا المندوب.</div>
             )}
           </div>
         </div>
@@ -825,98 +778,133 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
           code="ORV-058"
           lang={ctx.lang}
           actions={
-            <div className="flex flex-wrap gap-1.5 no-print">
-              {ctx.custodyList.length > 1 && !(Boolean(ctx.user.repId) && !ctx.user.isIndependent) && (
-                <select value={effectiveRepId} onChange={(e) => setSelectedRep(e.target.value)} className={`${inputCls} w-auto`}>
-                  {ctx.custodyList.map((c) => (
-                    <option key={c.repId} value={c.repId}>{c.employee.name}</option>
-                  ))}
-                </select>
-              )}
-              {ctx.can('ORV-059', 'add') && (
-                <button type="button" onClick={() => ctx.go('ORV-059')} className={btnPrimary}>تعزيز عهدة</button>
-              )}
-              {ctx.can('ORV-060', 'add') && (
-                <button type="button" onClick={() => ctx.go('ORV-060')} className={btnSecondary}>مصروف عهدة</button>
-              )}
-              {ctx.can('ORV-061', 'add') && (
-                <button type="button" onClick={() => ctx.go('ORV-061')} className={btnSecondary}>تسليم للإدارة</button>
-              )}
+            <div className="flex items-center gap-1.5 no-print">
               {ctx.can('ORV-066', 'view') && (
-                <button type="button" onClick={() => ctx.go('ORV-066')} className={btnEmerald}>تسوية وإقفال العهدة</button>
+                <button type="button" onClick={() => ctx.go('ORV-066')} className={btnEmerald}>تسوية العهدة</button>
               )}
-              <PrintButton />
+              <button
+                type="button"
+                aria-label="إجراءات العهدة"
+                onClick={() => setCustodyMoreOpen(true)}
+                className={btnSecondary}
+              >
+                <MoreHorizontal className="w-4 h-4" />
+                <span>المزيد</span>
+              </button>
             </div>
           }
         />
-        <SectionTabs tabs={custodyTabs} activeId="ORV-058" onSelect={(id) => ctx.go(id)} />
+        <ModuleInternalNav
+          ctx={ctx}
+          moduleId="custody"
+          activeScreen="ORV-058"
+          mode="inline"
+          metaByCode={{
+            'ORV-058': `${ctx.custodyList.length} عهدة`,
+            'ORV-063': `${pendingApprovals} معلق`,
+          }}
+        />
+
+        {ctx.custodyList.length > 1 && !(Boolean(ctx.user.repId) && !ctx.user.isIndependent) && (
+          <div className={`${cardCls} p-2.5 no-print`}>
+            <select value={effectiveRepId} onChange={(e) => setSelectedRep(e.target.value)} className={inputCls} aria-label="اختر المندوب">
+              {ctx.custodyList.map((c) => (
+                <option key={c.repId} value={c.repId}>{c.employee.name}</option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {activeCustody ? (
           <>
-            {/* Clear 3-part Custody Equation Banner */}
-            <div className={`${cardCls} p-4 bg-gradient-to-l from-[var(--primary-soft)]/50 to-[var(--card)] border-[var(--brand)]/25 space-y-2.5`}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-bold text-[var(--text)]">
+            {/* Compact Custody Equation Card + Quick 1-Tap Actions */}
+            <div className={`${cardCls} p-3.5 bg-gradient-to-l from-[var(--primary-soft)]/45 to-[var(--card)] border-[var(--brand)]/25 space-y-3`}>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[14px] font-bold text-[var(--text)] min-w-0">
                   <ShieldCheck className="w-4 h-4 text-[var(--brand)] shrink-0" />
-                  <span>ملخص معادلة العهدة النقدية — {activeCustody.employee.name}</span>
+                  <span className="truncate">{activeCustody.employee.name}</span>
                 </div>
-                <span className="text-[11px] text-[var(--text-muted)]">الاستلام - المصروف والتسليم = المتبقي في الذمة</span>
+                <button
+                  type="button"
+                  onClick={() => setShowEquationDetails((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[12.5px] font-bold text-[var(--brand)] cursor-pointer shrink-0"
+                >
+                  <span>{showEquationDetails ? 'إخفاء التفصيل' : 'تفاصيل المعادلة'}</span>
+                  <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showEquationDetails ? 'rotate-180' : ''}`} />
+                </button>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <div className="p-3 rounded-[var(--r-tile)] bg-[var(--card)] border border-[var(--border)]">
-                  <div className="text-[11px] text-[var(--text-muted)]">1. ما استلمه المندوب (تعزيزات + تحصيل)</div>
-                  <div className="font-mono-num font-bold text-[15px] text-[var(--income)] mt-1">
+
+              <div className="grid grid-cols-3 gap-1.5 text-center">
+                <div className="p-2 rounded-[var(--r-tile)] bg-[var(--card)] border border-[var(--border)]">
+                  <div className="text-[12px] font-semibold text-[var(--text-muted)]">الوارد</div>
+                  <div className="font-mono-num font-extrabold text-[13.5px] text-[var(--income)] mt-0.5 truncate">
                     {formatMoney(activeCustody.reinforcements + activeCustody.collectedTotal, curr, ctx.lang)}
                   </div>
                 </div>
-                <div className="p-3 rounded-[var(--r-tile)] bg-[var(--card)] border border-[var(--border)]">
-                  <div className="text-[11px] text-[var(--text-muted)]">2. ما صرفه أو سلّمه للإدارة</div>
-                  <div className="font-mono-num font-bold text-[15px] text-[var(--expense)] mt-1">
+                <div className="p-2 rounded-[var(--r-tile)] bg-[var(--card)] border border-[var(--border)]">
+                  <div className="text-[12px] font-semibold text-[var(--text-muted)]">المنصرف</div>
+                  <div className="font-mono-num font-extrabold text-[13.5px] text-[var(--expense)] mt-0.5 truncate">
                     {formatMoney(activeCustody.expenses + activeCustody.deliveries, curr, ctx.lang)}
                   </div>
                 </div>
-                <div className="p-3 rounded-[var(--r-tile)] bg-[var(--primary-soft)] border border-[var(--brand)]/30">
-                  <div className="text-[11px] font-semibold text-[var(--brand)]">3. المتبقي عليه حالياً (العهدة النقدية)</div>
-                  <div className="font-mono-num font-bold text-[16px] text-[var(--brand)] mt-1">
+                <div className="p-2 rounded-[var(--r-tile)] bg-[var(--primary-soft)] border border-[var(--brand)]/30">
+                  <div className="text-[12px] font-bold text-[var(--brand)]">المتبقي</div>
+                  <div className="font-mono-num font-extrabold text-[13.5px] text-[var(--brand)] mt-0.5 truncate">
                     {formatMoney(activeCustody.cash, curr, ctx.lang)}
                   </div>
                 </div>
               </div>
+
+              {showEquationDetails && (
+                <div className="grid grid-cols-2 gap-2 text-[13px] pt-1">
+                  <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
+                    <div className="text-[12px] font-medium text-[var(--text-muted)]">(+) تعزيزات العهدة</div>
+                    <div className="font-mono-num font-bold mt-0.5 text-[var(--text)]">{formatMoney(activeCustody.reinforcements, curr, ctx.lang)}</div>
+                  </div>
+                  <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
+                    <div className="text-[12px] font-medium text-[var(--text-muted)]">(+) المقبوضات والتحصيل</div>
+                    <div className="font-mono-num font-bold mt-0.5 text-[var(--income)]">{formatMoney(activeCustody.collectedTotal, curr, ctx.lang)}</div>
+                  </div>
+                  <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
+                    <div className="text-[12px] font-medium text-[var(--text-muted)]">(-) مصروفات العهدة</div>
+                    <div className="font-mono-num font-bold mt-0.5 text-[var(--expense)]">{formatMoney(activeCustody.expenses, curr, ctx.lang)}</div>
+                  </div>
+                  <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
+                    <div className="text-[12px] font-medium text-[var(--text-muted)]">(-) المسلم للإدارة</div>
+                    <div className="font-mono-num font-bold mt-0.5 text-[var(--text)]">{formatMoney(activeCustody.deliveries, curr, ctx.lang)}</div>
+                  </div>
+                </div>
+              )}
+
+              {(ctx.can('ORV-059', 'add') || ctx.can('ORV-060', 'add') || ctx.can('ORV-061', 'add')) && (
+                <div className="grid grid-cols-3 gap-1.5 pt-0.5 no-print">
+                  {ctx.can('ORV-059', 'add') && (
+                    <button type="button" onClick={() => ctx.go('ORV-059')} className={`${btnPrimary} min-h-[40px] px-2 text-[12px]`}>
+                      + تعزيز
+                    </button>
+                  )}
+                  {ctx.can('ORV-060', 'add') && (
+                    <button type="button" onClick={() => ctx.go('ORV-060')} className={`${btnSecondary} min-h-[40px] px-2 text-[12px]`}>
+                      مصروف
+                    </button>
+                  )}
+                  {ctx.can('ORV-061', 'add') && (
+                    <button type="button" onClick={() => ctx.go('ORV-061')} className={`${btnSecondary} min-h-[40px] px-2 text-[12px]`}>
+                      تسليم
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-              <EyeMetricCard label="1. العهدة النقدية (1005)" value={formatMoney(activeCustody.cash, curr, ctx.lang)} sub="معزولة تماماً عن الصندوق الرئيسي" tone="indigo" masked={!!masked.c} onToggleMask={() => toggleMask('c')} />
-              <EyeMetricCard label="2. عهدة البضاعة بالتكلفة (1260)" value={formatMoney(activeCustody.goods, curr, ctx.lang)} sub="محملة في سيارة/مخزن المندوب" tone="emerald" masked={!!masked.g} onToggleMask={() => toggleMask('g')} />
-              <EyeMetricCard label="3. ذمم فواتير المندوب" value={formatMoney(activeCustody.ar, curr, ctx.lang)} sub="المبيع الآجل مطروحاً منه التحصيل والمرتجع" tone="amber" masked={!!masked.a} onToggleMask={() => toggleMask('a')} />
-              <EyeMetricCard label="4. مستحقات للمندوب (2150)" value={formatMoney(activeCustody.owedToRep, curr, ctx.lang)} sub="مصروفات دفعها المندوب من جيبه" tone="rose" masked={!!masked.o} onToggleMask={() => toggleMask('o')} />
+            <div className="grid grid-cols-2 gap-2.5">
+              <EyeMetricCard label="العهدة النقدية (1005)" value={formatMoney(activeCustody.cash, curr, ctx.lang)} sub="معزولة عن الصندوق" tone="indigo" masked={!!masked.c} onToggleMask={() => toggleMask('c')} />
+              <EyeMetricCard label="عهدة البضاعة (1260)" value={formatMoney(activeCustody.goods, curr, ctx.lang)} sub="بالتكلفة" tone="emerald" masked={!!masked.g} onToggleMask={() => toggleMask('g')} />
+              <EyeMetricCard label="ذمم فواتير المندوب" value={formatMoney(activeCustody.ar, curr, ctx.lang)} sub="الآجل المتبقي" tone="amber" masked={!!masked.a} onToggleMask={() => toggleMask('a')} />
+              <EyeMetricCard label="مستحق للمندوب (2150)" value={formatMoney(activeCustody.owedToRep, curr, ctx.lang)} sub="مدفوع من جيبه" tone="rose" masked={!!masked.o} onToggleMask={() => toggleMask('o')} />
             </div>
 
-            <div className={`${cardCls} p-4 space-y-2.5`}>
-              <h2 className="font-bold text-[13px] flex items-center gap-2 text-[var(--text)]">
-                <ShieldCheck className="w-4 h-4 text-[var(--income)] shrink-0" />
-                <span>تفصيل معادلة التحقق للعهدة النقدية — {activeCustody.employee.name}</span>
-              </h2>
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
-                <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                  <div className="text-[11px] text-[var(--text-muted)]">(+) تعزيزات العهدة</div>
-                  <div className="font-mono-num font-bold mt-1 text-[var(--text)]">{formatMoney(activeCustody.reinforcements, curr, ctx.lang)}</div>
-                </div>
-                <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                  <div className="text-[11px] text-[var(--text-muted)]">(+) المقبوضات والتحصيل</div>
-                  <div className="font-mono-num font-bold mt-1 text-[var(--income)]">{formatMoney(activeCustody.collectedTotal, curr, ctx.lang)}</div>
-                </div>
-                <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                  <div className="text-[11px] text-[var(--text-muted)]">(-) مصروفات من العهدة</div>
-                  <div className="font-mono-num font-bold mt-1 text-[var(--expense)]">{formatMoney(activeCustody.expenses, curr, ctx.lang)}</div>
-                </div>
-                <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                  <div className="text-[11px] text-[var(--text-muted)]">(-) المسلم للإدارة</div>
-                  <div className="font-mono-num font-bold mt-1 text-[var(--text)]">{formatMoney(activeCustody.deliveries, curr, ctx.lang)}</div>
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3">
               <div className={`${cardCls} p-4 space-y-2.5`}>
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="font-bold text-[13px] text-[var(--text)]">أصناف بضاعة العهدة ({goodsCustodyItems.length})</h3>
@@ -969,6 +957,55 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
         ) : (
           <div className={`${cardCls} p-5 text-center text-xs text-[var(--text-muted)]`}>لا توجد سجلات مناديب حالياً.</div>
         )}
+
+        <BottomSheet
+          open={custodyMoreOpen}
+          title="عمليات العهدة"
+          subtitle={activeCustody ? activeCustody.employee.name : ''}
+          onClose={() => setCustodyMoreOpen(false)}
+        >
+          <div className="space-y-2">
+            {ctx.can('ORV-059', 'add') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCustodyMoreOpen(false);
+                  ctx.go('ORV-059');
+                }}
+                className={`${btnPrimary} w-full justify-start`}
+              >
+                <span>تعزيز عهدة جديدة</span>
+              </button>
+            )}
+            {ctx.can('ORV-060', 'add') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCustodyMoreOpen(false);
+                  ctx.go('ORV-060');
+                }}
+                className={`${btnSecondary} w-full justify-start`}
+              >
+                <span>تسجيل مصروف عهدة</span>
+              </button>
+            )}
+            {ctx.can('ORV-061', 'add') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCustodyMoreOpen(false);
+                  ctx.go('ORV-061');
+                }}
+                className={`${btnSecondary} w-full justify-start`}
+              >
+                <span>تسليم نقدية للإدارة</span>
+              </button>
+            )}
+            <div className="w-full" onClick={() => setCustodyMoreOpen(false)}>
+              <PrintButton />
+            </div>
+          </div>
+        </BottomSheet>
       </div>
     );
   }
@@ -1115,94 +1152,60 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
             )
           }
         />
-        <SectionTabs tabs={expTabs} activeId="ORV-067" onSelect={(id) => ctx.go(id)} />
+        <ModuleInternalNav
+          ctx={ctx}
+          moduleId="expenses"
+          activeScreen="ORV-067"
+          mode="inline"
+          metaByCode={{
+            'ORV-067': `${expDocs.length} مصروف`,
+          }}
+        />
 
-        <div className={`${cardCls} p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3`}>
+        <div className={`${cardCls} p-3 flex flex-col gap-2.5`}>
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
             <input
               value={expFilter}
               onChange={(e) => setExpFilter(e.target.value)}
               placeholder="بحث برمز المصروف أو البند..."
-              className={`${inputCls} ps-10`}
+              className={`${inputCls} min-h-[42px] py-1.5 ps-10 pe-9 text-[14px]`}
             />
+            {expFilter && (
+              <button
+                type="button"
+                aria-label="مسح البحث"
+                onClick={() => setExpFilter('')}
+                className="w-8 h-8 inline-flex items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--surface-2)] absolute top-1/2 -translate-y-1/2 end-1.5 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
-          <div className="flex items-center justify-between md:justify-end gap-3 text-xs text-[var(--text-muted)] px-1">
-            <span>إجمالي المصروفات الظاهرة ({expDocs.length})</span>
-            <strong className="font-mono-num text-sm text-[var(--expense)]">{formatMoney(totalExpenses, curr, ctx.lang)}</strong>
+          <div className="flex items-center justify-between text-[13.5px] font-semibold text-[var(--text-muted)] px-1">
+            <span>إجمالي المصروفات ({expDocs.length})</span>
+            <strong className="font-mono-num text-[15.5px] font-extrabold text-[var(--expense)]">{formatMoney(totalExpenses, curr, ctx.lang)}</strong>
           </div>
         </div>
 
-        {/* Desktop Expenses Table */}
-        <div className="hidden md:block orvex-table-wrap">
-          <table className="orvex-table">
-            <thead>
-              <tr>
-                <th>المرجع</th>
-                <th>بند المصروف</th>
-                <th>مصدر الصرف</th>
-                <th>التاريخ</th>
-                <th className="text-end">المبلغ</th>
-                {ctx.can('ORV-147', 'add') && <th className="text-end">التكرار</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {expDocs.map((d) => (
-                <tr key={d.id}>
-                  <td className="font-mono-num font-bold text-[var(--brand)]">{d.code}</td>
-                  <td className="font-bold text-[var(--text)]">{d.expense_item || 'مصروف عام'}</td>
-                  <td className="text-[var(--text-muted)]">{d.source ? EXPENSE_SOURCE_LABELS[d.source]?.ar : '—'}</td>
-                  <td dir="ltr" className="font-mono-num text-[var(--text-muted)]">{formatDateAr(d.date, ctx.lang)}</td>
-                  <td className="text-end font-mono-num font-bold text-[var(--expense)]">{formatMoney(d.total, curr, ctx.lang)}</td>
-                  {ctx.can('ORV-147', 'add') && (
-                    <td className="text-end">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          ctx.go('ORV-147', {
-                            prefillKind: 'expense',
-                            prefillTitle: d.expense_item || 'مصروف متكرر',
-                            prefillExpenseItem: d.expense_item || 'مصروف عام',
-                            prefillAmount: String(d.total || 0),
-                            prefillMemo: d.memo || `نسخ من ${d.code}`,
-                          })
-                        }
-                        className={`${btnSecondary} min-h-[36px] px-2.5 py-1 text-[11px]`}
-                      >
-                        <Repeat className="w-3.5 h-3.5 text-[var(--brand)]" />
-                        <span>جدولة</span>
-                      </button>
-                    </td>
-                  )}
-                </tr>
-              ))}
-              {expDocs.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="text-center text-xs text-[var(--text-muted)] py-6">لا توجد مصروفات مطابقة.</td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Mobile Expenses Cards */}
-        <div className="md:hidden space-y-2">
+        {/* Mobile Horizontal Inset Grouped Expenses List */}
+        <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
           {expDocs.map((d) => (
-            <div key={d.id} className={`${cardCls} p-3.5 space-y-2`}>
-              <div className="flex items-start justify-between gap-2.5">
-                <div className="min-w-0">
-                  <div className="font-bold text-[13px] text-[var(--text)] truncate">{d.expense_item || 'مصروف عام'}</div>
-                  <div className="text-[11px] text-[var(--text-muted)] mt-0.5 font-mono-num">
-                    {d.code} · <span dir="ltr" className="inline-block">{formatDateAr(d.date, ctx.lang)}</span>
-                  </div>
-                  {d.source && <div className="text-[11px] text-[var(--text-muted)] mt-0.5">{EXPENSE_SOURCE_LABELS[d.source]?.ar}</div>}
+            <div key={d.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+              <div className="min-w-0 flex-1">
+                <div className="font-bold text-[15px] text-[var(--text)] truncate">{d.expense_item || 'مصروف عام'}</div>
+                <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 font-mono-num truncate">
+                  {d.code} · <span dir="ltr" className="inline-block">{formatDateAr(d.date, ctx.lang)}</span>
+                  {d.source ? ` · ${EXPENSE_SOURCE_LABELS[d.source]?.ar}` : ''}
                 </div>
-                <div className="font-mono-num font-bold text-[13px] text-[var(--expense)] shrink-0">{formatMoney(d.total, curr, ctx.lang)}</div>
               </div>
-              {ctx.can('ORV-147', 'add') && (
-                <div className="pt-2 border-t border-[var(--border)] flex justify-end">
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="font-mono-num font-extrabold text-[15px] text-[var(--expense)]">{formatMoney(d.total, curr, ctx.lang)}</div>
+                {ctx.can('ORV-147', 'add') && (
                   <button
                     type="button"
+                    aria-label="جدولة كمصروف متكرر"
+                    title="جدولة كمتكرر"
                     onClick={() =>
                       ctx.go('ORV-147', {
                         prefillKind: 'expense',
@@ -1212,16 +1215,15 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                         prefillMemo: d.memo || `نسخ من ${d.code}`,
                       })
                     }
-                    className={`${btnSecondary} min-h-[42px] px-3 py-1 text-xs`}
+                    className="w-10 h-10 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)] inline-flex items-center justify-center cursor-pointer active:scale-95"
                   >
-                    <Repeat className="w-3.5 h-3.5 text-[var(--brand)]" />
-                    <span>جدولة كمتكرر</span>
+                    <Repeat className="w-4 h-4 text-[var(--brand)]" />
                   </button>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           ))}
-          {expDocs.length === 0 && <div className={`${cardCls} p-5 text-center text-xs text-[var(--text-muted)]`}>لا توجد مصروفات مطابقة.</div>}
+          {expDocs.length === 0 && <div className="p-6 text-center text-[14px] font-medium text-[var(--text-muted)]">لا توجد مصروفات مطابقة.</div>}
         </div>
       </div>
     );
@@ -1327,7 +1329,7 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                 )}
               </div>
             )}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 gap-2.5">
               <div>
                 <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">المبلغ</label>
                 <input type="number" className={`${inputCls} font-mono-num`} value={amount} onChange={(e) => setAmount(Number(e.target.value))} />
@@ -1383,8 +1385,8 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
         <div className="space-y-3">
           <ScreenHeader code="ORV-076" lang={ctx.lang} actions={<PrintButton />} />
           <SectionTabs tabs={cashTabs} activeId="ORV-076" onSelect={(id) => ctx.go(id)} />
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
-            <div className={`lg:col-span-5 ${cardCls} p-4 space-y-3`}>
+          <div className="space-y-3">
+            <div className={`${cardCls} p-4 space-y-3`}>
               <div className="flex items-center justify-between text-xs p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
                 <span className="text-[var(--text-muted)]">رصيد البنك بالنظام (1010)</span>
                 <span className="font-mono-num font-bold text-[var(--text)]">{formatMoney(bankBal, curr, ctx.lang)}</span>
@@ -1439,27 +1441,30 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
               )}
             </div>
 
-            <div className={`lg:col-span-7 ${cardCls} p-4 space-y-2.5`}>
-              <h3 className="font-bold text-[13px] text-[var(--text)]">سجل محاضر التسوية البنكية ({bankReconciliations.length})</h3>
+            <div className={`${listGroupCls} p-3.5 space-y-2.5`}>
+              <h3 className="font-extrabold text-[15px] text-[var(--text)]">سجل محاضر التسوية البنكية ({bankReconciliations.length})</h3>
               <div className="divide-y divide-[var(--border)]">
                 {bankReconciliations.map((rec) => (
-                  <div key={rec.id} className="py-2.5 space-y-1">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-mono-num text-[var(--text-muted)]" dir="ltr">{formatDateAr(rec.statement_date, ctx.lang)}</span>
-                      <Chip
-                        tone={Math.abs(rec.difference) < 0.01 ? 'income' : 'warning'}
-                        label={`${rec.status === 'reconciled' ? 'مطابق' : 'فارق موثق'} (${formatMoney(rec.difference, curr, ctx.lang)})`}
-                      />
+                  <div key={rec.id} className="py-2.5 flex items-center justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <div className="font-mono-num text-[14.5px] font-bold text-[var(--text)]" dir="ltr">{formatDateAr(rec.statement_date, ctx.lang)}</div>
+                      <div className="text-[12.5px] font-medium font-mono-num text-[var(--text-muted)] mt-0.5 truncate">
+                        الكشف: {formatMoney(rec.statement_balance, curr, ctx.lang)} · النظام: {formatMoney(rec.book_balance, curr, ctx.lang)}
+                      </div>
+                      {rec.notes && <div className="text-[12.5px] text-[var(--text-muted)] mt-0.5 truncate">{rec.notes}</div>}
                     </div>
-                    <div className="flex items-center justify-between text-[11px] font-mono-num text-[var(--text-muted)]">
-                      <span>الكشف: {formatMoney(rec.statement_balance, curr, ctx.lang)}</span>
-                      <span>النظام: {formatMoney(rec.book_balance, curr, ctx.lang)}</span>
+                    <div className="text-end shrink-0">
+                      <div className={`text-[14px] font-extrabold font-mono-num ${Math.abs(rec.difference) < 0.01 ? 'text-[var(--income)]' : 'text-[var(--warning)]'}`}>
+                        {formatMoney(rec.difference, curr, ctx.lang)}
+                      </div>
+                      <div className={`text-[12px] font-bold mt-0.5 ${Math.abs(rec.difference) < 0.01 ? 'text-[var(--income)]' : 'text-[var(--warning)]'}`}>
+                        {rec.status === 'reconciled' ? 'مطابق' : 'فارق موثق'}
+                      </div>
                     </div>
-                    {rec.notes && <div className="text-[11px] text-[var(--text-muted)] leading-snug">{rec.notes}</div>}
                   </div>
                 ))}
                 {bankReconciliations.length === 0 && (
-                  <div className="py-5 text-center text-xs text-[var(--text-muted)]">لا توجد تسويات بنكية مسجلة بعد.</div>
+                  <div className="py-5 text-center text-[14px] font-medium text-[var(--text-muted)]">لا توجد تسويات بنكية مسجلة بعد.</div>
                 )}
               </div>
             </div>
@@ -1550,8 +1555,8 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
           <SectionTabs tabs={cashTabs} activeId="ORV-075" onSelect={(id) => ctx.go(id)} />
 
           <div className={`${cardCls} p-3.5 no-print`}>
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5 items-end">
-              <div className="md:col-span-2">
+            <div className="grid grid-cols-2 gap-2.5 items-end">
+              <div className="col-span-2">
                 <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">الحساب المالي</label>
                 <select value={targetCode} onChange={(e) => setSelectedAccCode(e.target.value)} className={inputCls}>
                   {accounts.map((a) => (
@@ -1584,81 +1589,46 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
             )}
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div className="grid grid-cols-2 gap-2.5">
             <div className={`${cardCls} p-3`}>
-              <div className="text-[11px] text-[var(--text-muted)]">رصيد أول الفترة</div>
-              <div className="font-bold text-sm font-mono-num mt-0.5 text-[var(--text)]">{formatMoney(openingBal, curr, ctx.lang)}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">رصيد أول الفترة</div>
+              <div className="font-extrabold text-[16px] font-mono-num mt-0.5 text-[var(--text)]">{formatMoney(openingBal, curr, ctx.lang)}</div>
             </div>
             <div className={`${cardCls} p-3`}>
-              <div className="text-[11px] text-[var(--text-muted)]">إجمالي المدين (وارد)</div>
-              <div className="font-bold text-sm font-mono-num mt-0.5 text-[var(--income)]">{formatMoney(periodDebit, curr, ctx.lang)}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">إجمالي المدين (وارد)</div>
+              <div className="font-extrabold text-[16px] font-mono-num mt-0.5 text-[var(--income)]">{formatMoney(periodDebit, curr, ctx.lang)}</div>
             </div>
             <div className={`${cardCls} p-3`}>
-              <div className="text-[11px] text-[var(--text-muted)]">إجمالي الدائن (صادر)</div>
-              <div className="font-bold text-sm font-mono-num mt-0.5 text-[var(--expense)]">{formatMoney(periodCredit, curr, ctx.lang)}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">إجمالي الدائن (صادر)</div>
+              <div className="font-extrabold text-[16px] font-mono-num mt-0.5 text-[var(--expense)]">{formatMoney(periodCredit, curr, ctx.lang)}</div>
             </div>
             <div className={`${cardCls} p-3`}>
-              <div className="text-[11px] text-[var(--text-muted)]">الرصيد الختامي</div>
-              <div className="font-bold text-sm font-mono-num mt-0.5 text-[var(--brand)]">{formatMoney(closingBal, curr, ctx.lang)}</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">الرصيد الختامي</div>
+              <div className="font-extrabold text-[16px] font-mono-num mt-0.5 text-[var(--brand)]">{formatMoney(closingBal, curr, ctx.lang)}</div>
             </div>
           </div>
 
-          {/* Desktop Account Statement Table */}
-          <div className="hidden md:block orvex-table-wrap">
-            <table className="orvex-table">
-              <thead>
-                <tr>
-                  <th>التاريخ</th>
-                  <th>المستند</th>
-                  <th>النوع</th>
-                  <th>البيان</th>
-                  <th className="text-end">مدين</th>
-                  <th className="text-end">دائن</th>
-                  <th className="text-end">الرصيد المتراكم</th>
-                </tr>
-              </thead>
-              <tbody>
-                {statementDisplay.map((r) => (
-                  <tr key={r.key}>
-                    <td dir="ltr" className="font-mono-num text-[var(--text-muted)]">{formatDateAr(r.date, ctx.lang)}</td>
-                    <td className="font-mono-num font-bold text-[var(--brand)]">{r.code}</td>
-                    <td><Chip tone="neutral" label={labelKind(r.kind, ctx.lang)} /></td>
-                    <td className="text-[var(--text)]">{r.memo}</td>
-                    <td className="text-end font-mono-num text-[var(--income)] font-semibold">{r.debit > 0 ? formatNum(r.debit) : '—'}</td>
-                    <td className="text-end font-mono-num text-[var(--expense)] font-semibold">{r.credit > 0 ? formatNum(r.credit) : '—'}</td>
-                    <td className="text-end font-mono-num font-bold text-[var(--text)]">{formatMoney(r.balance, curr, ctx.lang)}</td>
-                  </tr>
-                ))}
-                {statementDisplay.length === 0 && (
-                  <tr>
-                    <td colSpan={7} className="text-center text-xs text-[var(--text-muted)] py-6">لا توجد حركات مطابقة في هذا النطاق.</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="md:hidden space-y-2">
+          <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
             {statementDisplay.map((r) => (
-              <div key={r.key} className={`${cardCls} p-3.5 space-y-1.5`}>
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-bold text-[var(--brand)] font-mono-num">{r.code} · {labelKind(r.kind, ctx.lang)}</span>
-                  <span dir="ltr" className="text-[var(--text-muted)] font-mono-num">{formatDateAr(r.date, ctx.lang)}</span>
-                </div>
-                <div className="text-[13px] font-medium text-[var(--text)] leading-snug">{r.memo}</div>
-                <div className="flex items-center justify-between text-xs pt-1.5 border-t border-[var(--border)] font-mono-num">
-                  <div className="flex gap-3">
-                    {r.debit > 0 && <span className="text-[var(--income)] font-semibold">مدين: {formatNum(r.debit)}</span>}
-                    {r.credit > 0 && <span className="text-[var(--expense)] font-semibold">دائن: {formatNum(r.credit)}</span>}
+              <div key={r.key} className="px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <div className="text-[14.5px] font-bold text-[var(--text)] leading-snug truncate">{r.memo || labelKind(r.kind, ctx.lang)}</div>
+                  <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 font-mono-num truncate">
+                    {r.code} · {labelKind(r.kind, ctx.lang)} · <span dir="ltr">{formatDateAr(r.date, ctx.lang)}</span>
                   </div>
-                  <div className="font-bold text-[var(--text)]">
-                    الرصيد: {formatMoney(r.balance, curr, ctx.lang)}
+                </div>
+                <div className="text-end shrink-0 font-mono-num">
+                  <div className={`text-[14px] font-extrabold ${r.debit > 0 ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`}>
+                    {r.debit > 0 ? `+${formatNum(r.debit)}` : `-${formatNum(r.credit)}`}
+                  </div>
+                  <div className="text-[12.5px] font-semibold text-[var(--brand)] mt-0.5">
+                    {formatMoney(r.balance, curr, ctx.lang)}
                   </div>
                 </div>
               </div>
             ))}
             {statementDisplay.length === 0 && (
-              <div className={`${cardCls} p-5 text-center text-xs text-[var(--text-muted)]`}>لا توجد حركات مطابقة في هذا النطاق.</div>
+              <div className="p-6 text-center text-[14px] font-medium text-[var(--text-muted)]">لا توجد حركات مطابقة في هذا النطاق.</div>
             )}
           </div>
         </div>
@@ -1686,94 +1656,126 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
           code={sc}
           lang={ctx.lang}
           actions={
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex items-center gap-1.5">
               {ctx.can('ORV-074', 'add') && (
-                <button type="button" onClick={() => ctx.go('ORV-074')} className={btnPrimary}>تحويل بين الحسابات</button>
+                <button type="button" onClick={() => ctx.go('ORV-074')} className={btnPrimary}>تحويل</button>
               )}
-              {ctx.can('ORV-075', 'view') && (
-                <button type="button" onClick={() => ctx.go('ORV-075')} className={btnSecondary}>كشف حركة الحساب</button>
-              )}
-              {ctx.can('ORV-076', 'view') && (
-                <button type="button" onClick={() => ctx.go('ORV-076')} className={btnSecondary}>التسوية البنكية</button>
-              )}
+              <button
+                type="button"
+                aria-label="خيارات الصندوق والبنك"
+                onClick={() => setCashMoreOpen(true)}
+                className={btnSecondary}
+              >
+                <MoreHorizontal className="w-4 h-4" />
+                <span>المزيد</span>
+              </button>
             </div>
           }
         />
-        <SectionTabs tabs={cashTabs} activeId="ORV-071" onSelect={(id) => ctx.go(id)} />
+        <ModuleInternalNav
+          ctx={ctx}
+          moduleId="cashboxes"
+          activeScreen="ORV-071"
+          mode="inline"
+          metaByCode={{
+            'ORV-071': `${cashAccounts.length} حساب`,
+          }}
+        />
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-          {cashAccounts.map((a) => (
-            <div key={a.id} className={`${cardCls} p-4 flex items-center justify-between gap-3`}>
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                  <Wallet className="w-3.5 h-3.5 text-[var(--brand)] shrink-0" />
-                  <span className="font-mono-num">{a.code}</span>
+        <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
+          {cashAccounts.map((a) => {
+            const active = selectedAccCode === a.code;
+            return (
+              <div
+                key={a.id}
+                role="button"
+                tabIndex={0}
+                onClick={() => setSelectedAccCode(a.code)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedAccCode(a.code);
+                  }
+                }}
+                className={`px-3.5 py-3 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                  active ? 'bg-[var(--primary-soft)]/35' : 'hover:bg-[var(--surface-2)]/40'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-muted)]">
+                    <Wallet className="w-4 h-4 text-[var(--brand)] shrink-0" />
+                    <span className="font-mono-num">{a.code}</span>
+                    {active && <span className="text-[var(--brand)] font-bold">· محدد</span>}
+                  </div>
+                  <div className="font-bold text-[15.5px] mt-0.5 text-[var(--text)] truncate">{a.name_ar}</div>
                 </div>
-                <div className="font-bold text-[14px] mt-0.5 text-[var(--text)] truncate">{a.name_ar}</div>
+                <div className="text-[16.5px] font-extrabold font-mono-num text-[var(--brand)] shrink-0">
+                  {formatMoney(a.balance, curr, ctx.lang)}
+                </div>
               </div>
-              <div className="text-base font-bold font-mono-num text-[var(--brand)] shrink-0">
-                {formatMoney(a.balance, curr, ctx.lang)}
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
+
+        <BottomSheet
+          open={cashMoreOpen}
+          title="عمليات الصناديق والبنوك"
+          onClose={() => setCashMoreOpen(false)}
+        >
+          <div className="space-y-2">
+            {ctx.can('ORV-075', 'view') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCashMoreOpen(false);
+                  ctx.go('ORV-075');
+                }}
+                className={`${btnSecondary} w-full justify-start`}
+              >
+                <span>كشف حركة الحساب التفصيلي</span>
+              </button>
+            )}
+            {ctx.can('ORV-076', 'view') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCashMoreOpen(false);
+                  ctx.go('ORV-076');
+                }}
+                className={`${btnSecondary} w-full justify-start`}
+              >
+                <span>التسوية البنكية</span>
+              </button>
+            )}
+          </div>
+        </BottomSheet>
 
         <div className={`${cardCls} p-4 space-y-3`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-bold text-[13px] text-[var(--text)]">كشف حركات الحساب ({selectedAccCode})</h3>
-            <select value={selectedAccCode} onChange={(e) => setSelectedAccCode(e.target.value)} className={`${inputCls} w-auto max-w-full sm:max-w-[320px]`}>
+            <select value={selectedAccCode} onChange={(e) => setSelectedAccCode(e.target.value)} className={`${inputCls} w-full`}>
               {accounts.map((a) => (
                 <option key={a.code} value={a.code}>{a.code} — {a.name_ar}</option>
               ))}
             </select>
           </div>
 
-          <div className="hidden md:block orvex-table-wrap">
-            <table className="orvex-table">
-              <thead>
-                <tr>
-                  <th>التاريخ</th>
-                  <th>المستند</th>
-                  <th>البيان</th>
-                  <th className="text-end">مدين (+)</th>
-                  <th className="text-end">دائن (-)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {ledgerRows.map((r) => (
-                  <tr key={r.key}>
-                    <td dir="ltr" className="font-mono-num text-[var(--text-muted)]">{formatDateAr(r.date, ctx.lang)}</td>
-                    <td className="font-mono-num font-bold text-[var(--brand)]">{r.code}</td>
-                    <td className="text-[var(--text)]">{r.memo}</td>
-                    <td className="text-end font-mono-num font-bold text-[var(--income)]">{r.debit > 0 ? `+${formatNum(r.debit)}` : '—'}</td>
-                    <td className="text-end font-mono-num font-bold text-[var(--expense)]">{r.credit > 0 ? `-${formatNum(r.credit)}` : '—'}</td>
-                  </tr>
-                ))}
-                {ledgerRows.length === 0 && (
-                  <tr>
-                    <td colSpan={5} className="text-center text-xs text-[var(--text-muted)] py-6">لا توجد حركات مسجلة على هذا الحساب.</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="md:hidden divide-y divide-[var(--border)]">
+          <div className="divide-y divide-[var(--border)]">
             {ledgerRows.map((r) => (
-              <div key={r.key} className="py-2.5 flex items-start justify-between gap-2.5">
+              <div key={r.key} className="py-2.5 flex items-center justify-between gap-2.5">
                 <div className="min-w-0">
-                  <div className="text-[13px] font-medium text-[var(--text)] leading-snug">{r.memo}</div>
-                  <div className="text-[11px] font-mono-num text-[var(--text-muted)] mt-0.5">
+                  <div className="text-[14.5px] font-bold text-[var(--text)] leading-snug truncate">{r.memo}</div>
+                  <div className="text-[12.5px] font-medium font-mono-num text-[var(--text-muted)] mt-0.5">
                     {r.code} · <span dir="ltr" className="inline-block">{formatDateAr(r.date, ctx.lang)}</span>
                   </div>
                 </div>
-                <div className="text-end font-mono-num text-xs shrink-0">
-                  {r.debit > 0 && <div className="text-[var(--income)] font-bold">+{formatNum(r.debit)}</div>}
-                  {r.credit > 0 && <div className="text-[var(--expense)] font-bold">-{formatNum(r.credit)}</div>}
+                <div className="text-end font-mono-num text-[14.5px] shrink-0">
+                  {r.debit > 0 && <div className="text-[var(--income)] font-extrabold">+{formatNum(r.debit)}</div>}
+                  {r.credit > 0 && <div className="text-[var(--expense)] font-extrabold">-{formatNum(r.credit)}</div>}
                 </div>
               </div>
             ))}
-            {ledgerRows.length === 0 && <div className="py-5 text-center text-xs text-[var(--text-muted)]">لا توجد حركات مسجلة على هذا الحساب.</div>}
+            {ledgerRows.length === 0 && <div className="py-5 text-center text-[14px] font-medium text-[var(--text-muted)]">لا توجد حركات مسجلة على هذا الحساب.</div>}
           </div>
         </div>
       </div>

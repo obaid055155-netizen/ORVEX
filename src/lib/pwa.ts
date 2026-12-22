@@ -10,6 +10,35 @@ let swRegistered = false;
 export function initPWA(): void {
   if (swRegistered || typeof window === 'undefined') return;
   swRegistered = true;
+
+  const isDev = Boolean((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV);
+  if (isDev) {
+    // Clean up any previously stuck dev service worker so previews always load fresh assets
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => {
+          regs.forEach((reg) => {
+            reg.unregister().catch(() => undefined);
+          });
+        })
+        .catch(() => undefined);
+    }
+    if ('caches' in window) {
+      window.caches
+        .keys()
+        .then((keys) => {
+          keys
+            .filter((k) => k.includes('workbox-precache'))
+            .forEach((k) => {
+              window.caches.delete(k).catch(() => undefined);
+            });
+        })
+        .catch(() => undefined);
+    }
+    return;
+  }
+
   try {
     registerSW({
       immediate: true,
@@ -18,7 +47,7 @@ export function initPWA(): void {
       },
     });
   } catch {
-    // Ignore dev-mode registration limitations
+    // Ignore registration limitations
   }
 }
 
@@ -41,14 +70,14 @@ export function usePWAInstall() {
   const [promptEvent, setPromptEvent] = useState<BeforeInstallPromptEvent | null>(null);
   const [installed, setInstalled] = useState(false);
 
-  const isIOS =
-    typeof navigator !== 'undefined' &&
-    /iPad|iPhone|iPod/.test(navigator.userAgent) &&
-    !(window as unknown as { MSStream?: unknown }).MSStream;
-
-  const isStandalone =
-    typeof window !== 'undefined' &&
-    (window.matchMedia('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone === true);
+  let isStandalone = false;
+  try {
+    isStandalone =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(display-mode: standalone)').matches);
+  } catch {
+    isStandalone = false;
+  }
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -79,7 +108,6 @@ export function usePWAInstall() {
   return {
     canPromptInstall: Boolean(promptEvent) && !installed && !isStandalone,
     installed: installed || isStandalone,
-    isIOS,
     install,
   };
 }

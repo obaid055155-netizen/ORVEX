@@ -138,6 +138,8 @@ export function buildOrvexProjectZip(rootDir: string): Buffer {
   const rootFiles = [
     'package.json',
     'package-lock.json',
+    'bun.lock',
+    '.env.example',
     'tsconfig.json',
     'vite.config.ts',
     'capacitor.config.ts',
@@ -157,38 +159,28 @@ export function buildOrvexProjectZip(rootDir: string): Buffer {
     walkDir(rootDir, folder, entries);
   }
 
-  const readme = `# ORVEX Unified Application | دليل تشغيل ومشاركة المشروع
+  const readme = `# ORVEX Mobile Application | دليل بناء تطبيق Android
 
-## 1. التشغيل المحلي (كمبيوتر / شبكة محلية للجوال والتابلت)
-1. تأكد من تثبيت **Node.js 20+**
-2. فك ضغط هذا الملف وافتح مجلد \`orvex-unified-app\`
-3. نفّذ الأوامر التالية:
-\`\`\`bash
-npm install
-npm run dev
-\`\`\`
-4. افتح المتصفح على: \`http://localhost:3000\`
-5. لفتح التطبيق من الجوال عبر نفس شبكة Wi-Fi: افتح عنوان جهازك المحلي مع المنفذ \`3000\`.
+ORVEX تطبيق مخصص حصرياً للهواتف الذكية (Android أولاً) بواجهة عربية من اليمين لليسار.
 
-## 2. التشغيل الإنتاجي
-\`\`\`bash
-npm run build
-npm start
-\`\`\`
-
-## 3. تثبيت كتطبيق PWA على الجوال والكمبيوتر
-- من متصفح Chrome أو Edge أو Safari (iOS): اختر **إضافة إلى الشاشة الرئيسية / Install App** بعد فتح الرابط.
-
-## 4. تجهيز حزمة Android (APK / AAB) للنشر على Google Play
+## 1. بناء وتجهيز حزمة Android (APK / AAB) للنشر على Google Play
 على جهاز مزود بـ Android Studio / Android SDK وJDK 17+:
 \`\`\`bash
+npm install
 npm run build
+npm install @capacitor/core @capacitor/cli @capacitor/android
 npx cap add android
 npx cap sync android
 cd android && ./gradlew assembleRelease bundleRelease
 \`\`\`
 - مخرج **APK**: \`android/app/build/outputs/apk/release/app-release.apk\`
 - مخرج **AAB (للمتجر)**: \`android/app/build/outputs/bundle/release/app-release.aab\`
+
+## 2. تشغيل الخادم المحلي للمعاينة على الجوال
+\`\`\`bash
+npm run dev
+\`\`\`
+افتح رابط جهازك المحلي على المنفذ \`3000\` من متصفح الهاتف.
 `;
   entries.push({ name: 'orvex-unified-app/README_RUN_AND_SHARE.md', data: Buffer.from(readme, 'utf8') });
 

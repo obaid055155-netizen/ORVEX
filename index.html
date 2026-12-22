@@ -11,14 +11,68 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="theme-color" content="#F1F6F4" />
     <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="apple-mobile-web-app-title" content="ORVEX" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="screen-orientation" content="portrait" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   </head>
-  <body>
-    <div id="root"></div>
+  <body style="margin:0;background:#ECF6F5;color:#0F2A2E;font-family:system-ui,-apple-system,sans-serif">
+    <div id="root">
+      <div id="orvex-boot" style="min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;background:#ECF6F5">
+        <div style="width:100%;max-width:340px;text-align:center">
+          <div style="width:52px;height:52px;border-radius:16px;background:linear-gradient(135deg,#0D6E6E,#168C87);color:#fff;font-weight:800;font-size:22px;display:inline-flex;align-items:center;justify-content:center;margin-bottom:14px">O</div>
+          <div style="font-size:17px;font-weight:800;color:#0F2A2E;margin-bottom:6px">ORVEX · أورفكس</div>
+          <div id="orvex-boot-msg" style="font-size:13px;color:#4B6B70;line-height:1.6">جاري فتح التطبيق...</div>
+          <button id="orvex-boot-retry" type="button" style="display:none;margin-top:16px;width:100%;min-height:46px;border:0;border-radius:12px;background:#0D6E6E;color:#fff;font-size:14px;font-weight:700;cursor:pointer">إعادة التحميل</button>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var btn = document.getElementById('orvex-boot-retry');
+        var msg = document.getElementById('orvex-boot-msg');
+        function cleanupAndReload() {
+          var jobs = [];
+          try {
+            if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+              jobs.push(navigator.serviceWorker.getRegistrations().then(function (regs) {
+                return Promise.all(regs.map(function (r) { return r.unregister(); }));
+              }));
+            }
+            if (window.caches && window.caches.keys) {
+              jobs.push(window.caches.keys().then(function (keys) {
+                return Promise.all(keys.map(function (k) { return window.caches.delete(k); }));
+              }));
+            }
+          } catch (e) {}
+          Promise.all(jobs).finally(function () {
+            try {
+              var u = new URL(window.location.href);
+              u.searchParams.set('_r', String(Date.now()));
+              window.location.replace(u.toString());
+            } catch (e) {
+              window.location.reload();
+            }
+          });
+        }
+        if (btn) btn.addEventListener('click', cleanupAndReload);
+        function showFallback(text) {
+          if (!document.getElementById('orvex-boot')) return;
+          if (msg) msg.textContent = text;
+          if (btn) btn.style.display = 'block';
+        }
+        window.addEventListener('error', function (ev) {
+          var isScript = ev && ev.target && ev.target.tagName === 'SCRIPT';
+          var isRuntime = ev && ev.target === window;
+          if (!isScript && !isRuntime) return;
+          showFallback('تعذر تحميل ملفات التطبيق مؤقتاً. اضغط إعادة التحميل لتنظيف الذاكرة المؤقتة.');
+        }, true);
+        window.addEventListener('unhandledrejection', function () {
+          showFallback('حدث تعارض مؤقت أثناء الفتح. اضغط إعادة التحميل.');
+        });
+        setTimeout(function () {
+          showFallback('التحميل يستغرق وقتاً أطول من المعتاد. اضغط إعادة التحميل إذا تأخر الفتح.');
+        }, 12000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

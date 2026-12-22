@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import type { AppCtx, DocRow } from '../lib/appTypes';
 import { formatInt, formatMoney, formatNum } from '../lib/i18n';
-import { Chip, EmptyState, FormattedMoneyValue, SectionTabs, cardCls, inputCls } from './UiPrimitives';
+import { Chip, EmptyState, FormattedMoneyValue, SectionTabs, cardCls, inputCls, listGroupCls } from './UiPrimitives';
 
 type ComparePreset = 'day' | 'week' | 'month' | 'custom';
 
@@ -696,8 +696,8 @@ export function SmartAnalyticsPanel({
               <BarChart3 className="w-4 h-4" />
             </span>
             <div className="min-w-0">
-              <h3 className="text-[12.5px] font-bold text-[var(--text)] truncate">منظومة المؤشرات المالية والتشغيلية</h3>
-              <p className="text-[10.5px] text-[var(--text-muted)] truncate">
+              <h3 className="text-[15px] font-extrabold text-[var(--text)] truncate">منظومة المؤشرات المالية والتشغيلية</h3>
+              <p className="text-[12.5px] font-medium text-[var(--text-muted)] truncate">
                 {ranges.labelA} مقابل {ranges.labelB} · أرقام فعلية من السجلات المرحلة
               </p>
             </div>
@@ -752,19 +752,19 @@ export function SmartAnalyticsPanel({
                 className="text-start rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/75 p-2.5 space-y-1 cursor-pointer active:border-[var(--brand)] transition-colors"
               >
                 <div className="flex items-center justify-between gap-1">
-                  <span className="text-[11px] font-semibold text-[var(--text-muted)] truncate">{ind.title}</span>
+                  <span className="text-[12.5px] font-semibold text-[var(--text-muted)] truncate">{ind.title}</span>
                   {ind.alertCount > 0 && (
                     <span className="w-2 h-2 rounded-full bg-[var(--expense)] shrink-0" aria-label="تنبيه" />
                   )}
                 </div>
                 <div className="text-[var(--text)]">
-                  <FormattedMoneyValue value={ind.mainValue} lang={ctx.lang} numberClassName="text-[14px] font-bold tabular-nums" />
+                  <FormattedMoneyValue value={ind.mainValue} lang={ctx.lang} numberClassName="text-[16px] font-extrabold tabular-nums" />
                 </div>
-                <div className="flex items-center justify-between gap-1 text-[10px]">
-                  <span className="text-[var(--text-muted)] truncate">{ind.sourceLabel}</span>
+                <div className="flex items-center justify-between gap-1 text-[12px]">
+                  <span className="text-[var(--text-muted)] font-medium truncate">{ind.sourceLabel}</span>
                   {delta !== null && (
                     <span className={`inline-flex items-center gap-0.5 font-bold tabular-nums shrink-0 ${good ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`}>
-                      {delta >= 0 ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
+                      {delta >= 0 ? <ArrowUpRight className="w-3.5 h-3.5" /> : <ArrowDownRight className="w-3.5 h-3.5" />}
                       {formatNum(Math.abs(delta), 0)}%
                     </span>
                   )}
@@ -788,164 +788,164 @@ export function SmartAnalyticsPanel({
 
       {/* Expandable 11-Domain Indicators Hub (Full View) */}
       {!compact && (
-        <div className="space-y-2">
+        <div className="space-y-3">
           <div className="flex items-center justify-between px-1">
-            <span className="text-[12px] font-bold text-[var(--text)]">تفاصيل المؤشرات حسب القسم ({indicators.length})</span>
-            <span className="text-[10.5px] text-[var(--text-muted)]">اضغط على القسم لفتح التفاصيل</span>
+            <span className="text-[14.5px] font-extrabold text-[var(--text)]">تفاصيل المؤشرات حسب القسم ({indicators.length})</span>
+            <span className="text-[12.5px] font-medium text-[var(--text-muted)]">اضغط لفتح التفاصيل</span>
           </div>
 
-          {indicators.map((ind) => {
-            const Icon = ind.icon;
-            const isOpen = expandedDomain === ind.id;
-            const delta = ind.prevNum !== undefined ? calcDeltaPct(ind.mainNum, ind.prevNum) : null;
-            const good = delta === null ? true : ind.invertDelta ? delta <= 0 : delta >= 0;
+          <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
+            {indicators.map((ind) => {
+              const Icon = ind.icon;
+              const isOpen = expandedDomain === ind.id;
+              const delta = ind.prevNum !== undefined ? calcDeltaPct(ind.mainNum, ind.prevNum) : null;
+              const good = delta === null ? true : ind.invertDelta ? delta <= 0 : delta >= 0;
 
-            return (
-              <div key={ind.id} className={`${cardCls} overflow-hidden transition-colors ${isOpen ? 'border-[var(--brand)]/50' : ''}`}>
-                <button
-                  type="button"
-                  onClick={() => setExpandedDomain((prev) => (prev === ind.id ? null : ind.id))}
-                  className="w-full p-3 flex items-center justify-between gap-2.5 text-start cursor-pointer"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className={`w-9 h-9 rounded-[var(--r-sm)] inline-flex items-center justify-center shrink-0 ${
-                        ind.tone === 'income'
-                          ? 'bg-[var(--success-soft)] text-[var(--income)]'
-                          : ind.tone === 'expense'
-                            ? 'bg-[var(--error-soft)] text-[var(--expense)]'
-                            : ind.tone === 'warning'
-                              ? 'bg-[var(--warning-soft)] text-[var(--warning)]'
-                              : ind.tone === 'neutral'
-                                ? 'bg-[var(--surface-2)] text-[var(--text-muted)]'
-                                : 'bg-[var(--brand-soft)] text-[var(--brand)]'
-                      }`}
-                    >
-                      <Icon className="w-4 h-4" />
-                    </span>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[13px] font-bold text-[var(--text)] truncate">{ind.title}</span>
-                        <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--text-muted)] font-semibold shrink-0">
-                          {ind.sourceLabel}
-                        </span>
-                      </div>
-                      <div className={`text-[10.5px] truncate mt-0.5 ${ind.alertCount > 0 ? 'text-[var(--expense)] font-semibold' : 'text-[var(--text-muted)]'}`}>
-                        {ind.alertText}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div className="text-end">
-                      <div className="text-[13px] font-bold tabular-nums text-[var(--text)]">{ind.mainValue}</div>
-                      {delta !== null ? (
-                        <div className={`inline-flex items-center gap-0.5 text-[10px] font-bold tabular-nums ${good ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`}>
-                          {delta >= 0 ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
-                          <span>{formatNum(Math.abs(delta), 0)}%</span>
-                        </div>
-                      ) : (
-                        <div className="text-[10px] text-[var(--text-muted)]">{ind.mainLabel.split('(')[0].trim()}</div>
-                      )}
-                    </div>
-                    <ChevronDown className={`w-4 h-4 text-[var(--text-muted)] transition-transform ${isOpen ? 'rotate-180' : ''}`} />
-                  </div>
-                </button>
-
-                {isOpen && (
-                  <div className="px-3 pb-3 pt-1 border-t border-[var(--border)] bg-[var(--surface-2)]/35 space-y-2.5">
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="rounded-[var(--r-sm)] bg-[var(--surface)] border border-[var(--border)] p-2">
-                        <div className="text-[10px] text-[var(--text-muted)]">{ind.paidLabel}</div>
-                        <div className="text-[12px] font-bold tabular-nums text-[var(--income)] mt-0.5">{ind.paidValue}</div>
-                      </div>
-                      <div className="rounded-[var(--r-sm)] bg-[var(--surface)] border border-[var(--border)] p-2">
-                        <div className="text-[10px] text-[var(--text-muted)]">{ind.dueLabel}</div>
-                        <div className={`text-[12px] font-bold tabular-nums mt-0.5 ${ind.alertCount > 0 ? 'text-[var(--expense)]' : 'text-[var(--brand)]'}`}>
-                          {ind.dueValue}
-                        </div>
-                      </div>
-                    </div>
-
-                    {ind.extraRows.length > 0 && (
-                      <div className="rounded-[var(--r-sm)] bg-[var(--surface)] border border-[var(--border)] divide-y divide-[var(--border)]">
-                        {ind.extraRows.map((row, idx) => (
-                          <div key={idx} className="px-2.5 py-2 flex items-center justify-between gap-2 text-[11.5px]">
-                            <span className="text-[var(--text-muted)]">{row.label}</span>
-                            <span
-                              className={`font-bold tabular-nums ${
-                                row.tone === 'expense'
-                                  ? 'text-[var(--expense)]'
-                                  : row.tone === 'warning'
-                                    ? 'text-[var(--warning)]'
-                                    : row.tone === 'income'
-                                      ? 'text-[var(--income)]'
-                                      : 'text-[var(--text)]'
-                              }`}
-                            >
-                              {row.value}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    <div className="flex items-center gap-2 pt-0.5">
-                      <button
-                        type="button"
-                        onClick={() => ctx.go(ind.primaryScreen)}
-                        className="flex-1 min-h-[38px] rounded-[var(--r-sm)] orvex-pri-grad text-[12px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+              return (
+                <div key={ind.id} className={isOpen ? 'bg-[var(--surface-2)]/30' : ''}>
+                  <button
+                    type="button"
+                    onClick={() => setExpandedDomain((prev) => (prev === ind.id ? null : ind.id))}
+                    className="w-full px-3.5 py-3 flex items-center justify-between gap-2.5 text-start cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`w-9 h-9 rounded-[var(--r-sm)] inline-flex items-center justify-center shrink-0 ${
+                          ind.tone === 'income'
+                            ? 'bg-[var(--success-soft)] text-[var(--income)]'
+                            : ind.tone === 'expense'
+                              ? 'bg-[var(--error-soft)] text-[var(--expense)]'
+                              : ind.tone === 'warning'
+                                ? 'bg-[var(--warning-soft)] text-[var(--warning)]'
+                                : ind.tone === 'neutral'
+                                  ? 'bg-[var(--surface-2)] text-[var(--text-muted)]'
+                                  : 'bg-[var(--brand-soft)] text-[var(--brand)]'
+                        }`}
                       >
-                        <span>{ind.primaryActionLabel}</span>
-                        <ChevronLeft className="w-3.5 h-3.5" />
-                      </button>
-                      {ind.secondaryScreen && ind.secondaryActionLabel && ctx.can(ind.secondaryScreen, 'view') && (
+                        <Icon className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[15px] font-bold text-[var(--text)] truncate">{ind.title}</span>
+                          <span className="text-[12px] text-[var(--text-muted)] font-semibold shrink-0">· {ind.sourceLabel}</span>
+                        </div>
+                        <div className={`text-[12.5px] font-medium truncate mt-0.5 ${ind.alertCount > 0 ? 'text-[var(--expense)] font-semibold' : 'text-[var(--text-muted)]'}`}>
+                          {ind.alertText}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="text-end">
+                        <div className="text-[15px] font-extrabold tabular-nums text-[var(--text)]">{ind.mainValue}</div>
+                        {delta !== null ? (
+                          <div className={`inline-flex items-center gap-0.5 text-[12px] font-bold tabular-nums ${good ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`}>
+                            {delta >= 0 ? <ArrowUpRight className="w-3.5 h-3.5" /> : <ArrowDownRight className="w-3.5 h-3.5" />}
+                            <span>{formatNum(Math.abs(delta), 0)}%</span>
+                          </div>
+                        ) : (
+                          <div className="text-[12px] font-medium text-[var(--text-muted)]">{ind.mainLabel.split('(')[0].trim()}</div>
+                        )}
+                      </div>
+                      <ChevronDown className={`w-4 h-4 text-[var(--text-muted)] transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+                    </div>
+                  </button>
+
+                  {isOpen && (
+                    <div className="px-3.5 pb-3 pt-1.5 border-t border-[var(--border)] space-y-2.5">
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="rounded-[var(--r-sm)] bg-[var(--surface)] border border-[var(--border)] p-2.5">
+                          <div className="text-[12px] font-semibold text-[var(--text-muted)]">{ind.paidLabel}</div>
+                          <div className="text-[14px] font-extrabold tabular-nums text-[var(--income)] mt-0.5">{ind.paidValue}</div>
+                        </div>
+                        <div className="rounded-[var(--r-sm)] bg-[var(--surface)] border border-[var(--border)] p-2.5">
+                          <div className="text-[12px] font-semibold text-[var(--text-muted)]">{ind.dueLabel}</div>
+                          <div className={`text-[14px] font-extrabold tabular-nums mt-0.5 ${ind.alertCount > 0 ? 'text-[var(--expense)]' : 'text-[var(--brand)]'}`}>
+                            {ind.dueValue}
+                          </div>
+                        </div>
+                      </div>
+
+                      {ind.extraRows.length > 0 && (
+                        <div className="rounded-[var(--r-sm)] bg-[var(--surface)] border border-[var(--border)] divide-y divide-[var(--border)]">
+                          {ind.extraRows.map((row, idx) => (
+                            <div key={idx} className="px-3 py-2 flex items-center justify-between gap-2 text-[13px]">
+                              <span className="text-[var(--text-muted)] font-medium">{row.label}</span>
+                              <span
+                                className={`font-bold tabular-nums ${
+                                  row.tone === 'expense'
+                                    ? 'text-[var(--expense)]'
+                                    : row.tone === 'warning'
+                                      ? 'text-[var(--warning)]'
+                                      : row.tone === 'income'
+                                        ? 'text-[var(--income)]'
+                                        : 'text-[var(--text)]'
+                                }`}
+                              >
+                                {row.value}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-2 pt-0.5">
                         <button
                           type="button"
-                          onClick={() => ctx.go(ind.secondaryScreen!)}
-                          className="min-h-[38px] px-3 rounded-[var(--r-sm)] bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] text-[11.5px] font-semibold cursor-pointer"
+                          onClick={() => ctx.go(ind.primaryScreen)}
+                          className="flex-1 min-h-[42px] rounded-[var(--r-sm)] orvex-pri-grad text-[13.5px] font-bold flex items-center justify-center gap-1 cursor-pointer"
                         >
-                          {ind.secondaryActionLabel}
+                          <span>{ind.primaryActionLabel}</span>
+                          <ChevronLeft className="w-4 h-4" />
                         </button>
-                      )}
+                        {ind.secondaryScreen && ind.secondaryActionLabel && ctx.can(ind.secondaryScreen, 'view') && (
+                          <button
+                            type="button"
+                            onClick={() => ctx.go(ind.secondaryScreen!)}
+                            className="min-h-[42px] px-3.5 rounded-[var(--r-sm)] bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] text-[13px] font-semibold cursor-pointer"
+                          >
+                            {ind.secondaryActionLabel}
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
+                  )}
+                </div>
+              );
+            })}
+          </div>
 
           {/* Top Profitable Items (Actual Posted Sales 30d) */}
           {(canSales || canInventory) && itemInsights.topProfit.length > 0 && (
-            <div className={`${cardCls} p-3 space-y-2`}>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-xs font-bold text-[var(--text)]">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between px-1">
+                <div className="flex items-center gap-2 text-[14.5px] font-extrabold text-[var(--text)]">
                   <TrendingUp className="w-4 h-4 text-[var(--income)]" />
-                  <span>الأصناف الأعلى مساهمة في المبيعات (30 يوماً)</span>
+                  <span>الأصناف الأعلى مبيعاً (30 يوماً)</span>
                 </div>
                 <Chip tone="income" label={`${itemInsights.topProfit.length} أصناف`} />
               </div>
-              <div className="space-y-1.5">
+              <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
                 {itemInsights.topProfit.map((entry, idx) => (
                   <button
                     key={entry.item.id}
                     type="button"
                     onClick={() => ctx.go('ORV-044', { itemId: entry.item.id })}
-                    className="w-full rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/60 p-2.5 flex items-center justify-between gap-2 text-start cursor-pointer"
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-start cursor-pointer hover:bg-[var(--surface-2)]/40"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs font-bold text-[var(--text)] truncate">
+                      <div className="text-[14.5px] font-bold text-[var(--text)] truncate">
                         {idx + 1}. {entry.item.name}
                       </div>
-                      <div className="text-[11px] text-[var(--text-muted)]">
+                      <div className="text-[12.5px] font-medium text-[var(--text-muted)]">
                         مباع: {formatNum(entry.qty, 0)} · مبيعات: {formatMoney(entry.revenue, currency, ctx.lang)}
                       </div>
                     </div>
                     <div className="text-end shrink-0">
-                      <div className="text-xs font-bold tabular-nums text-[var(--income)]">
+                      <div className="text-[14.5px] font-extrabold tabular-nums text-[var(--income)]">
                         +{formatMoney(entry.profit, currency, ctx.lang)}
                       </div>
-                      <div className="text-[10px] text-[var(--text-muted)]">فرق السعر/التكلفة</div>
+                      <div className="text-[12px] font-medium text-[var(--text-muted)]">الهامش</div>
                     </div>
                   </button>
                 ))}
@@ -955,29 +955,29 @@ export function SmartAnalyticsPanel({
 
           {/* Stagnant Stock */}
           {canInventory && itemInsights.stagnant.length > 0 && (
-            <div className={`${cardCls} p-3 space-y-2`}>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-xs font-bold text-[var(--text)]">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between px-1">
+                <div className="flex items-center gap-2 text-[14.5px] font-extrabold text-[var(--text)]">
                   <PackageX className="w-4 h-4 text-[var(--warning)]" />
                   <span>المخزون بطيء الحركة (30 يوماً)</span>
                 </div>
                 <Chip tone="warning" label={`${itemInsights.stagnant.length}`} />
               </div>
-              <div className="space-y-1.5">
+              <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
                 {itemInsights.stagnant.map((entry) => (
                   <button
                     key={entry.item.id}
                     type="button"
                     onClick={() => ctx.go('ORV-044', { itemId: entry.item.id })}
-                    className="w-full rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/60 p-2.5 flex items-center justify-between gap-2 text-start cursor-pointer"
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-start cursor-pointer hover:bg-[var(--surface-2)]/40"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs font-bold text-[var(--text)] truncate">{entry.item.name}</div>
-                      <div className="text-[11px] text-[var(--text-muted)]">
+                      <div className="text-[14.5px] font-bold text-[var(--text)] truncate">{entry.item.name}</div>
+                      <div className="text-[12.5px] font-medium text-[var(--text-muted)]">
                         بالمخزون: {formatNum(entry.item.whQty, 0)} · مباع: {formatNum(entry.soldQty30d, 0)}
                       </div>
                     </div>
-                    <div className="text-xs font-bold tabular-nums text-[var(--warning)] shrink-0">
+                    <div className="text-[14.5px] font-extrabold tabular-nums text-[var(--warning)] shrink-0">
                       {formatMoney(entry.stockVal, currency, ctx.lang)}
                     </div>
                   </button>
@@ -988,12 +988,12 @@ export function SmartAnalyticsPanel({
 
           {/* Overdue Alerts Summary (Customers & Suppliers) */}
           {(canCustomers || canSuppliers) && (
-            <div className={`${cardCls} p-3 space-y-2`}>
-              <div className="flex items-center gap-2 text-xs font-bold text-[var(--text)]">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2 px-1 text-[14.5px] font-extrabold text-[var(--text)]">
                 <AlertTriangle className="w-4 h-4 text-[var(--expense)]" />
                 <span>أعلى الأرصدة المستحقة للمتابعة</span>
               </div>
-              <div className="space-y-1.5">
+              <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
                 {ctx.parties
                   .filter((p) => (p.type === 'customer' ? canCustomers : canSuppliers) && p.balance > 0.01)
                   .sort((a, b) => b.balance - a.balance)
@@ -1003,15 +1003,15 @@ export function SmartAnalyticsPanel({
                       key={p.id}
                       type="button"
                       onClick={() => ctx.go(p.type === 'supplier' ? 'ORV-033' : 'ORV-025', { partyId: p.id })}
-                      className="w-full rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/60 p-2.5 flex items-center justify-between gap-2 text-start cursor-pointer"
+                      className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-start cursor-pointer hover:bg-[var(--surface-2)]/40"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-bold text-[var(--text)] truncate">{p.shop_name || p.name}</div>
-                        <div className="text-[10.5px] text-[var(--text-muted)]">
+                        <div className="text-[14.5px] font-bold text-[var(--text)] truncate">{p.shop_name || p.name}</div>
+                        <div className="text-[12.5px] font-medium text-[var(--text-muted)]">
                           {p.type === 'supplier' ? 'مورد مستحق له' : 'عميل عليه رصيد'} · {p.phone || 'بدون هاتف'}
                         </div>
                       </div>
-                      <div className={`text-xs font-bold tabular-nums shrink-0 ${p.type === 'supplier' ? 'text-[var(--warning)]' : 'text-[var(--expense)]'}`}>
+                      <div className={`text-[14.5px] font-extrabold tabular-nums shrink-0 ${p.type === 'supplier' ? 'text-[var(--warning)]' : 'text-[var(--expense)]'}`}>
                         {formatMoney(p.balance, currency, ctx.lang)}
                       </div>
                     </button>
@@ -1020,10 +1020,10 @@ export function SmartAnalyticsPanel({
             </div>
           )}
 
-          {/* Unused icon check avoided — subtle note on data fidelity */}
-          <div className="px-2 py-1 text-[10.5px] text-[var(--text-muted)] flex items-center gap-1.5">
-            <Briefcase className="w-3.5 h-3.5 shrink-0" />
-            <span>جميع القيم أعلاه مستخرجة مباشرة من القيود الدفترية والمستندات المرحلة فقط دون أي تقديرات عشوائية.</span>
+          {/* Subtle note on data fidelity */}
+          <div className="px-2 py-1 text-[12.5px] font-medium text-[var(--text-muted)] flex items-center gap-1.5">
+            <Briefcase className="w-4 h-4 shrink-0" />
+            <span>جميع القيم أعلاه مستخرجة مباشرة من القيود الدفترية والمستندات المرحلة فقط.</span>
           </div>
         </div>
       )}

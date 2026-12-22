@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Calculator,
-  Camera,
+  ChevronDown,
   ChevronLeft,
   Grid2x2,
   MapPin,
@@ -13,6 +13,7 @@ import {
   ScanBarcode,
   Search,
   Trash2,
+  User,
   Wallet,
   X,
   XCircle,
@@ -68,6 +69,10 @@ interface SalesInvoiceScreenProps {
 
 function round2(n: number): number {
   return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function fmtCleanNum(n: number): string {
+  return String(round2(n));
 }
 
 function resolveLineName(l: SalesDraftLine, items: ItemRow[]): string {
@@ -132,6 +137,8 @@ export function SalesInvoiceScreen({
   const [paidInputStr, setPaidInputStr] = useState<string>('0');
   const [customerSearch, setCustomerSearch] = useState('');
   const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
+  const [partyPickerOpen, setPartyPickerOpen] = useState(false);
+  const [partyPickerSearch, setPartyPickerSearch] = useState('');
   const [locLoading, setLocLoading] = useState(false);
 
   // Item Edit modal state (Screenshot 7)
@@ -148,6 +155,17 @@ export function SalesInvoiceScreen({
     () => ctx.parties.filter((p) => p.type === (isPurchase ? 'supplier' : 'customer')),
     [ctx.parties, isPurchase],
   );
+  const selectedParty = useMemo(() => parties.find((p) => p.id === partyId) || null, [parties, partyId]);
+  const quickPickerParties = useMemo(() => {
+    const q = partyPickerSearch.trim().toLowerCase();
+    if (!q) return parties;
+    return parties.filter(
+      (p) =>
+        (p.name || '').toLowerCase().includes(q) ||
+        (p.shop_name || '').toLowerCase().includes(q) ||
+        (p.phone || '').includes(q),
+    );
+  }, [parties, partyPickerSearch]);
 
   // Sequential invoice number
   const invoiceNumberLabel = useMemo(() => {
@@ -735,26 +753,42 @@ export function SalesInvoiceScreen({
           </button>
         </div>
 
-        {/* Invoice Number Split Bar */}
-        <div dir="rtl" className="grid grid-cols-12 items-center gap-2 px-2.5 py-2 bg-[var(--surface-2)] border-t border-[var(--bd)]">
-          <div className="col-span-5 text-center text-[13.5px] font-bold text-[var(--tx)]">
-            رقم الفاتورة
+        {/* Compact Invoice Number + Instant Party Picker Split Bar */}
+        <div dir="rtl" className="flex items-center gap-2 px-2.5 py-2 bg-[var(--surface-2)] border-t border-[var(--bd)]">
+          <div className="h-9 px-2.5 rounded-[var(--r-sm)] bg-[var(--card)] border border-[var(--bd)] inline-flex items-center gap-1 text-[12.5px] font-bold text-[var(--pri)] tabular-nums shrink-0">
+            <span className="text-[var(--mu)] font-semibold">#</span>
+            <span>{invoiceNumberLabel}</span>
           </div>
-          <div className="col-span-7">
-            <div className="h-9 px-3 rounded-[var(--r-sm)] bg-[var(--card)] border border-[var(--border-strong)] flex items-center justify-center font-bold text-[15px] text-[var(--pri)] tabular-nums shadow-xs">
-              {invoiceNumberLabel}
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setPartyPickerSearch('');
+              setPartyPickerOpen(true);
+            }}
+            className={`flex-1 min-w-0 h-9 px-3 rounded-[var(--r-sm)] border flex items-center justify-between gap-2 text-[12.5px] font-bold cursor-pointer transition-colors ${
+              selectedParty
+                ? 'bg-[var(--primary-soft)] border-[var(--pri)]/45 text-[var(--pri)]'
+                : 'bg-[var(--card)] border-[var(--border-strong)] text-[var(--tx)]'
+            }`}
+          >
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <User className="w-3.5 h-3.5 shrink-0 opacity-80" />
+              <span className="truncate">
+                {selectedParty ? selectedParty.shop_name || selectedParty.name : isPurchase ? 'مورد نقدي (اختر)' : 'عميل نقدي (اختر)'}
+              </span>
+            </span>
+            <ChevronDown className="w-4 h-4 shrink-0 opacity-70" />
+          </button>
         </div>
 
         {/* ==================== 2. QUICK TOOLBAR & SEARCH ROW (RTL) ==================== */}
-        <div dir="rtl" className="px-2 py-2 bg-[var(--card)] border-t border-[var(--bd)] flex items-center gap-1.5">
+        <div dir="rtl" className="px-2.5 py-2 bg-[var(--card)] border-t border-[var(--bd)] flex items-center gap-1.5">
           {/* 1. Barcode Camera Scan */}
           <button
             type="button"
             aria-label="مسح الباركود بالكاميرا"
             onClick={() => setCamOpen(true)}
-            className="w-10 h-10 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] active:border-[var(--pri)] active:bg-[var(--primary-soft)] inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+            className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-[12px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] active:border-[var(--pri)] active:bg-[var(--primary-soft)] inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
           >
             <ScanBarcode className="w-5 h-5" />
           </button>
@@ -768,7 +802,7 @@ export function SalesInvoiceScreen({
               setPickerCatId('all');
               setItemPickerOpen(true);
             }}
-            className="w-10 h-10 rounded-[var(--r-sm)] bg-[var(--accent-soft)] border border-[var(--accent)]/30 text-[var(--accent)] active:scale-95 inline-flex items-center justify-center shrink-0 cursor-pointer transition-transform"
+            className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-[12px] bg-[var(--accent-soft)] border border-[var(--accent)]/30 text-[var(--accent)] active:scale-95 inline-flex items-center justify-center shrink-0 cursor-pointer transition-transform"
           >
             <BookOpen className="w-5 h-5" />
           </button>
@@ -788,22 +822,22 @@ export function SalesInvoiceScreen({
                 }
               }}
               placeholder="ابحث عن منتج أو استخدم الكاميرا"
-              className="w-full h-10 px-2.5 bg-[var(--surface-2)]/65 border-b-2 border-[var(--pri)] rounded-t-[var(--r-xs)] text-[12.5px] text-[var(--tx)] placeholder:text-[var(--mu)] focus:outline-none focus:bg-[var(--card)] transition-colors"
+              className="w-full h-11 px-3 bg-[var(--surface-2)]/80 border-b-2 border-[var(--pri)] rounded-t-[10px] text-[13px] text-[var(--tx)] placeholder:text-[var(--mu)] focus:outline-none focus:bg-[var(--card)] transition-colors"
             />
             {searchQuery && (
               <button
                 type="button"
                 aria-label="مسح البحث"
                 onClick={() => setSearchQuery('')}
-                className="w-6 h-6 inline-flex items-center justify-center text-[var(--mu)] absolute left-1.5 top-2 cursor-pointer"
+                className="w-7 h-7 inline-flex items-center justify-center text-[var(--mu)] absolute left-1.5 top-2 cursor-pointer"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4" />
               </button>
             )}
 
             {/* Instant Dropdown Results */}
             {searchFocused && searchQuery.trim().length > 0 && (
-              <div className="absolute top-[42px] inset-x-0 z-40 rounded-[var(--r-control)] bg-[var(--card)] border border-[var(--border-strong)] shadow-[var(--shadow-drawer)] max-h-[260px] overflow-y-auto divide-y divide-[var(--bd)]">
+              <div className="absolute top-[46px] inset-x-0 z-40 rounded-[var(--r-control)] bg-[var(--card)] border border-[var(--border-strong)] shadow-[var(--shadow-drawer)] max-h-[260px] overflow-y-auto divide-y divide-[var(--bd)]">
                 {searchMatches.map((it) => (
                   <button
                     key={it.id}
@@ -812,21 +846,21 @@ export function SalesInvoiceScreen({
                       e.preventDefault();
                       addItem(it);
                     }}
-                    className="w-full px-3 py-2.5 text-start flex items-center justify-between gap-2 active:bg-[var(--primary-soft)] cursor-pointer"
+                    className="w-full min-h-[48px] px-3.5 py-2.5 text-start flex items-center justify-between gap-2 active:bg-[var(--primary-soft)] cursor-pointer"
                   >
                     <div className="min-w-0">
-                      <div className="text-[13px] font-bold text-[var(--tx)] truncate">{it.name}</div>
-                      <div className="text-[10.5px] text-[var(--mu)] tabular-nums truncate">
+                      <div className="text-[14px] font-bold text-[var(--tx)] truncate">{it.name}</div>
+                      <div className="text-[12px] font-medium text-[var(--mu)] tabular-nums truncate">
                         {it.barcode || it.sku || 'بدون باركود'} · متاح: {formatNum(it.stockQty)}
                       </div>
                     </div>
-                    <div className="text-[12.5px] font-bold text-[var(--pri)] tabular-nums shrink-0">
+                    <div className="text-[14px] font-extrabold text-[var(--pri)] tabular-nums shrink-0">
                       {formatNum(isPurchase ? it.cost : it.price)} {currencyLabel}
                     </div>
                   </button>
                 ))}
                 {searchMatches.length === 0 && (
-                  <div className="px-3 py-3 text-center text-[12px] text-[var(--mu)]">
+                  <div className="px-3 py-3 text-center text-[13px] font-medium text-[var(--mu)]">
                     لا توجد أصناف مطابقة
                   </div>
                 )}
@@ -839,7 +873,7 @@ export function SalesInvoiceScreen({
             type="button"
             aria-label="تحديد الكمية السريع"
             onClick={openQtyPad}
-            className={`relative w-10 h-10 rounded-[var(--r-sm)] border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+            className={`relative w-11 h-11 min-w-[44px] min-h-[44px] rounded-[12px] border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
               pendingQty !== 1
                 ? 'bg-[var(--primary-soft)] border-[var(--pri)] text-[var(--pri)]'
                 : 'bg-[var(--surface-2)] border-[var(--bd)] text-[var(--tx)] active:border-[var(--pri)]'
@@ -847,7 +881,7 @@ export function SalesInvoiceScreen({
           >
             <Grid2x2 className="w-5 h-5" />
             {pendingQty !== 1 && (
-              <span className="absolute -top-1.5 -left-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--pri)] text-[var(--onpri)] text-[10px] font-bold tabular-nums flex items-center justify-center">
+              <span className="absolute -top-1.5 -left-1.5 min-w-[19px] h-[19px] px-1 rounded-full bg-[var(--pri)] text-[var(--onpri)] text-[10.5px] font-bold tabular-nums flex items-center justify-center shadow-sm">
                 {pendingQty}
               </span>
             )}
@@ -857,7 +891,7 @@ export function SalesInvoiceScreen({
           <button
             type="button"
             onClick={openCheckout}
-            className="h-10 px-3 rounded-[var(--r-sm)] orvex-pri-grad text-[13px] font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95 transition-transform shadow-[var(--shadow-button)]"
+            className="h-11 px-3.5 rounded-[12px] orvex-pri-grad text-[13.5px] font-extrabold inline-flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95 transition-transform shadow-[var(--shadow-button)]"
           >
             <Wallet className="w-4 h-4 shrink-0" />
             <span>حاسب</span>
@@ -867,7 +901,7 @@ export function SalesInvoiceScreen({
         {/* Table Column Header */}
         <div
           dir="rtl"
-          className="grid grid-cols-[minmax(0,1fr)_58px_48px_64px_30px] gap-1 px-2 py-2 bg-[var(--surface-2)] border-t border-[var(--bd)] text-[11.5px] font-bold text-[var(--mu)] items-center"
+          className="grid grid-cols-[minmax(0,1fr)_58px_48px_64px_30px] gap-1 px-2 py-2 bg-[var(--surface-2)] border-t border-[var(--bd)] text-[12.5px] font-bold text-[var(--mu)] items-center"
         >
           <div className="text-start pe-1">المنتج</div>
           <div className="text-center">السعر</div>
@@ -901,32 +935,32 @@ export function SalesInvoiceScreen({
             >
               {/* المنتج + الباركود + ملاحظة السطر */}
               <div className="min-w-0 pe-1">
-                <div className="text-[10.5px] text-[var(--mu)] tabular-nums truncate leading-tight">
+                <div className="text-[12px] font-medium text-[var(--mu)] tabular-nums truncate leading-tight">
                   ({idx + 1}) {itemBarcode || '—'}
                 </div>
-                <div className="text-[13px] font-bold text-[var(--tx)] leading-snug truncate mt-0.5">
+                <div className="text-[14px] font-bold text-[var(--tx)] leading-snug truncate mt-0.5">
                   {itemName}
                 </div>
                 {l.note && (
-                  <div className="text-[10.5px] font-medium text-[var(--pri)] truncate mt-0.5">
+                  <div className="text-[12px] font-semibold text-[var(--pri)] truncate mt-0.5">
                     {l.note}
                   </div>
                 )}
               </div>
 
               {/* السعر */}
-              <div className="h-9 rounded-[var(--r-xs)] border border-[var(--bd)] bg-[var(--surface-2)]/70 flex items-center justify-center text-[12px] font-semibold tabular-nums text-[var(--tx)]">
-                {round2(l.price).toFixed(1)}
+              <div className="h-9 rounded-[var(--r-xs)] border border-[var(--bd)] bg-[var(--surface-2)]/70 flex items-center justify-center text-[13px] font-bold tabular-nums text-[var(--tx)]">
+                {fmtCleanNum(l.price)}
               </div>
 
               {/* الكمية */}
-              <div className="h-9 rounded-[var(--r-xs)] border border-[var(--bd)] bg-[var(--surface-2)]/70 flex items-center justify-center text-[12px] font-semibold tabular-nums text-[var(--tx)]">
-                {round2(l.qty).toFixed(1)}
+              <div className="h-9 rounded-[var(--r-xs)] border border-[var(--bd)] bg-[var(--surface-2)]/70 flex items-center justify-center text-[13px] font-bold tabular-nums text-[var(--tx)]">
+                {fmtCleanNum(l.qty)}
               </div>
 
               {/* الإجمالي */}
-              <div className="h-9 rounded-[var(--r-xs)] border border-[var(--pri)]/25 bg-[var(--primary-soft)] flex items-center justify-center text-[12px] font-bold tabular-nums text-[var(--pri)]">
-                {rowNet.toFixed(1)}
+              <div className="h-9 rounded-[var(--r-xs)] border border-[var(--pri)]/25 bg-[var(--primary-soft)] flex items-center justify-center text-[13px] font-extrabold tabular-nums text-[var(--pri)]">
+                {fmtCleanNum(rowNet)}
               </div>
 
               {/* حذف السطر */}
@@ -961,20 +995,20 @@ export function SalesInvoiceScreen({
       {/* ==================== 4. FIXED BOTTOM TOTALS BAR + TAFQEET ==================== */}
       <footer
         dir="rtl"
-        className="fixed bottom-0 inset-x-0 z-30 max-w-[460px] mx-auto bg-[var(--card)] border-t border-[var(--border-strong)] shadow-[var(--shadow-sheet)] pb-[max(0.35rem,env(safe-area-inset-bottom))]"
+        className="fixed bottom-0 inset-x-0 z-30 max-w-[460px] mx-auto bg-[var(--card)]/98 backdrop-blur-md border-t border-[var(--border-strong)] shadow-[var(--shadow-sheet)] pb-[max(0.5rem,env(safe-area-inset-bottom))]"
       >
-        <div className="px-2.5 py-2 flex items-center justify-between gap-2">
+        <div className="px-3 py-2 flex items-center justify-between gap-2.5">
           {/* Right: الإجمالي + TAX + Keypad icon separated cleanly (zero overlap) */}
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               aria-label="لوحة الأرقام والكمية"
               onClick={openQtyPad}
-              className="w-8 h-8 rounded-[var(--r-xs)] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--pri)] inline-flex items-center justify-center active:bg-[var(--primary-soft)] cursor-pointer shrink-0"
+              className="w-9 h-9 rounded-[10px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--pri)] inline-flex items-center justify-center active:bg-[var(--primary-soft)] cursor-pointer shrink-0 transition-colors"
             >
-              <Calculator className="w-4 h-4" />
+              <Calculator className="w-4.5 h-4.5" />
             </button>
-            <div className="text-[11px] font-bold text-[var(--tx)] leading-tight whitespace-nowrap">
+            <div className="text-[12.5px] font-bold text-[var(--tx)] leading-tight whitespace-nowrap">
               {effectiveTaxRate > 0 ? 'الإجمالي + TAX' : 'الإجمالي'}
             </div>
           </div>
@@ -983,25 +1017,25 @@ export function SalesInvoiceScreen({
           <button
             type="button"
             onClick={openCheckout}
-            className="flex-1 min-w-0 h-11 px-3 rounded-[var(--r-sm)] orvex-pri-grad flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-transform"
+            className="flex-1 min-w-0 h-12 px-3.5 rounded-[13px] orvex-pri-grad flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-transform shadow-[var(--shadow-button)]"
           >
-            <span className="text-[18px] font-extrabold tabular-nums leading-none truncate">
+            <span className="text-[21px] font-extrabold tabular-nums leading-none truncate">
               {rawTotal.toFixed(2)}
             </span>
-            <span className="text-[11.5px] font-semibold opacity-95 shrink-0">{currencyLabel}</span>
+            <span className="text-[13px] font-bold opacity-95 shrink-0">{currencyLabel}</span>
           </button>
 
           {/* Left: ع.ق + Total Quantity Box */}
           <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[11.5px] font-bold text-[var(--tx)]">ع.ق</span>
-            <div className="min-w-[48px] h-9 px-2 rounded-[var(--r-xs)] bg-[var(--surface-2)] border border-[var(--border-strong)] flex items-center justify-center text-[13px] font-bold tabular-nums text-[var(--pri)]">
-              {totalQty.toFixed(1)}
+            <span className="text-[12.5px] font-bold text-[var(--tx)]">ع.ق</span>
+            <div className="min-w-[50px] h-10 px-2 rounded-[10px] bg-[var(--surface-2)] border border-[var(--border-strong)] flex items-center justify-center text-[14px] font-bold tabular-nums text-[var(--pri)]">
+              {fmtCleanNum(totalQty)}
             </div>
           </div>
         </div>
 
         {/* Arabic Tafqeet line directly under bar */}
-        <div className="px-3 py-1 bg-[var(--surface-2)] border-t border-[var(--bd)] text-[11.5px] font-medium text-[var(--mu)] truncate text-start">
+        <div className="px-3.5 py-1.5 bg-[var(--surface-2)] border-t border-[var(--bd)] text-[12.5px] font-semibold text-[var(--mu)] truncate text-start">
           {rawTotal > 0 ? tafqeetArabic(rawTotal, currency) : `فقط صفر ${currencyLabel} لا غير.`}
         </div>
       </footer>
@@ -1120,14 +1154,14 @@ export function SalesInvoiceScreen({
             </div>
 
             {invDiscountSubAmount > 0 && (
-              <div className="text-[11px] font-semibold text-[var(--pri)] text-center bg-[var(--primary-soft)]/60 rounded-[var(--r-xs)] py-1 px-2 tabular-nums">
+              <div className="text-[12.5px] font-semibold text-[var(--pri)] text-center bg-[var(--primary-soft)]/60 rounded-[var(--r-xs)] py-1.5 px-2 tabular-nums">
                 قيمة الخصم المخصومة: {invDiscountSubAmount.toFixed(2)} {currencyLabel}
               </div>
             )}
 
             {/* حفظ الفاتورة لحساب عميل / مورد */}
             <div className="space-y-2 pt-2 border-t border-[var(--bd)]">
-              <div className="text-[12.5px] font-bold text-[var(--tx)]">
+              <div className="text-[13.5px] font-bold text-[var(--tx)]">
                 {isPurchase ? 'حفظ الفاتورة لحساب مورد' : 'حفظ الفاتورة لحساب عميل'}
               </div>
               <div className="flex items-center gap-2">
@@ -1142,7 +1176,7 @@ export function SalesInvoiceScreen({
                       setCustomerDropdownOpen(true);
                     }}
                     placeholder={isPurchase ? 'ابحث عن مورد أو اكتب اسم' : 'ابحث عن عميل أو اكتب اسم'}
-                    className="w-full h-11 px-3 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border-strong)] text-[13px] text-[var(--tx)] placeholder:text-[var(--mu)] focus:outline-none focus:border-[var(--pri)]"
+                    className="w-full h-11 px-3 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border-strong)] text-[14px] text-[var(--tx)] placeholder:text-[var(--mu)] focus:outline-none focus:border-[var(--pri)]"
                   />
                   {customerDropdownOpen && filteredParties.length > 0 && (
                     <div className="absolute top-[46px] inset-x-0 z-50 rounded-[var(--r-sm)] bg-[var(--card)] border border-[var(--border-strong)] shadow-[var(--shadow-drawer)] max-h-[160px] overflow-y-auto divide-y divide-[var(--bd)]">
@@ -1156,10 +1190,10 @@ export function SalesInvoiceScreen({
                             setCustomerSearch(c.name);
                             setCustomerDropdownOpen(false);
                           }}
-                          className="w-full px-3 py-2 text-start flex items-center justify-between gap-2 active:bg-[var(--primary-soft)] cursor-pointer"
+                          className="w-full px-3 py-2.5 text-start flex items-center justify-between gap-2 active:bg-[var(--primary-soft)] cursor-pointer"
                         >
-                          <span className="text-[12.5px] font-bold text-[var(--tx)] truncate">{c.name}</span>
-                          {c.phone && <span className="text-[10.5px] text-[var(--mu)] tabular-nums shrink-0">{c.phone}</span>}
+                          <span className="text-[13.5px] font-bold text-[var(--tx)] truncate">{c.name}</span>
+                          {c.phone && <span className="text-[12px] font-medium text-[var(--mu)] tabular-nums shrink-0">{c.phone}</span>}
                         </button>
                       ))}
                     </div>
@@ -1289,7 +1323,7 @@ export function SalesInvoiceScreen({
                 />
               </div>
               <div className="col-span-5 h-10 px-2 rounded-[var(--r-sm)] bg-[var(--primary-soft)] border border-[var(--pri)]/30 flex items-center justify-center font-bold text-[15px] text-[var(--pri)] tabular-nums">
-                {editLineTotal.toFixed(1)}
+                {fmtCleanNum(editLineTotal)}
               </div>
             </div>
 
@@ -1421,7 +1455,7 @@ export function SalesInvoiceScreen({
                   <button
                     type="button"
                     onClick={() => setPickerCatId('all')}
-                    className={`h-8 px-3 rounded-[var(--r-xs)] text-[11.5px] font-bold whitespace-nowrap cursor-pointer ${
+                    className={`h-8 px-3 rounded-[var(--r-xs)] text-[12.5px] font-bold whitespace-nowrap cursor-pointer ${
                       pickerCatId === 'all' ? 'orvex-pri-grad' : 'bg-[var(--surface-2)] text-[var(--mu)]'
                     }`}
                   >
@@ -1432,7 +1466,7 @@ export function SalesInvoiceScreen({
                       key={cat.id}
                       type="button"
                       onClick={() => setPickerCatId(cat.id)}
-                      className={`h-8 px-3 rounded-[var(--r-xs)] text-[11.5px] font-bold whitespace-nowrap cursor-pointer ${
+                      className={`h-8 px-3 rounded-[var(--r-xs)] text-[12.5px] font-bold whitespace-nowrap cursor-pointer ${
                         pickerCatId === cat.id ? 'orvex-pri-grad' : 'bg-[var(--surface-2)] text-[var(--mu)]'
                       }`}
                     >
@@ -1455,23 +1489,23 @@ export function SalesInvoiceScreen({
                   className="p-2.5 rounded-[var(--r-sm)] bg-[var(--surface-2)]/70 border border-[var(--bd)] active:border-[var(--pri)] active:bg-[var(--primary-soft)] text-start flex flex-col justify-between gap-1.5 cursor-pointer transition-colors"
                 >
                   <div>
-                    <div className="text-[12.5px] font-bold text-[var(--tx)] leading-snug line-clamp-2">{it.name}</div>
-                    <div className="text-[10.5px] text-[var(--mu)] tabular-nums mt-0.5 truncate">
+                    <div className="text-[13.5px] font-bold text-[var(--tx)] leading-snug line-clamp-2">{it.name}</div>
+                    <div className="text-[12px] font-medium text-[var(--mu)] tabular-nums mt-0.5 truncate">
                       {it.barcode || it.sku || '—'}
                     </div>
                   </div>
                   <div className="flex items-center justify-between gap-1 pt-1 border-t border-[var(--bd)]/70">
-                    <span className="text-[12.5px] font-extrabold text-[var(--pri)] tabular-nums">
+                    <span className="text-[13.5px] font-extrabold text-[var(--pri)] tabular-nums">
                       {formatNum(isPurchase ? it.cost : it.price)} {currencyLabel}
                     </span>
-                    <span className="text-[10px] font-semibold text-[var(--mu)] tabular-nums">
+                    <span className="text-[12px] font-semibold text-[var(--mu)] tabular-nums">
                       {it.is_service ? 'خدمة' : formatNum(it.stockQty)}
                     </span>
                   </div>
                 </button>
               ))}
               {pickerItems.length === 0 && (
-                <div className="col-span-2 py-12 text-center text-[13px] text-[var(--mu)]">
+                <div className="col-span-2 py-12 text-center text-[14px] font-medium text-[var(--mu)]">
                   لا توجد أصناف مطابقة للبحث
                 </div>
               )}
@@ -1492,7 +1526,7 @@ export function SalesInvoiceScreen({
             className="w-full max-w-[320px] rounded-[var(--r-card)] bg-[var(--card)] border border-[var(--border-strong)] shadow-[var(--shadow-drawer)] p-4 space-y-3 orvex-sheet-enter"
           >
             <div className="flex items-center justify-between">
-              <div className="text-[14px] font-bold text-[var(--tx)]">
+              <div className="text-[15px] font-bold text-[var(--tx)]">
                 {qtyPadTarget === 'last' && lines.length > 0 ? 'تعديل كمية آخر صنف' : 'تحديد الكمية القادمة'}
               </div>
               <button
@@ -1510,7 +1544,7 @@ export function SalesInvoiceScreen({
                 <button
                   type="button"
                   onClick={() => setQtyPadTarget('last')}
-                  className={`h-8 rounded-[var(--r-xs)] text-[11.5px] font-bold cursor-pointer ${
+                  className={`h-8 rounded-[var(--r-xs)] text-[12.5px] font-bold cursor-pointer ${
                     qtyPadTarget === 'last' ? 'orvex-pri-grad' : 'bg-[var(--surface-2)] text-[var(--mu)]'
                   }`}
                 >
@@ -1519,7 +1553,7 @@ export function SalesInvoiceScreen({
                 <button
                   type="button"
                   onClick={() => setQtyPadTarget('next')}
-                  className={`h-8 rounded-[var(--r-xs)] text-[11.5px] font-bold cursor-pointer ${
+                  className={`h-8 rounded-[var(--r-xs)] text-[12.5px] font-bold cursor-pointer ${
                     qtyPadTarget === 'next' ? 'orvex-pri-grad' : 'bg-[var(--surface-2)] text-[var(--mu)]'
                   }`}
                 >
@@ -1621,6 +1655,111 @@ export function SalesInvoiceScreen({
         }}
         onClose={() => setNoteCamOpen(false)}
       />
+
+      {/* ==================== 10. QUICK PARTY PICKER SHEET ==================== */}
+      {partyPickerOpen && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--backdrop)] backdrop-blur-[1px]"
+          onClick={() => setPartyPickerOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[460px] h-[72dvh] rounded-t-[24px] bg-[var(--card)] border-t border-x border-[var(--border-strong)] shadow-[var(--shadow-drawer)] flex flex-col orvex-sheet-enter"
+          >
+            <div className="p-3.5 border-b border-[var(--bd)] space-y-2.5 shrink-0">
+              <div className="flex items-center justify-between">
+                <h2 className="text-[15.5px] font-bold text-[var(--tx)]">{isPurchase ? 'اختيار المورد' : 'اختيار العميل'}</h2>
+                <button
+                  type="button"
+                  aria-label="إغلاق"
+                  onClick={() => setPartyPickerOpen(false)}
+                  className="w-9 h-9 rounded-[var(--r-sm)] bg-[var(--surface-2)] text-[var(--mu)] inline-flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="relative">
+                <Search className="w-4 h-4 text-[var(--mu)] absolute top-3 right-3 pointer-events-none" />
+                <input
+                  value={partyPickerSearch}
+                  onChange={(e) => setPartyPickerSearch(e.target.value)}
+                  placeholder={isPurchase ? 'ابحث باسم المورد أو الجوال...' : 'ابحث باسم العميل أو المحل أو الجوال...'}
+                  className="w-full h-10 pr-9 pl-8 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--bd)] text-[13px] text-[var(--tx)] focus:outline-none focus:border-[var(--pri)]"
+                />
+                {partyPickerSearch && (
+                  <button
+                    type="button"
+                    aria-label="مسح"
+                    onClick={() => setPartyPickerSearch('')}
+                    className="w-7 h-7 inline-flex items-center justify-center text-[var(--mu)] absolute left-1.5 top-1.5 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+              <div className="rounded-[var(--r-card)] bg-[var(--card)] border border-[var(--bd)] divide-y divide-[var(--bd)] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPartyId('');
+                    setCustomerSearch('');
+                    setPartyPickerOpen(false);
+                  }}
+                  className={`w-full px-3.5 py-3 text-start flex items-center justify-between cursor-pointer transition-colors ${
+                    !partyId
+                      ? 'bg-[var(--primary-soft)] text-[var(--pri)]'
+                      : 'bg-[var(--card)] text-[var(--tx)] active:bg-[var(--primary-soft)]/50'
+                  }`}
+                >
+                  <span className="text-[14.5px] font-bold">{isPurchase ? 'مورد نقدي (عام)' : 'عميل نقدي (عام)'}</span>
+                  {!partyId && <span className="text-[12.5px] font-extrabold">محدد</span>}
+                </button>
+
+                {quickPickerParties.map((p) => {
+                  const active = partyId === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setPartyId(p.id);
+                        setCustomerSearch(p.name);
+                        setPartyPickerOpen(false);
+                      }}
+                      className={`w-full px-3.5 py-3 text-start flex items-center justify-between gap-2.5 cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-[var(--primary-soft)]'
+                          : 'bg-[var(--card)] active:bg-[var(--primary-soft)]/50'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[14.5px] font-bold text-[var(--tx)] truncate">{p.shop_name || p.name}</div>
+                        <div className="text-[12.5px] font-medium text-[var(--mu)] truncate mt-0.5">
+                          {p.shop_name && p.shop_name !== p.name ? `${p.name} · ` : ''}
+                          {p.phone || 'بدون جوال'}
+                        </div>
+                      </div>
+                      <div className="text-end shrink-0">
+                        <div className="text-[14px] font-extrabold tabular-nums text-[var(--pri)]">
+                          {formatMoney(p.balance, currency, ctx.lang)}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+
+                {quickPickerParties.length === 0 && (
+                  <div className="py-10 text-center text-[14px] font-medium text-[var(--mu)]">لا توجد نتائج مطابقة</div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

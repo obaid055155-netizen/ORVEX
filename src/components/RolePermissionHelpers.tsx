@@ -77,14 +77,14 @@ export function RolePermissionsPreviewModal({
       }
     >
       <div className="space-y-3.5">
-        <p className="text-xs text-[var(--text-muted)] leading-relaxed">{meta.descAr}</p>
-        <div className="grid grid-cols-1 gap-2.5">
+        <p className="text-[13.5px] font-medium text-[var(--text-muted)] leading-relaxed">{meta.descAr}</p>
+        <div className="grid grid-cols-2 gap-2">
           <div className="rounded-[var(--r-control)] border border-[var(--income)]/30 bg-[var(--income-soft)] p-3 space-y-2">
-            <div className="flex items-center gap-1.5 font-bold text-xs text-[var(--income)]">
+            <div className="flex items-center gap-1.5 font-bold text-[13.5px] text-[var(--income)]">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>الصلاحيات المتاحة</span>
             </div>
-            <ul className="space-y-1 text-[11.5px] text-[var(--text)] leading-relaxed">
+            <ul className="space-y-1 text-[13px] font-medium text-[var(--text)] leading-relaxed">
               {meta.allowedAr.map((line, i) => (
                 <li key={i} className="flex items-start gap-1.5">
                   <span className="text-[var(--income)] mt-0.5">-</span>
@@ -94,11 +94,11 @@ export function RolePermissionsPreviewModal({
             </ul>
           </div>
           <div className="rounded-[var(--r-control)] border border-[var(--expense)]/30 bg-[var(--expense-soft)] p-3 space-y-2">
-            <div className="flex items-center gap-1.5 font-bold text-xs text-[var(--expense)]">
+            <div className="flex items-center gap-1.5 font-bold text-[13.5px] text-[var(--expense)]">
               <Lock className="w-4 h-4 shrink-0" />
               <span>الصلاحيات المحجوبة</span>
             </div>
-            <ul className="space-y-1 text-[11.5px] text-[var(--text)] leading-relaxed">
+            <ul className="space-y-1 text-[13px] font-medium text-[var(--text)] leading-relaxed">
               {meta.restrictedAr.map((line, i) => (
                 <li key={i} className="flex items-start gap-1.5">
                   <span className="text-[var(--expense)] mt-0.5">-</span>
@@ -109,32 +109,32 @@ export function RolePermissionsPreviewModal({
           </div>
         </div>
         <div className="space-y-2">
-          <div className="text-[11.5px] font-bold text-[var(--text-muted)]">
+          <div className="text-[13px] font-bold text-[var(--text-muted)]">
             تفصيل الوحدات ({allowedModules.length} متاحة / {blockedModules.length} محجوبة)
           </div>
-          <div className="grid grid-cols-1 gap-2">
+          <div className="rounded-[var(--r-card)] border border-[var(--border)] bg-[var(--card)] divide-y divide-[var(--border)] overflow-hidden">
             {moduleRows.map((row) => (
               <div
                 key={row.mod.id}
-                className={`p-2.5 rounded-[var(--r-control)] border text-xs ${
-                  row.allowed ? 'border-[var(--border)] bg-[var(--surface)]' : 'border-[var(--border)] bg-[var(--surface-2)] opacity-75'
+                className={`px-3.5 py-2.5 ${
+                  row.allowed ? 'bg-[var(--card)]' : 'bg-[var(--surface-2)]/65 opacity-80'
                 }`}
               >
-                <div className="flex items-start justify-between gap-2 font-semibold text-[var(--text)]">
-                  <span className="leading-snug">{row.mod.nameAr}</span>
+                <div className="flex items-center justify-between gap-2 font-bold text-[13.5px] text-[var(--text)]">
+                  <span className="leading-snug truncate">{row.mod.nameAr}</span>
                   {row.allowed ? (
-                    <span className="text-[11px] font-mono-num text-[var(--income)] shrink-0">
+                    <span className="text-[12.5px] font-semibold font-mono-num text-[var(--income)] shrink-0">
                       {row.screenCount}/{row.totalScreens} شاشة
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 text-[11px] text-[var(--expense)] shrink-0">
-                      <Ban className="w-3 h-3" />
+                    <span className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-[var(--expense)] shrink-0">
+                      <Ban className="w-3.5 h-3.5" />
                       <span>ممنوع</span>
                     </span>
                   )}
                 </div>
                 {row.allowed && (
-                  <div className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
+                  <div className="mt-0.5 text-[12px] font-medium text-[var(--text-muted)] leading-relaxed">
                     الإجراءات: {row.actions.map((a) => ACTION_LABELS_AR[a] || a).join(' · ')}
                   </div>
                 )}

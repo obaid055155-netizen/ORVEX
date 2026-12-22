@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
+import zlib from 'node:zlib';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
@@ -27,9 +29,11 @@ import {
   DOC_POST_PERM_MAP,
   getAllowedOrigin,
   getBranchWarehouseIds,
+  getUserWarehouseScopeIds,
   hashToken,
   isBranchScopedRole,
   isFieldRepUser,
+  parseAllowedWarehouses,
   resolveEffectivePerms,
   resolveTargetBranchId,
   sanitizePermsInput,
@@ -43,6 +47,8 @@ import {
 } from './server/dashboardProjector.js';
 import { ensureDemoSeed, resetDemoWorkspace, TEST_ACCOUNTS } from './server/seed.js';
 import { getTenantTargetsBundle, resolvePeriodBounds } from './server/targets.js';
+import { handleAssistantChat } from './server/assistant.js';
+import { createScannedDoc, deleteScannedDoc, getScannedDocById, listScannedDocs } from './server/scans.js';
 import { buildOrvexProjectZip } from './server/zip.js';
 import { ARAB_COUNTRIES, CORE_ROLE_KEYS, INDEPENDENT_SALES_PERMS } from './src/shared/catalog.js';
 import type { PermissionAction, PermissionMap, RoleKey, TargetMetric, TargetPeriod, TargetReturnPolicy, TargetScope, UserSession } from './src/shared/types.js';
@@ -147,6 +153,7 @@ function attachSession(req: AuthRequest, _res: Response, next: NextFunction): vo
             branch_id: string | null;
             rep_id: string | null;
             perms_json?: string | null;
+            allowed_warehouses_json?: string | null;
             is_independent?: number;
           }
         | undefined;
@@ -173,6 +180,7 @@ function attachSession(req: AuthRequest, _res: Response, next: NextFunction): vo
           roleName: r?.name_ar || u.role_key,
           branchId: u.branch_id,
           repId: u.rep_id,
+          allowedWarehouses: parseAllowedWarehouses(u.allowed_warehouses_json),
           isIndependent: Boolean(u.is_independent),
           hasCustomPerms,
           perms,
@@ -341,6 +349,7 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
         branch_id: string | null;
         rep_id: string | null;
         perms_json?: string | null;
+        allowed_warehouses_json?: string | null;
         is_independent?: number;
         active: number;
       }
@@ -385,6 +394,7 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
     roleName: r?.name_ar || user.role_key,
     branchId: user.branch_id,
     repId: user.rep_id,
+    allowedWarehouses: parseAllowedWarehouses(user.allowed_warehouses_json),
     isIndependent: Boolean(user.is_independent),
     hasCustomPerms,
     perms,
@@ -423,6 +433,7 @@ app.post('/api/auth/demo-switch', (req: AuthRequest, res: Response) => {
         branch_id: string | null;
         rep_id: string | null;
         perms_json?: string | null;
+        allowed_warehouses_json?: string | null;
         is_independent?: number;
       }
     | undefined;
@@ -463,6 +474,7 @@ app.post('/api/auth/demo-switch', (req: AuthRequest, res: Response) => {
     roleName: r?.name_ar || user.role_key,
     branchId: user.branch_id,
     repId: user.rep_id,
+    allowedWarehouses: parseAllowedWarehouses(user.allowed_warehouses_json),
     isIndependent: Boolean(user.is_independent),
     hasCustomPerms,
     perms,
@@ -505,6 +517,7 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
   seedTenantCore(tenantId, name.trim(), tpl, false);
 
   const settings = getTenantSettings(tenantId);
+  settings.operationMode = accountType === 'independent' ? 'solo' : 'team';
   const countryMeta = country ? ARAB_COUNTRIES.find((c) => c.code === country) : undefined;
   if (countryMeta) {
     settings.country = countryMeta.code;
@@ -639,6 +652,7 @@ app.post('/api/auth/reset-demo', requireAuth, forbidPlatformFinancial, requirePe
         branch_id: string | null;
         rep_id: string | null;
         perms_json?: string | null;
+        allowed_warehouses_json?: string | null;
         is_independent?: number;
       }
     | undefined;
@@ -675,6 +689,7 @@ app.post('/api/auth/reset-demo', requireAuth, forbidPlatformFinancial, requirePe
     roleName: r?.name_ar || freshUser.role_key,
     branchId: freshUser.branch_id,
     repId: freshUser.rep_id,
+    allowedWarehouses: parseAllowedWarehouses(freshUser.allowed_warehouses_json),
     isIndependent: Boolean(freshUser.is_independent),
     hasCustomPerms,
     perms,
@@ -808,6 +823,10 @@ app.get(
       sql += ' AND (branch_id IS NULL OR branch_id = ?)';
       params.push(u.branchId);
     }
+    if (isFieldRepUser(u) && u.repId) {
+      sql += ' AND (rep_id IS NULL OR rep_id = ?)';
+      params.push(u.repId);
+    }
     sql += ' ORDER BY name';
     const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
 
@@ -842,12 +861,16 @@ app.post('/api/parties', requireAuth, forbidPlatformFinancial, requireActiveSubs
   const id = (body.id as string) || uid();
   const existing = body.id
     ? (db.prepare('SELECT * FROM parties WHERE id = ? AND tenant_id = ?').get(id, u.tenantId) as
-        | (Record<string, unknown> & { branch_id?: string | null })
+        | (Record<string, unknown> & { branch_id?: string | null; rep_id?: string | null })
         | undefined)
     : undefined;
 
   if (existing && existing.branch_id && !canAccessBranchRow(existing.branch_id, u)) {
     res.status(403).json({ error: 'لا يمكنك تعديل طرف مخصص لفرع آخر.' });
+    return;
+  }
+  if (existing && isFieldRepUser(u) && u.repId && existing.rep_id && existing.rep_id !== u.repId) {
+    res.status(403).json({ error: 'لا يمكنك تعديل عميل مخصص لمندوب آخر.' });
     return;
   }
 
@@ -870,6 +893,27 @@ app.post('/api/parties', requireAuth, forbidPlatformFinancial, requireActiveSubs
     }
   }
 
+  let partyRepId: string | null = existing?.rep_id ?? null;
+  if (type === 'customer') {
+    if (isFieldRepUser(u) && u.repId) {
+      partyRepId = existing ? (existing.rep_id ?? u.repId) : u.repId;
+    } else if (body.repId !== undefined) {
+      const reqRep = String(body.repId || '').trim();
+      if (!reqRep) {
+        partyRepId = null;
+      } else {
+        const empExists = db.prepare('SELECT id FROM employees WHERE id = ? AND tenant_id = ?').get(reqRep, u.tenantId) as { id: string } | undefined;
+        if (!empExists) {
+          res.status(400).json({ error: 'المندوب المحدد غير موجود داخل هذه المنشأة.' });
+          return;
+        }
+        partyRepId = empExists.id;
+      }
+    }
+  } else {
+    partyRepId = null;
+  }
+
   const resolvedCreditLimit =
     body.creditLimit !== undefined && body.creditLimit !== null && body.creditLimit !== ''
       ? Number(body.creditLimit)
@@ -878,8 +922,8 @@ app.post('/api/parties', requireAuth, forbidPlatformFinancial, requireActiveSubs
         : 0;
 
   db.prepare(
-    `INSERT OR REPLACE INTO parties (id, tenant_id, type, entity_kind, name, shop_name, phone, alt_phone, email, address, city, lat, lng, credit_limit, group_name, opening, branch_id, active, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT OR REPLACE INTO parties (id, tenant_id, type, entity_kind, name, shop_name, phone, alt_phone, email, address, city, lat, lng, credit_limit, group_name, opening, branch_id, rep_id, active, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     u.tenantId,
@@ -898,6 +942,7 @@ app.post('/api/parties', requireAuth, forbidPlatformFinancial, requireActiveSubs
     String(body.groupName || ''),
     Number(body.opening || 0),
     branchId,
+    partyRepId,
     body.active === false ? 0 : 1,
     existing ? String(existing.created_at || nowIso()) : nowIso(),
   );
@@ -927,7 +972,7 @@ app.get(
     const tId = u.tenantId;
     const pid = req.params.id;
     const party = db.prepare('SELECT * FROM parties WHERE id = ? AND tenant_id = ?').get(pid, tId) as
-      | (Record<string, unknown> & { branch_id?: string | null })
+      | (Record<string, unknown> & { branch_id?: string | null; rep_id?: string | null })
       | undefined;
     if (!party) {
       res.status(404).json({ error: 'الطرف غير موجود' });
@@ -935,6 +980,10 @@ app.get(
     }
     if (party.branch_id && !canAccessBranchRow(party.branch_id, u)) {
       res.status(403).json({ error: 'لا يمكنك عرض كشف حساب طرف مخصص لفرع آخر.' });
+      return;
+    }
+    if (isFieldRepUser(u) && u.repId && party.rep_id && party.rep_id !== u.repId) {
+      res.status(403).json({ error: 'لا يمكنك عرض كشف حساب عميل مخصص لمندوب آخر.' });
       return;
     }
     const targetAcc = `${tId}-${party.type === 'customer' ? '1100' : '2000'}`;
@@ -1035,33 +1084,58 @@ app.get(
     const tId = u.tenantId;
     const items = db.prepare('SELECT * FROM items WHERE tenant_id = ? ORDER BY name').all(tId) as Array<Record<string, unknown>>;
     const whFilter = branchFilterSql('branch_id', u);
-    const warehouses = db.prepare(`SELECT * FROM warehouses WHERE tenant_id = ?${whFilter.clause} ORDER BY name`).all(tId, ...whFilter.params) as Array<{
+    const allBranchWarehouses = db.prepare(`SELECT * FROM warehouses WHERE tenant_id = ?${whFilter.clause} ORDER BY name`).all(tId, ...whFilter.params) as Array<{
       id: string;
       name: string;
       kind: string;
       branch_id?: string | null;
     }>;
+    const whScopeIds = getUserWarehouseScopeIds(u);
+    const warehouses = whScopeIds ? allBranchWarehouses.filter((w) => whScopeIds.has(w.id)) : allBranchWarehouses;
 
     const branchScoped = isBranchScopedRole(u);
-    const branchWhIds = branchScoped ? getBranchWarehouseIds(tId, u.branchId!) : [];
+    const hasExplicitWarehouseScope = branchScoped || whScopeIds !== null;
+    const scopedWhIds = whScopeIds ? Array.from(whScopeIds) : branchScoped ? getBranchWarehouseIds(tId, u.branchId!) : [];
     const defaultWh = warehouses.find((w) => w.kind !== 'damaged')?.id || `${tId}:wh-main`;
+
+    const tenantSettings = getTenantSettings(tId);
+    const canViewCost =
+      u.roleKey === 'owner' ||
+      canPerm(u.perms, 'ORV-036', 'view') ||
+      canPerm(u.perms, 'ORV-037', 'add') ||
+      canPerm(u.perms, 'ORV-043', 'edit') ||
+      canPerm(u.perms, 'ORV-046', 'view') ||
+      canPerm(u.perms, 'ORV-087', 'view') ||
+      canPerm(u.perms, 'ORV-093', 'view') ||
+      canPerm(u.perms, 'ORV-098', 'view') ||
+      Boolean(tenantSettings.showCostOnSale) ||
+      Boolean(tenantSettings.preventBelowCost);
+    const canViewStockValue =
+      u.roleKey === 'owner' ||
+      canPerm(u.perms, 'ORV-036', 'view') ||
+      canPerm(u.perms, 'ORV-046', 'view') ||
+      canPerm(u.perms, 'ORV-051', 'view') ||
+      canPerm(u.perms, 'ORV-087', 'view') ||
+      canPerm(u.perms, 'ORV-093', 'view') ||
+      canPerm(u.perms, 'ORV-098', 'view');
 
     const enriched = items.map((it) => {
       const id = String(it.id);
+      const safeIt = canViewCost ? it : { ...it, cost: 0 };
       const whStocks: Record<string, number> = {};
       for (const wh of warehouses) {
         whStocks[wh.id] = getStockOf(tId, id, `wh:${wh.id}`).qty;
       }
-      if (!branchScoped) {
+      if (!hasExplicitWarehouseScope) {
         const total = getStockOf(tId, id, null);
         const whQty = getStockOf(tId, id, `wh:${defaultWh}`).qty;
         const damagedQty = getStockOf(tId, id, `damaged:${tId}:wh-main`).qty;
-        return { ...it, stockQty: total.qty, whQty, damagedQty, stockValue: total.value, whStocks };
+        return { ...safeIt, stockQty: total.qty, whQty, damagedQty, stockValue: canViewStockValue ? total.value : 0, whStocks };
       }
       let qtySum = 0;
       let valSum = 0;
       let dmgSum = 0;
-      for (const whId of branchWhIds) {
+      for (const whId of scopedWhIds) {
         const st = getStockOf(tId, id, `wh:${whId}`);
         qtySum = r2(qtySum + st.qty);
         valSum = r2(valSum + st.value);
@@ -1074,7 +1148,7 @@ app.get(
         qtySum = r2(qtySum + custSt.qty);
         valSum = r2(valSum + custSt.value);
       }
-      return { ...it, stockQty: qtySum, whQty: qtySum, damagedQty: dmgSum, stockValue: valSum, whStocks };
+      return { ...safeIt, stockQty: qtySum, whQty: qtySum, damagedQty: dmgSum, stockValue: canViewStockValue ? valSum : 0, whStocks };
     });
     const categories = db.prepare('SELECT * FROM categories WHERE tenant_id = ?').all(tId);
     const units = db.prepare('SELECT * FROM units WHERE tenant_id = ?').all(tId);
@@ -2695,8 +2769,13 @@ app.put(
         '',
         nowIso(),
       );
-    } else if (target.role_key === 'sales' && isRep === false) {
-      nextRepId = null;
+    } else if (target.role_key === 'sales' && isRep === false && target.rep_id) {
+      const hasDocHistory = db.prepare('SELECT 1 FROM docs WHERE tenant_id = ? AND rep_id = ? LIMIT 1').get(u.tenantId, target.rep_id);
+      const hasMoveHistory = db.prepare('SELECT 1 FROM moves WHERE tenant_id = ? AND loc = ? LIMIT 1').get(u.tenantId, `cust:${target.rep_id}`);
+      const hasSettleHistory = db.prepare('SELECT 1 FROM custody_settlements WHERE tenant_id = ? AND rep_id = ? LIMIT 1').get(u.tenantId, target.rep_id);
+      if (!hasDocHistory && !hasMoveHistory && !hasSettleHistory) {
+        nextRepId = null;
+      }
     }
 
     db.prepare('UPDATE users SET perms_json = ?, rep_id = ? WHERE id = ? AND tenant_id = ?').run(nextPermsJson, nextRepId, target.id, u.tenantId);
@@ -3895,11 +3974,12 @@ app.post('/api/sync/push', requireAuth, forbidPlatformFinancial, requireActiveSu
           results.push({ id: op.id, status: 'conflict', code: 403, error: 'لا تملك صلاحية إضافة العملاء' });
           continue;
         }
-        const p = op.payload as { name?: string; phone?: string; shopName?: string; creditLimit?: number; groupName?: string; branchId?: string };
+        const p = op.payload as { name?: string; phone?: string; shopName?: string; creditLimit?: number; groupName?: string; branchId?: string; repId?: string };
         const id = op.id || uid();
         const branchId = resolveTargetBranchId(u, p.branchId);
-        db.prepare('INSERT OR IGNORE INTO parties (id, tenant_id, type, entity_kind, name, shop_name, phone, credit_limit, group_name, branch_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
-          id, u.tenantId, 'customer', 'external', String(p.name || 'عميل'), String(p.shopName || ''), String(p.phone || ''), Number(p.creditLimit || 0), String(p.groupName || ''), branchId, nowIso()
+        const repId = isFieldRepUser(u) && u.repId ? u.repId : (p.repId || null);
+        db.prepare('INSERT OR IGNORE INTO parties (id, tenant_id, type, entity_kind, name, shop_name, phone, credit_limit, group_name, branch_id, rep_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+          id, u.tenantId, 'customer', 'external', String(p.name || 'عميل'), String(p.shopName || ''), String(p.phone || ''), Number(p.creditLimit || 0), String(p.groupName || ''), branchId, repId, nowIso()
         );
       } else if (op.endpoint === '/api/hr/attendance') {
         if (!canPerm(u.perms, 'ORV-083', 'add')) {
@@ -5005,6 +5085,54 @@ app.get('/api/project/download-zip', requireAuth, requirePerm('ORV-138', 'view')
   res.send(zipBuf);
 });
 
+app.post('/api/assistant/chat', requireAuth, forbidPlatformFinancial, async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await handleAssistantChat(req.sessionUser!, req.body);
+    res.json(result);
+  } catch (err) {
+    const status = (err as { status?: number })?.status || 500;
+    const message = err instanceof Error ? err.message : 'تعذر التواصل مع المساعد الذكي حالياً.';
+    res.status(status).json({ error: message });
+  }
+});
+
+app.get('/api/scans', requireAuth, forbidPlatformFinancial, (req: AuthRequest, res: Response) => {
+  try {
+    const category = typeof req.query.category === 'string' ? req.query.category : undefined;
+    res.json({ scans: listScannedDocs(req.sessionUser!, category) });
+  } catch (err) {
+    const status = (err as { status?: number })?.status || 500;
+    res.status(status).json({ error: err instanceof Error ? err.message : 'تعذر تحميل ملفات السكان.' });
+  }
+});
+
+app.get('/api/scans/:id', requireAuth, forbidPlatformFinancial, (req: AuthRequest, res: Response) => {
+  try {
+    res.json({ scan: getScannedDocById(req.sessionUser!, req.params.id) });
+  } catch (err) {
+    const status = (err as { status?: number })?.status || 500;
+    res.status(status).json({ error: err instanceof Error ? err.message : 'تعذر فتح ملف السكان.' });
+  }
+});
+
+app.post('/api/scans', requireAuth, forbidPlatformFinancial, requireActiveSubscription, (req: AuthRequest, res: Response) => {
+  try {
+    res.json({ scan: createScannedDoc(req.sessionUser!, req.body) });
+  } catch (err) {
+    const status = (err as { status?: number })?.status || 500;
+    res.status(status).json({ error: err instanceof Error ? err.message : 'تعذر حفظ ملف السكان.' });
+  }
+});
+
+app.delete('/api/scans/:id', requireAuth, forbidPlatformFinancial, (req: AuthRequest, res: Response) => {
+  try {
+    res.json(deleteScannedDoc(req.sessionUser!, req.params.id));
+  } catch (err) {
+    const status = (err as { status?: number })?.status || 500;
+    res.status(status).json({ error: err instanceof Error ? err.message : 'تعذر حذف ملف السكان.' });
+  }
+});
+
 app.use('/api', (err: Error, _req: Request, res: Response, _next: NextFunction) => {
   res.status(500).json({ error: err.message || 'خطأ غير متوقع في الخادم' });
 });
@@ -5015,7 +5143,32 @@ async function startServer(): Promise<void> {
   const httpServer = http.createServer(app);
   const hmrDisabled = process.env.DISABLE_HMR === 'true';
 
+  const distDir = path.resolve(process.cwd(), 'dist');
+  const distIndexPath = path.join(distDir, 'index.html');
+  const useViteDev = process.env.NODE_ENV !== 'production' && (process.env.ORVEX_USE_VITE_DEV === 'true' || !fs.existsSync(distIndexPath));
+
+  // Self-destruct any previously installed dev service worker in preview/dev mode
+  // silently without calling client.navigate() so Android Chrome never stays stuck or reloads in a loop.
   if (process.env.NODE_ENV !== 'production') {
+    app.get(['/dev-sw.js', '/sw.js'], (_req: Request, res: Response) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.send(`
+self.addEventListener('install', () => { self.skipWaiting(); });
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    } catch {}
+    try { await self.registration.unregister(); } catch {}
+  })());
+});
+`.trim());
+    });
+  }
+
+  if (useViteDev) {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -5047,12 +5200,118 @@ async function startServer(): Promise<void> {
       });
     }
 
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      const rawUrl = req.originalUrl || req.url || '';
+      const pathOnly = rawUrl.split('?')[0];
+      const hasVersion = /[?&]v=/.test(rawUrl);
+      const isHashedDep = pathOnly.startsWith('/node_modules/.vite/deps/') && hasVersion;
+      const isFontsource = pathOnly.startsWith('/node_modules/@fontsource/');
+      const isStaticAsset =
+        pathOnly.startsWith('/assets/') &&
+        /\.(?:woff2?|ttf|otf|eot|png|jpe?g|webp|gif|svg|ico)$/i.test(pathOnly);
+      if (isHashedDep || isFontsource || isStaticAsset) {
+        const origSetHeader = res.setHeader.bind(res);
+        origSetHeader('Cache-Control', 'public, max-age=604800, immutable');
+        res.setHeader = ((name: string, value: string | number | readonly string[]) => {
+          if (name.toLowerCase() === 'cache-control') {
+            return res;
+          }
+          return origSetHeader(name, value);
+        }) as typeof res.setHeader;
+      }
+      next();
+    });
+
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    // Serve the compiled production bundle (with gzip compression & immutable caching for hashed assets)
+    // so preview mobile loads take ~5-7 requests instead of 104+ unbundled Vite dev requests.
+    const gzipCache = new Map<string, { mtimeMs: number; raw: Buffer; gz: Buffer }>();
+    const COMPRESSIBLE_EXT = new Set(['.js', '.mjs', '.css', '.html', '.svg', '.json', '.webmanifest']);
+    const MIME_MAP: Record<string, string> = {
+      '.js': 'application/javascript; charset=utf-8',
+      '.mjs': 'application/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.html': 'text/html; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.json': 'application/json; charset=utf-8',
+      '.webmanifest': 'application/manifest+json; charset=utf-8',
+    };
+
+    const sendCompressedFile = (req: Request, res: Response, filePath: string, cacheControl: string) => {
+      try {
+        const stat = fs.statSync(filePath);
+        if (!stat.isFile()) {
+          res.status(404).end();
+          return;
+        }
+        const ext = path.extname(filePath).toLowerCase();
+        let entry = gzipCache.get(filePath);
+        if (!entry || entry.mtimeMs !== stat.mtimeMs) {
+          const raw = fs.readFileSync(filePath);
+          const gz = zlib.gzipSync(raw, { level: 6 });
+          entry = { mtimeMs: stat.mtimeMs, raw, gz };
+          gzipCache.set(filePath, entry);
+        }
+        res.setHeader('Content-Type', MIME_MAP[ext] || 'application/octet-stream');
+        res.setHeader('Cache-Control', cacheControl);
+        res.setHeader('Vary', 'Accept-Encoding');
+        const acceptsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+        if (acceptsGzip) {
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Content-Length', String(entry.gz.length));
+          res.send(entry.gz);
+        } else {
+          res.setHeader('Content-Length', String(entry.raw.length));
+          res.send(entry.raw);
+        }
+      } catch {
+        res.status(404).end();
+      }
+    };
+
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+      const rawUrl = (req.originalUrl || req.url || '').split('?')[0];
+      if (rawUrl.startsWith('/api/')) return next();
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(rawUrl);
+      } catch {
+        res.status(400).end();
+        return;
+      }
+      const rel = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
+      const fullPath = path.resolve(distDir, rel);
+      if (!fullPath.startsWith(distDir + path.sep) && fullPath !== distIndexPath) {
+        res.status(403).end();
+        return;
+      }
+      const ext = path.extname(fullPath).toLowerCase();
+      if (!COMPRESSIBLE_EXT.has(ext) || !fs.existsSync(fullPath)) return next();
+      const isHashed = rel.startsWith('assets/') && /-[A-Za-z0-9_-]{8}\.[a-z0-9]+$/i.test(rel);
+      const cacheCtl = rel === 'index.html' ? 'no-cache' : isHashed ? 'public, max-age=31536000, immutable' : 'public, max-age=86400';
+      sendCompressedFile(req, res, fullPath, cacheCtl);
+    });
+
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          const isHashed =
+            filePath.includes(`${path.sep}assets${path.sep}`) &&
+            /-[A-Za-z0-9_-]{8}\.[a-z0-9]+$/i.test(filePath);
+          res.setHeader('Cache-Control', isHashed ? 'public, max-age=31536000, immutable' : 'public, max-age=86400');
+        },
+      }),
+    );
+
+    app.get('*', (req: Request, res: Response) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'المسار غير موجود' });
+        return;
+      }
+      sendCompressedFile(req, res, distIndexPath, 'no-cache');
     });
   }
 

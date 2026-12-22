@@ -170,6 +170,7 @@ export function initSchema(): void {
       group_name TEXT DEFAULT '',
       opening REAL NOT NULL DEFAULT 0,
       branch_id TEXT,
+      rep_id TEXT,
       active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL
     );
@@ -440,6 +441,31 @@ export function initSchema(): void {
       read INTEGER NOT NULL DEFAULT 0,
       at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS scanned_docs (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      branch_id TEXT NOT NULL DEFAULT 'main',
+      created_by TEXT NOT NULL,
+      created_by_name TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'archive',
+      doc_id TEXT,
+      doc_code TEXT,
+      vendor_or_party TEXT NOT NULL DEFAULT '',
+      invoice_number TEXT NOT NULL DEFAULT '',
+      doc_date TEXT NOT NULL,
+      subtotal REAL NOT NULL DEFAULT 0,
+      tax_amount REAL NOT NULL DEFAULT 0,
+      total REAL NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL DEFAULT 'SAR',
+      mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
+      file_base64 TEXT NOT NULL,
+      extracted_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_scanned_docs_tenant ON scanned_docs(tenant_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_scanned_docs_cat ON scanned_docs(tenant_id, category);
 
     CREATE TABLE IF NOT EXISTS kv (
       id TEXT PRIMARY KEY,
@@ -831,6 +857,13 @@ export function runMigrations(): void {
           );
           CREATE INDEX IF NOT EXISTS idx_recurring_tenant_next ON recurring_templates(tenant_id, active, next_run_date);
         `);
+      },
+    },
+    {
+      version: 12,
+      name: 'add_party_rep_id',
+      run: () => {
+        ensureColumn('parties', 'rep_id', 'TEXT');
       },
     },
   ];

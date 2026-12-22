@@ -5,7 +5,6 @@ import {
   ArrowDown,
   ArrowUp,
   BadgePercent,
-  Banknote,
   BarChart2,
   Bell,
   BookOpen,
@@ -23,12 +22,10 @@ import {
   Eye,
   EyeOff,
   FilePlus2,
-  FileWarning,
   HandCoins,
   Layers,
   Landmark,
   LockKeyhole,
-  MoreHorizontal,
   PackagePlus,
   ReceiptText,
   RotateCcw,
@@ -38,16 +35,15 @@ import {
   SlidersHorizontal,
   Store,
   Target,
-  TrendingUp,
   Truck,
   UserCheck,
   UserPlus,
-  Wallet,
+  Users,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
 import { currencySymbol, formatDateAr, formatInt, formatMoney, formatNotificationText, formatNum, labelKind } from '../lib/i18n';
-import { ORVEX_MENU_MODULES, type MainMenuModuleDef } from '../lib/navContext';
+import { MENU_SECTIONS, ORVEX_MENU_MODULES, type MainMenuModuleDef } from '../lib/navContext';
 import { ROLE_CATALOG } from '../shared/catalog';
 import type { DashboardRoleLayout, DashboardSectionId, RoleKey } from '../shared/types';
 import {
@@ -55,7 +51,6 @@ import {
   Chip,
   EmptyState,
   FormattedMoneyValue,
-  ModuleCard,
   ProgressBar,
   QuickAction,
   SectionTabs,
@@ -64,7 +59,10 @@ import {
   btnSecondary,
   cardCls,
   inputCls,
+  listGroupCls,
 } from './UiPrimitives';
+import { getMenuModuleGroupId, MODULE_NAV_CONFIGS } from '../lib/moduleGroups';
+import { ModuleInternalNav } from './ModuleInternalNav';
 import { SmartAnalyticsPanel } from './SmartAnalyticsPanel';
 
 const HOME_MODULE_IDS = [
@@ -75,6 +73,10 @@ const HOME_MODULE_IDS = [
   'inventory',
   'custody',
   'accounting',
+  'reports',
+  'company_activity',
+  'employees',
+  'targets',
 ];
 
 const DEFAULT_ORDER: DashboardSectionId[] = [
@@ -100,17 +102,33 @@ const SECTION_LABELS: Record<string, { title: string; desc: string }> = {
 };
 
 const MODULE_TINT_VAR: Record<string, string> = {
-  sales: '--cat-sales',
-  customers: '--cat-customers',
-  suppliers: '--cat-purchases',
-  purchases: '--cat-purchases',
-  inventory: '--cat-inventory',
-  accounting: '--cat-accounting',
-  reports: '--cat-reports',
-  custody: '--cat-custody',
-  users_roles: '--cat-users',
-  company_activity: '--cat-activity',
+  sales: '--ok',
+  purchases: '--wa',
+  customers: '--info',
+  suppliers: '--gold',
+  inventory: '--pri',
+  custody: '--pri',
+  accounting: '--er',
+  reports: '--pri',
+  company_activity: '--info',
+  employees: '--pri',
+  targets: '--pri',
+  users_roles: '--info',
   settings: '--cat-settings',
+};
+
+const HOME_CARD_COPY: Record<string, { titleAr: string; descAr: string; titleEn: string; descEn: string }> = {
+  sales: { titleAr: 'المبيعات والفواتير', descAr: 'الفواتير وعروض الأسعار', titleEn: 'Sales & Invoices', descEn: 'Invoices & quotes' },
+  purchases: { titleAr: 'المشتريات', descAr: 'فواتير وطلبات الشراء', titleEn: 'Purchases', descEn: 'Bills & purchase orders' },
+  customers: { titleAr: 'العملاء والتحصيلات', descAr: 'العملاء وسندات القبض', titleEn: 'Customers & Collections', descEn: 'Clients & receipts' },
+  suppliers: { titleAr: 'الموردون والمدفوعات', descAr: 'الموردون وسندات الدفع', titleEn: 'Suppliers & Payments', descEn: 'Suppliers & payments' },
+  inventory: { titleAr: 'المنتجات والمخزون', descAr: 'الأصناف والمخازن والجرد', titleEn: 'Products & Inventory', descEn: 'Items, stock & warehouses' },
+  custody: { titleAr: 'العهد والمصروفات', descAr: 'العهد والمصروفات والصندوق', titleEn: 'Custody & Expenses', descEn: 'Custody, expenses & cash' },
+  accounting: { titleAr: 'المحاسبة', descAr: 'الدفاتر والقيود والقوائم المالية', titleEn: 'Accounting', descEn: 'Ledger, journals & statements' },
+  reports: { titleAr: 'التقارير', descAr: 'تقارير المبيعات والأرباح والديون', titleEn: 'Reports', descEn: 'Sales, profit & debt reports' },
+  company_activity: { titleAr: 'حركة الشركة', descAr: 'سجل العمليات اليومية وسجل التدقيق', titleEn: 'Company Activity', descEn: 'Daily log & audit trail' },
+  employees: { titleAr: 'الموظفون وفريق العمل', descAr: 'إدارة العمال والحضور والرواتب', titleEn: 'Employees & Team', descEn: 'Workers, attendance & payroll' },
+  targets: { titleAr: 'الأهداف والعمولات', descAr: 'أهداف المندوبين والعمولات', titleEn: 'Targets & Commissions', descEn: 'Rep targets & commissions' },
 };
 
 const MODULE_UNIQUE_ICON: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -122,6 +140,8 @@ const MODULE_UNIQUE_ICON: Record<string, React.ComponentType<{ className?: strin
   accounting: BookOpen,
   reports: BarChart2,
   custody: Coins,
+  targets: Target,
+  employees: Users,
   users_roles: ShieldCheck,
   company_activity: Activity,
 };
@@ -133,19 +153,6 @@ function readJsonStorage<T>(key: string, fallback: T): T {
   } catch {
     return fallback;
   }
-}
-
-function getModuleSemanticTone(tone: MainMenuModuleDef['accentTone'], modId?: string): SemanticTone {
-  if (modId === 'sales' || modId === 'accounting') return 'income';
-  if (modId === 'purchases' || modId === 'suppliers') return 'warning';
-  if (modId === 'custody') return 'gold';
-  if (modId === 'inventory') return 'secondary';
-  if (modId === 'customers' || modId === 'reports') return 'brand';
-  if (modId === 'users_roles' || modId === 'company_activity') return 'info';
-  if (modId === 'settings') return 'neutral';
-  if (tone === 'gold') return 'gold';
-  if (tone === 'debt') return 'expense';
-  return 'brand';
 }
 
 function getQuickActionVisual(screen: string, tone: string): { icon: React.ReactNode; tone: SemanticTone } {
@@ -231,7 +238,7 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
     readJsonStorage<boolean>(maskStorageKey, false),
   );
   const [pulseCollapsed, setPulseCollapsed] = useState<boolean>(() =>
-    readJsonStorage<boolean>(pulseCollapsedKey, false),
+    readJsonStorage<boolean>(pulseCollapsedKey, true),
   );
   const [pulseTab, setPulseTab] = useState<'metrics' | 'perf' | 'todo'>('metrics');
   const [maskedMetricKeys, setMaskedMetricKeys] = useState<Record<string, boolean>>(() =>
@@ -267,7 +274,7 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
 
   useEffect(() => {
     setNumbersMasked(readJsonStorage<boolean>(maskStorageKey, false));
-    setPulseCollapsed(readJsonStorage<boolean>(pulseCollapsedKey, false));
+    setPulseCollapsed(readJsonStorage<boolean>(pulseCollapsedKey, true));
     setMaskedMetricKeys(readJsonStorage<Record<string, boolean>>(pulseMaskedKeysKey, {}));
     setUserHidden(readJsonStorage<Record<string, boolean>>(hiddenStorageKey, {}));
     setUserOrder(readJsonStorage<string[]>(orderStorageKey, []));
@@ -642,7 +649,6 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
     ].slice(0, 5);
   }, [tasksList, unreadNotifs, ctx.lang]);
 
-  const topQuickActions = quickActions.slice(0, 4);
   const myRepTarget = rk === 'sales' && targetsList.length > 0 ? targetsList[0] : null;
 
   let peakIdx = -1;
@@ -673,22 +679,22 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
         <section key="daily_summary" data-testid="orvex-pulse" aria-label="الملخص اليومي" className="space-y-3">
           <div className={`${cardCls} overflow-hidden`}>
             {/* Header Row */}
-            <div className={`px-3.5 py-3 flex items-center justify-between gap-2 ${pulseCollapsed ? '' : 'border-b border-[var(--bd)]/75'}`}>
+            <div className={`px-3.5 py-2.5 flex items-center justify-between gap-2 ${pulseCollapsed ? '' : 'border-b border-[var(--bd)]/75'}`}>
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="w-8 h-8 rounded-[10px] bg-[var(--primary-soft)] text-[var(--pri)] inline-flex items-center justify-center shrink-0">
                   <Activity className="w-4 h-4" />
                 </span>
                 <div className="min-w-0">
-                  <div className="text-[13px] font-extrabold text-[var(--tx)] leading-[1.25] truncate">
-                    الملخص اليومي · ORVEX PULSE
+                  <div className="text-[16px] font-extrabold text-[var(--tx)] leading-[1.25] whitespace-nowrap">
+                    الملخص اليومي
                   </div>
-                  <div className="flex items-center gap-1 text-[11px] font-bold leading-[1.3] mt-0.5">
+                  <div className="flex items-center gap-1 text-[12.5px] font-semibold leading-[1.3] mt-0.5">
                     {rk === 'platform' ? (
-                      <span className="text-[var(--pri)]">• إدارة المنصة</span>
+                      <span className="text-[var(--pri)]">إدارة المنصة</span>
                     ) : isBalanced === true ? (
-                      <span className="text-[var(--ok)]">• متوازن ✓</span>
+                      <span className="text-[var(--ok)]">الحسابات متوازنة ✓</span>
                     ) : isBalanced === false ? (
-                      <span className="text-[var(--wa)]">• مراجعة التوازن</span>
+                      <span className="text-[var(--wa)]">تحتاج مراجعة التوازن</span>
                     ) : (
                       <span className="text-[var(--mu)] truncate">{ctx.settings.name}</span>
                     )}
@@ -699,28 +705,28 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
+                  data-testid="pulse-collapse-toggle"
+                  onClick={togglePulseCollapsed}
+                  aria-expanded={!pulseCollapsed}
+                  className="h-9 px-3 rounded-full border border-[var(--bd)] bg-[var(--surface-2)] text-[12.5px] font-bold text-[var(--tx)] hover:border-[var(--pri)] inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  <span>{pulseCollapsed ? 'إظهار' : 'إخفاء'}</span>
+                  {pulseCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+                </button>
+
+                <button
+                  type="button"
                   data-testid="pulse-global-eye"
                   onClick={toggleGlobalMask}
                   aria-label={numbersMasked ? 'إظهار جميع الأرقام' : 'إخفاء جميع الأرقام'}
                   title={numbersMasked ? 'إظهار جميع الأرقام' : 'إخفاء جميع الأرقام'}
-                  className={`w-8 h-8 rounded-full border inline-flex items-center justify-center cursor-pointer transition-colors ${
+                  className={`w-9 h-9 rounded-full border inline-flex items-center justify-center cursor-pointer transition-colors ${
                     numbersMasked
                       ? 'bg-[var(--primary-soft)] border-[var(--pri)]/40 text-[var(--pri)]'
                       : 'bg-[var(--surface-2)] border-[var(--bd)] text-[var(--mu)] hover:text-[var(--tx)]'
                   }`}
                 >
                   {numbersMasked ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="pulse-collapse-toggle"
-                  onClick={togglePulseCollapsed}
-                  aria-expanded={!pulseCollapsed}
-                  className="h-8 px-2.5 rounded-full border border-[var(--bd)] bg-[var(--surface-2)] text-[11.5px] font-bold text-[var(--tx)] hover:border-[var(--pri)] inline-flex items-center gap-1 cursor-pointer transition-colors"
-                >
-                  <span>{pulseCollapsed ? 'إظهار' : 'إخفاء'}</span>
-                  {pulseCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
                 </button>
               </div>
             </div>
@@ -731,7 +737,7 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                 <div
                   role="tablist"
                   aria-label="أقسام الملخص اليومي"
-                  className="grid grid-cols-3 gap-1 p-1 rounded-[12px] bg-[var(--surface-2)] border border-[var(--bd)]/65"
+                  className="grid grid-cols-3 gap-1 p-1 rounded-[13px] bg-[var(--surface-2)] border border-[var(--bd)]/80"
                 >
                   {[
                     { id: 'metrics' as const, label: 'المؤشرات' },
@@ -747,7 +753,7 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                         aria-selected={active}
                         data-testid={`pulse-tab-${tab.id}`}
                         onClick={() => setPulseTab(tab.id)}
-                        className={`h-9 px-1.5 rounded-[9px] text-[11.5px] leading-tight truncate cursor-pointer transition-all ${
+                        className={`min-h-[40px] px-1.5 rounded-[10px] text-[13px] leading-tight truncate cursor-pointer transition-all ${
                           active
                             ? 'bg-[var(--card)] text-[var(--pri)] font-extrabold border border-[var(--bd)] shadow-sm'
                             : 'text-[var(--mu)] font-semibold hover:text-[var(--tx)] border border-transparent'
@@ -762,12 +768,13 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                 {/* Tab 1: المؤشرات (3-Column Grid with Individual Eye Toggle per Tile) */}
                 {pulseTab === 'metrics' && (
                   dailySummaryMetrics.length === 0 ? (
-                    <div className="py-6 text-center text-xs text-[var(--mu)]">لا توجد مؤشرات متاحة حالياً.</div>
+                    <div className="py-6 text-center text-[13.5px] font-medium text-[var(--mu)]">لا توجد مؤشرات متاحة حالياً.</div>
                   ) : (
-                    <div className="grid grid-cols-3 gap-2">
-                      {dailySummaryMetrics.map((pm) => {
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {dailySummaryMetrics.map((pm, idx) => {
                         const isMasked = numbersMasked || Boolean(maskedMetricKeys[pm.key]);
                         const canNav = Boolean(pm.screen && ctx.can(pm.screen, 'view'));
+                        const isOddLast = dailySummaryMetrics.length % 2 === 1 && idx === dailySummaryMetrics.length - 1;
                         return (
                           <div
                             key={pm.key}
@@ -781,27 +788,29 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                                 ctx.go(pm.screen);
                               }
                             }}
-                            className={`rounded-[12px] bg-[var(--surface-2)]/75 border border-[var(--bd)]/80 px-2 py-2.5 flex flex-col justify-between gap-2 min-h-[82px] min-w-0 transition-all ${
+                            className={`rounded-[13px] bg-[var(--surface-2)]/80 border border-[var(--bd)] px-3 py-2.5 flex ${
+                              isOddLast ? 'col-span-2 items-center justify-between gap-3 min-h-[62px]' : 'flex-col justify-between gap-2 min-h-[84px]'
+                            } min-w-0 transition-all ${
                               canNav ? 'cursor-pointer hover:border-[var(--pri)] active:scale-[0.98]' : ''
                             }`}
                           >
-                            <div className="text-[10.5px] font-bold text-[var(--mu)] leading-[1.25] truncate text-start">
+                            <div className="text-[12.5px] font-bold text-[var(--mu)] leading-[1.25] truncate text-start">
                               {pm.label}
                             </div>
 
-                            <div className="flex items-end justify-between gap-1 min-w-0">
-                              <div className="min-w-0 flex-1 text-start">
+                            <div className={`flex items-end gap-1.5 min-w-0 ${isOddLast ? 'justify-end shrink-0' : 'justify-between'}`}>
+                              <div className={`min-w-0 ${isOddLast ? 'text-end' : 'flex-1 text-start'}`}>
                                 <div
                                   dir="ltr"
                                   style={{ unicodeBidi: 'isolate' }}
-                                  className={`text-[12.5px] font-extrabold tabular-nums leading-[1.15] truncate ${
+                                  className={`text-[16px] font-extrabold tabular-nums leading-[1.15] truncate ${
                                     isMasked ? 'text-[var(--mu)] tracking-widest' : valueToneClass(pm.tone)
                                   }`}
                                 >
                                   {isMasked ? '••••' : pm.numText}
                                 </div>
                                 {pm.unitText && !isMasked && (
-                                  <div className="text-[9.5px] font-semibold text-[var(--mu)] leading-none mt-0.5 truncate">
+                                  <div className="text-[12px] font-semibold text-[var(--mu)] leading-none mt-1 truncate">
                                     {pm.unitText}
                                   </div>
                                 )}
@@ -815,7 +824,7 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                                   toggleMetricMask(pm.key);
                                 }}
                                 aria-label={isMasked ? `إظهار ${pm.label}` : `إخفاء ${pm.label}`}
-                                className={`w-6 h-6 rounded-full shrink-0 inline-flex items-center justify-center cursor-pointer transition-colors ${
+                                className={`w-7 h-7 rounded-full shrink-0 inline-flex items-center justify-center cursor-pointer transition-colors ${
                                   isMasked
                                     ? 'text-[var(--pri)] bg-[var(--primary-soft)]'
                                     : 'text-[var(--mu)] hover:text-[var(--tx)] hover:bg-[var(--card)]'
@@ -836,9 +845,9 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                   <div className="space-y-3 pt-0.5">
                     {proj?.chartConfig?.enabled && chartPoints.length > 0 && (
                       <div>
-                        <div className="flex items-center justify-between text-[11.5px] mb-2">
+                        <div className="flex items-center justify-between text-[13px] mb-2">
                           <span className="font-bold text-[var(--tx)]">{proj.chartConfig.title}</span>
-                          <span className="text-[var(--mu)]">{proj.chartConfig.subtitle}</span>
+                          <span className="font-medium text-[var(--mu)]">{proj.chartConfig.subtitle}</span>
                         </div>
                         <div className="h-24 flex items-end gap-1.5 pt-3 border-b border-[var(--bd)]">
                           {chartPoints.map((d, idx) => {
@@ -848,11 +857,11 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                             return (
                               <div key={d.label} className="flex-1 flex flex-col items-center gap-1 h-full justify-end min-w-0">
                                 {isPeak && !numbersMasked ? (
-                                  <span dir="ltr" className="tabular-nums leading-none text-[9.5px] font-bold text-[var(--pri)]">
+                                  <span dir="ltr" className="tabular-nums leading-none text-[12px] font-bold text-[var(--pri)]">
                                     {Math.round(d.value).toLocaleString('en-US')}
                                   </span>
                                 ) : (
-                                  <span className="h-[9.5px]" aria-hidden="true" />
+                                  <span className="h-[12px]" aria-hidden="true" />
                                 )}
                                 {isPositive ? (
                                   <div
@@ -871,7 +880,7 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                             <div
                               key={d.label}
                               dir="ltr"
-                              className={`flex-1 text-center text-[9.5px] tabular-nums truncate ${
+                              className={`flex-1 text-center text-[12px] font-semibold tabular-nums truncate ${
                                 idx === peakIdx && peakVal > 0 ? 'font-bold text-[var(--pri)]' : 'text-[var(--mu)]'
                               }`}
                             >
@@ -883,38 +892,46 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                     )}
 
                     {targetsList.length > 0 ? (
-                      <div className="space-y-2.5">
-                        <div className="flex items-center justify-between text-[12px]">
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-[13.5px]">
                           <span className="font-bold text-[var(--tx)] flex items-center gap-1.5">
-                            <Target className="w-3.5 h-3.5 text-[var(--pri)]" />
+                            <Target className="w-4 h-4 text-[var(--pri)]" />
                             <span>الأهداف البيعية</span>
                           </span>
                           {ctx.can('ORV-109', 'view') && (
                             <button
                               type="button"
                               onClick={() => ctx.go('ORV-109')}
-                              className="text-[11px] font-bold text-[var(--pri)] cursor-pointer"
+                              className="text-[12.5px] font-bold text-[var(--pri)] cursor-pointer"
                             >
                               عرض التفاصيل
                             </button>
                           )}
                         </div>
-                        <div className="space-y-2">
+                        <div className={listGroupCls}>
                           {targetsList.slice(0, 3).map((t) => {
                             const pct = Math.max(0, Math.round(t.completionPct * 10) / 10);
-                            const tone: SemanticTone = pct < 10 ? 'expense' : pct < 50 ? 'warning' : pct < 80 ? 'gold' : 'income';
+                            const tone: SemanticTone = t.paceStatus === 'behind' ? 'expense' : pct >= 100 || t.paceStatus === 'ahead' ? 'income' : 'brand';
+                            const paceWord = t.paceStatus === 'behind' ? 'تأخر' : t.completionPct >= 100 ? 'وصل للهدف' : t.paceStatus === 'ahead' ? 'متقدم' : 'على المسار';
+                            const isMoney = t.metricType === 'sales_amount' || t.metricType === 'collection_amount';
+                            const fmtT = (v: number) => (isMoney ? formatMoney(v, curr, ctx.lang) : formatNum(v));
                             return (
-                              <div key={t.id} className="rounded-[10px] bg-[var(--surface-2)]/70 border border-[var(--bd)]/70 p-2.5 space-y-1.5">
-                                <div className="flex items-center justify-between gap-2 text-[11.5px]">
-                                  <span className="font-bold text-[var(--tx)] truncate">{t.repName}</span>
-                                  <span dir="ltr" className="font-extrabold tabular-nums text-[var(--pri)] shrink-0">{pct}%</span>
+                              <div key={t.id} className="px-3.5 py-3 space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[14px] font-bold text-[var(--tx)] truncate">{t.repName}</span>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <span className={`text-[12px] font-bold ${t.paceStatus === 'behind' ? 'text-[var(--expense)]' : 'text-[var(--income)]'}`}>
+                                      {paceWord}
+                                    </span>
+                                    <span dir="ltr" className="text-[14px] font-extrabold tabular-nums text-[var(--pri)]">{pct}%</span>
+                                  </div>
                                 </div>
                                 <ProgressBar pct={pct} tone={tone} heightClass="h-1.5" />
-                                <div className="flex items-center justify-between text-[10.5px] text-[var(--mu)] tabular-nums">
-                                  <span>
-                                    {numbersMasked ? '•••• / ••••' : `${formatMoney(t.achievedValue, curr, ctx.lang)} / ${formatMoney(t.targetValue, curr, ctx.lang)}`}
+                                <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--mu)] tabular-nums">
+                                  <span>حقق: {numbersMasked ? '••••' : fmtT(t.achievedValue)} · متبقي: {numbersMasked ? '••••' : fmtT(t.remainingValue)}</span>
+                                  <span className="font-bold text-[var(--pri)] shrink-0">
+                                    يومياً: {numbersMasked ? '••••' : fmtT(t.requiredDaily)}
                                   </span>
-                                  <span>متبقي {t.remainingWorkingDays} يوم</span>
                                 </div>
                               </div>
                             );
@@ -922,8 +939,18 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                         </div>
                       </div>
                     ) : !(proj?.chartConfig?.enabled && chartPoints.length > 0) ? (
-                      <div className="py-6 text-center text-xs text-[var(--mu)]">
-                        لا توجد بيانات أداء أو أهداف محددة حالياً.
+                      <div className="py-6 text-center space-y-2">
+                        <div className="text-[13.5px] font-medium text-[var(--mu)]">لا توجد أهداف محددة للمندوبين حالياً.</div>
+                        {ctx.can('ORV-109', 'view') && (
+                          <button
+                            type="button"
+                            onClick={() => ctx.go('ORV-109')}
+                            className="inline-flex items-center gap-1.5 text-[13.5px] font-bold text-[var(--pri)] cursor-pointer"
+                          >
+                            <Target className="w-4 h-4" />
+                            <span>إعداد ومتابعة الأهداف</span>
+                          </button>
+                        )}
                       </div>
                     ) : null}
                   </div>
@@ -933,21 +960,21 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                 {pulseTab === 'todo' && (
                   <div className="space-y-2">
                     {followUpItems.length === 0 ? (
-                      <div className="py-6 text-center text-xs text-[var(--mu)]">
+                      <div className="py-6 text-center text-[13.5px] font-medium text-[var(--mu)]">
                         لا توجد عمليات معلقة تحتاج للمتابعة حالياً.
                       </div>
                     ) : (
-                      <div className="divide-y divide-[var(--bd)] rounded-[12px] border border-[var(--bd)]/80 bg-[var(--surface-2)]/55 overflow-hidden">
+                      <div className={listGroupCls}>
                         {followUpItems.map((item) => (
                           <button
                             key={item.id}
                             type="button"
                             onClick={() => ctx.can(item.screen, 'view') && ctx.go(item.screen, item.param || null)}
-                            className="w-full min-h-[50px] px-3 py-2.5 text-start flex items-center justify-between gap-2 active:bg-[var(--surface-2)] transition-colors cursor-pointer"
+                            className="w-full min-h-[54px] px-3.5 py-3 text-start flex items-center justify-between gap-2 active:bg-[var(--surface-2)] transition-colors cursor-pointer"
                           >
                             <div className="min-w-0">
-                              <div className="text-[12px] font-bold text-[var(--tx)] leading-snug">{item.title}</div>
-                              <div className="text-[10.5px] text-[var(--mu)] leading-snug mt-0.5">{item.detail}</div>
+                              <div className="text-[14px] font-bold text-[var(--tx)] leading-snug">{item.title}</div>
+                              <div className="text-[12.5px] font-medium text-[var(--mu)] leading-snug mt-0.5">{item.detail}</div>
                             </div>
                             <DirChevron className="w-4 h-4 text-[var(--mu)] shrink-0" />
                           </button>
@@ -959,12 +986,26 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                         <button
                           type="button"
                           onClick={() => ctx.go('ORV-010')}
-                          className="text-[11.5px] font-bold text-[var(--pri)] cursor-pointer"
+                          className="text-[13px] font-bold text-[var(--pri)] cursor-pointer"
                         >
                           فتح مركز الإشعارات ({unreadNotifs.length})
                         </button>
                       </div>
                     )}
+                  </div>
+                )}
+
+                {pulseMetrics.length > 0 && (
+                  <div className="pt-1 border-t border-[var(--bd)]/60 flex items-center justify-between">
+                    <span className="text-[12.5px] font-medium text-[var(--mu)]">أرقام حية من السجلات المرحلة</span>
+                    <button
+                      type="button"
+                      onClick={() => setAllMetricsOpen(true)}
+                      className="inline-flex items-center gap-1 text-[13px] font-bold text-[var(--pri)] min-h-[36px] px-1 cursor-pointer"
+                    >
+                      <span>عرض جميع المؤشرات</span>
+                      <DirChevron className="w-4 h-4" />
+                    </button>
                   </div>
                 )}
               </div>
@@ -974,12 +1015,12 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
           {/* Sales Rep Personal Target Strip (only for Sales Rep role) */}
           {myRepTarget && (
             <div className={`${cardCls} p-3.5 space-y-2`}>
-              <div className="flex items-center justify-between gap-2 text-[12.5px]">
+              <div className="flex items-center justify-between gap-2 text-[14px]">
                 <span className="font-bold text-[var(--tx)] flex items-center gap-1.5">
                   <Target className="w-4 h-4 text-[var(--pri)]" />
                   <span>الهدف الشهري للمندوب</span>
                 </span>
-                <span dir="ltr" className="font-semibold tabular-nums text-[var(--pri)]">
+                <span dir="ltr" className="font-extrabold tabular-nums text-[var(--pri)]">
                   {Math.round(myRepTarget.completionPct * 10) / 10}%
                 </span>
               </div>
@@ -988,22 +1029,22 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                 tone={myRepTarget.completionPct >= 80 ? 'income' : myRepTarget.completionPct >= 40 ? 'warning' : 'expense'}
                 heightClass="h-2"
               />
-              <div className="grid grid-cols-3 gap-2 text-[11px] pt-0.5">
+              <div className="grid grid-cols-3 gap-2 text-[12.5px] pt-0.5">
                 <div>
-                  <span className="text-[var(--mu)] block">المحقق</span>
-                  <span className="font-bold tabular-nums text-[var(--ok)] amt">
+                  <span className="text-[var(--mu)] font-medium block">المحقق</span>
+                  <span className="text-[14px] font-extrabold tabular-nums text-[var(--ok)] amt">
                     {formatMoney(myRepTarget.achievedValue, curr, ctx.lang)}
                   </span>
                 </div>
                 <div>
-                  <span className="text-[var(--mu)] block">المتبقي</span>
-                  <span className="font-bold tabular-nums text-[var(--wa)] amt">
+                  <span className="text-[var(--mu)] font-medium block">المتبقي</span>
+                  <span className="text-[14px] font-extrabold tabular-nums text-[var(--wa)] amt">
                     {formatMoney(Math.max(0, myRepTarget.targetValue - myRepTarget.achievedValue), curr, ctx.lang)}
                   </span>
                 </div>
                 <div>
-                  <span className="text-[var(--mu)] block">المطلوب يومياً</span>
-                  <span className="font-bold tabular-nums text-[var(--tx)] amt">
+                  <span className="text-[var(--mu)] font-medium block">المطلوب يومياً</span>
+                  <span className="text-[14px] font-extrabold tabular-nums text-[var(--tx)] amt">
                     {formatMoney(myRepTarget.requiredDaily || 0, curr, ctx.lang)}
                   </span>
                 </div>
@@ -1011,93 +1052,76 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
             </div>
           )}
 
-          {/* Soft Mint Bottom Banner Card ("إدارة أعمالك أسهل وأذكى") */}
-          {pulseMetrics.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setAllMetricsOpen(true)}
-              className="orvex-banner-card w-full px-4 py-3.5 flex items-center justify-between gap-3 text-start cursor-pointer active:scale-[0.99] transition-transform overflow-hidden"
-            >
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="text-[15.5px] font-bold leading-[1.35] text-[var(--banner-tx)]">
-                  إدارة أعمالك أسهل وأذكى
-                </div>
-                <div className="text-[11.5px] font-medium opacity-80 leading-[1.45] truncate">
-                  مع أورفكس .. كل شيء في مكان واحد
-                </div>
-                <div className="pt-1">
-                  <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--petrol)] text-white text-[12px] font-semibold shadow-sm">
-                    <span>عرض التفاصيل</span>
-                    <DirChevron className="w-3.5 h-3.5" />
-                  </span>
-                </div>
-              </div>
-
-              <svg
-                width="104"
-                height="78"
-                viewBox="0 0 104 78"
-                aria-hidden="true"
-                className="shrink-0"
-              >
-                <path d="M8 58 L46 38 L96 54 L58 74 Z" fill="rgba(14,124,123,0.10)" />
-                <g transform="rotate(-12 64 42)">
-                  <rect x="42" y="18" width="44" height="44" rx="7" fill="var(--card)" stroke="var(--border-strong)" strokeWidth="1.2" />
-                  <line x1="50" y1="28" x2="78" y2="28" stroke="#168C87" strokeOpacity="0.45" strokeWidth="2.8" strokeLinecap="round" />
-                  <line x1="50" y1="36" x2="75" y2="36" stroke="#168C87" strokeOpacity="0.28" strokeWidth="2.8" strokeLinecap="round" />
-                  <line x1="50" y1="44" x2="70" y2="44" stroke="#168C87" strokeOpacity="0.22" strokeWidth="2.8" strokeLinecap="round" />
-                  <line x1="50" y1="52" x2="64" y2="52" stroke="#168C87" strokeOpacity="0.16" strokeWidth="2.8" strokeLinecap="round" />
-                </g>
-                <rect x="14" y="34" width="8.5" height="24" rx="2.5" fill="#26ABA5" />
-                <rect x="25.5" y="23" width="8.5" height="35" rx="2.5" fill="#108986" />
-                <rect x="37" y="12" width="8.5" height="46" rx="2.5" fill="#065054" />
-                <path d="M10 58 H54" stroke="#9CC9C4" strokeWidth="2" strokeLinecap="round" />
-              </svg>
-            </button>
-          )}
         </section>
       );
     }
 
-    // 2. Category Section Cards (2-column compact grid with 20% tinted unique icons)
+    // 2. Unified 11-Section 2-Column Grid (clean flat layout, zero old sub-groups or task badges)
     if (sectionId === 'core_modules') {
       if (homeModules.length === 0 || isSectionCollapsed('core_modules')) return null;
+
       return (
-        <section key="core_modules" aria-label="الأقسام" className="space-y-3 pt-1">
+        <section key="core_modules" aria-label="الأقسام" className="space-y-3">
           <div className="flex items-center justify-between px-0.5">
-            <h2 className="text-[20px] font-semibold text-[var(--tx)] leading-[1.35]">الأقسام</h2>
-            <span className="text-[12px] font-normal text-[var(--mu)] tabular-nums">{homeModules.length} أقسام</span>
+            <h2 className="text-[19px] font-extrabold text-[var(--tx)] leading-[1.3]">
+              {ctx.lang === 'ar' ? 'الأقسام' : 'Sections'}
+            </h2>
+            <span className="text-[13px] font-bold text-[var(--mu)] tabular-nums">
+              {ctx.lang === 'ar' ? `${homeModules.length} أقسام` : `${homeModules.length} sections`}
+            </span>
           </div>
 
-          <div
-            data-testid="core-modules-grid"
-            className={`grid gap-3 items-stretch auto-rows-fr ${homeModules.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}
-          >
-            {homeModules.map(({ mod, entryScreen, permittedSubItems }, idx) => {
+          <div data-testid="core-modules-grid" className="grid grid-cols-2 gap-3">
+            {homeModules.map(({ mod, entryScreen }) => {
               const Icon = MODULE_UNIQUE_ICON[mod.id] || mod.icon;
-              const tone = getModuleSemanticTone(mod.accentTone, mod.id);
-              const catCssVar = MODULE_TINT_VAR[mod.id] || '--pri';
+              const tintVar = MODULE_TINT_VAR[mod.id] || '--pri';
+              const copy = HOME_CARD_COPY[mod.id];
+              const title = copy
+                ? ctx.lang === 'ar'
+                  ? copy.titleAr
+                  : copy.titleEn
+                : ctx.lang === 'ar'
+                  ? mod.nameAr
+                  : mod.nameEn;
+              const desc = copy
+                ? ctx.lang === 'ar'
+                  ? copy.descAr
+                  : copy.descEn
+                : ctx.lang === 'ar'
+                  ? mod.shortDescAr
+                  : mod.shortDescEn;
+
               return (
-                <div
+                <button
                   key={mod.id}
-                  style={{ animationDelay: `${idx * 22}ms` }}
-                  className="orvex-card-enter h-full"
+                  type="button"
+                  data-testid={`core-module-card-${mod.id}`}
+                  onClick={() => ctx.go(entryScreen)}
+                  style={{ '--cat-tint': `var(${tintVar})` } as React.CSSProperties}
+                  className="rounded-2xl bg-[var(--card)] border border-[var(--bd)] shadow-[var(--sh)] px-3 py-3.5 text-start flex flex-col justify-between gap-2.5 min-h-[110px] min-w-0 cursor-pointer select-none transition-all active:scale-[0.98] active:border-[var(--pri)] hover:border-[var(--pri)]/45"
                 >
-                  <ModuleCard
-                    testId={`core-module-card-${mod.id}`}
-                    menuTriggerTestId={`module-menu-trigger-${mod.id}`}
-                    title={ctx.lang === 'ar' ? mod.nameAr : mod.nameEn}
-                    caption={ctx.lang === 'ar' ? mod.shortDescAr : mod.shortDescEn}
-                    icon={<Icon className="w-5 h-5" />}
-                    tone={tone}
-                    catCssVar={catCssVar}
-                    lang={ctx.lang}
-                    compactTile
-                    hasSubMenu={permittedSubItems.length > 0}
-                    onOpen={() => ctx.go(entryScreen)}
-                    onOpenMenu={() => setActiveSubMenuMod(mod)}
-                  />
-                </div>
+                  <div className="flex items-start justify-between gap-2 w-full">
+                    <span
+                      style={{
+                        backgroundColor: `color-mix(in srgb, var(${tintVar}) 15%, var(--surface-2))`,
+                        color: `var(${tintVar})`,
+                      }}
+                      className="w-10 h-10 rounded-xl border border-[var(--bd)]/60 inline-flex items-center justify-center shrink-0"
+                    >
+                      <Icon className="w-[20px] h-[20px]" />
+                    </span>
+                    <DirChevron className="w-4 h-4 text-[var(--mu)]/70 shrink-0 mt-1" />
+                  </div>
+
+                  <div className="min-w-0 w-full">
+                    <div className="text-[13.5px] font-extrabold text-[var(--tx)] leading-[1.3] truncate">
+                      {title}
+                    </div>
+                    <div className="text-[11.5px] font-medium text-[var(--mu)] leading-[1.35] mt-0.5 truncate">
+                      {desc}
+                    </div>
+                  </div>
+                </button>
               );
             })}
           </div>
@@ -1113,23 +1137,23 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
         return (
           <section key="recent_activity" className={`${cardCls} overflow-hidden`}>
             <div className="px-4 py-3 border-b border-[var(--bd)] flex items-center justify-between">
-              <h2 className="text-[14px] font-bold text-[var(--tx)]">المنشآت المسجلة</h2>
-              <span className="text-[12px] text-[var(--mu)] tabular-nums">{(dash?.tenants || []).length} منشأة</span>
+              <h2 className="text-[16px] font-extrabold text-[var(--tx)]">المنشآت المسجلة</h2>
+              <span className="text-[13px] font-semibold text-[var(--mu)] tabular-nums">{(dash?.tenants || []).length} منشأة</span>
             </div>
             {(dash?.tenants || []).length === 0 ? (
-              <div className="p-4 text-center text-xs text-[var(--mu)]">لا توجد منشآت مسجلة حالياً.</div>
+              <div className="p-4 text-center text-[13.5px] font-medium text-[var(--mu)]">لا توجد منشآت مسجلة حالياً.</div>
             ) : (
               <div className="divide-y divide-[var(--bd)]">
                 {(dash?.tenants || []).slice(0, 6).map((t) => (
-                  <div key={t.id} className="px-4 py-3 flex items-center justify-between gap-2 text-xs">
+                  <div key={t.id} className="px-4 py-3 flex items-center justify-between gap-2">
                     <div className="min-w-0 flex items-center gap-2.5">
                       <Building2 className="w-4 h-4 text-[var(--pri)] shrink-0" />
                       <div className="min-w-0">
-                        <div className="font-bold text-[var(--tx)]">{t.name}</div>
-                        <div className="text-[11px] text-[var(--mu)]">{t.kind}</div>
+                        <div className="text-[14.5px] font-bold text-[var(--tx)]">{t.name}</div>
+                        <div className="text-[12.5px] font-medium text-[var(--mu)]">{t.kind}</div>
                       </div>
                     </div>
-                    <span dir="ltr" className="tabular-nums text-[11px] text-[var(--mu)]">
+                    <span dir="ltr" className="tabular-nums text-[12.5px] font-medium text-[var(--mu)] shrink-0">
                       {formatDateAr(t.created_at, ctx.lang)}
                     </span>
                   </div>
@@ -1148,15 +1172,15 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
           <button
             type="button"
             onClick={() => setDetailsOpen((v) => !v)}
-            className="w-full min-h-[54px] px-4 py-3 flex items-center justify-between gap-2 text-start cursor-pointer active:bg-[var(--surface-2)]/60 transition-colors"
+            className="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-2 text-start cursor-pointer active:bg-[var(--surface-2)]/60 transition-colors"
           >
             <div className="min-w-0">
-              <div className="text-[16px] font-semibold text-[var(--tx)] leading-[1.4]">آخر العمليات والأداء</div>
-              <div className="text-[12px] font-normal text-[var(--mu)] leading-[1.45]">
+              <div className="text-[16px] font-extrabold text-[var(--tx)] leading-[1.35]">آخر العمليات والأداء</div>
+              <div className="text-[13px] font-medium text-[var(--mu)] leading-[1.45]">
                 {itemsList.length} عملية · {followUpItems.length} تنبيه متابعة
               </div>
             </div>
-            <span className="inline-flex items-center gap-1 text-[13px] font-medium text-[var(--pri)] shrink-0">
+            <span className="inline-flex items-center gap-1 text-[13.5px] font-bold text-[var(--pri)] shrink-0">
               <span>{detailsOpen ? 'إخفاء' : 'عرض'}</span>
               {detailsOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
             </span>
@@ -1179,7 +1203,7 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
               {detailsTab === 'activity' && (
                 <div>
                   {itemsList.length === 0 ? (
-                    <div className="p-5 text-center text-xs text-[var(--mu)]">لا توجد عمليات مسجلة حتى الآن.</div>
+                    <div className="p-5 text-center text-[13.5px] font-medium text-[var(--mu)]">لا توجد عمليات مسجلة حتى الآن.</div>
                   ) : (
                     <div className="divide-y divide-[var(--bd)]" data-testid="recent-activity-list">
                       {visibleActivities.map((act) => {
@@ -1193,11 +1217,11 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                             type="button"
                             disabled={!allowed}
                             onClick={() => allowed && ctx.go(act.screen, act.param || null)}
-                            className="w-full min-h-[52px] px-4 py-2.5 flex items-center justify-between gap-3 active:bg-[var(--surface-2)]/60 cursor-pointer text-start transition-colors"
+                            className="w-full min-h-[54px] px-4 py-3 flex items-center justify-between gap-3 active:bg-[var(--surface-2)]/60 cursor-pointer text-start transition-colors"
                           >
                             <div className="min-w-0">
-                              <div className="text-[13px] font-bold text-[var(--tx)] leading-snug">{act.title}</div>
-                              <div className="text-[11px] text-[var(--mu)] mt-0.5 leading-snug flex flex-wrap items-center gap-1.5">
+                              <div className="text-[14.5px] font-bold text-[var(--tx)] leading-snug">{act.title}</div>
+                              <div className="text-[12.5px] font-medium text-[var(--mu)] mt-0.5 leading-snug flex flex-wrap items-center gap-1.5">
                                 <span>
                                   {kindStr}
                                   {restSub ? ` · ${restSub}` : ''}
@@ -1213,7 +1237,7 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                                 <FormattedMoneyValue
                                   value={formatMoney(act.amount, act.currency || curr, ctx.lang)}
                                   lang={ctx.lang}
-                                  numberClassName="text-[13.5px] font-bold tabular-nums"
+                                  numberClassName="text-[15px] font-extrabold tabular-nums"
                                 />
                               </span>
                             )}
@@ -1222,13 +1246,13 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                       })}
                     </div>
                   )}
-                  <div className="px-4 py-2.5 border-t border-[var(--bd)] bg-[var(--surface-2)]/40 flex items-center justify-between gap-2">
+                  <div className="px-4 py-2.5 border-t border-[var(--bd)] bg-[var(--surface-2)]/40 flex items-center justify-between gap-2 flex-wrap">
                     {itemsList.length > 4 && (
                       <button
                         type="button"
                         data-testid="toggle-activity-all"
                         onClick={() => setShowAllActivities((v) => !v)}
-                        className="text-[12px] font-bold text-[var(--pri)] cursor-pointer min-h-[48px] inline-flex items-center"
+                        className="inline-flex items-center gap-1 min-h-[42px] px-3.5 py-1.5 rounded-[11px] bg-[var(--card)] border border-[var(--bd)] text-[13px] font-bold text-[var(--pri)] cursor-pointer active:scale-95 shadow-sm"
                       >
                         {showAllActivities ? 'عرض أقل' : `عرض الكل (${itemsList.length})`}
                       </button>
@@ -1237,7 +1261,7 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                       <button
                         type="button"
                         onClick={() => ctx.go('ORV-077')}
-                        className="text-[12px] font-bold text-[var(--pri)] cursor-pointer min-h-[48px] inline-flex items-center ms-auto"
+                        className="inline-flex items-center gap-1 min-h-[42px] px-3.5 py-1.5 rounded-[11px] bg-[var(--card)] border border-[var(--bd)] text-[13px] font-bold text-[var(--pri)] cursor-pointer active:scale-95 shadow-sm ms-auto"
                       >
                         سجل الحركة الكامل
                       </button>
@@ -1250,9 +1274,9 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                 <div className="p-3.5 space-y-3">
                   {proj?.chartConfig?.enabled && chartPoints.length > 0 && (
                     <div>
-                      <div className="flex items-center justify-between text-[11.5px] mb-2">
+                      <div className="flex items-center justify-between text-[13px] mb-2">
                         <span className="font-bold text-[var(--tx)]">{proj.chartConfig.title}</span>
-                        <span className="text-[var(--mu)]">{proj.chartConfig.subtitle}</span>
+                        <span className="font-medium text-[var(--mu)]">{proj.chartConfig.subtitle}</span>
                       </div>
                       <div className="h-28 flex items-end gap-2 pt-4 border-b border-[var(--bd)]">
                         {chartPoints.map((d, idx) => {
@@ -1262,11 +1286,11 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                           return (
                             <div key={d.label} className="flex-1 flex flex-col items-center gap-1 h-full justify-end min-w-0">
                               {isPeak ? (
-                                <span dir="ltr" className="tabular-nums leading-none text-[10px] font-bold text-[var(--pri)] amt">
+                                <span dir="ltr" className="tabular-nums leading-none text-[12px] font-bold text-[var(--pri)] amt">
                                   {Math.round(d.value).toLocaleString('en-US')}
                                 </span>
                               ) : (
-                                <span className="h-[10px]" aria-hidden="true" />
+                                <span className="h-[11px]" aria-hidden="true" />
                               )}
                               {isPositive ? (
                                 <div
@@ -1285,7 +1309,7 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                           <div
                             key={d.label}
                             dir="ltr"
-                            className={`flex-1 text-center text-[10px] tabular-nums ${
+                            className={`flex-1 text-center text-[12px] font-semibold tabular-nums ${
                               idx === peakIdx && peakVal > 0 ? 'font-bold text-[var(--pri)]' : 'text-[var(--mu)]'
                             }`}
                           >
@@ -1299,34 +1323,44 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                   {proj?.showTargetsSection && ctx.can('ORV-109', 'view') && (
                     <div className="pt-2 border-t border-[var(--bd)] space-y-2">
                       <div className="flex items-center justify-between">
-                        <span className="text-[12.5px] font-bold text-[var(--tx)]">الأهداف البيعية</span>
+                        <span className="text-[14px] font-bold text-[var(--tx)]">الأهداف البيعية</span>
                         <button
                           type="button"
                           onClick={() => ctx.go('ORV-109')}
-                          className="text-[11.5px] font-bold text-[var(--pri)] cursor-pointer min-h-[48px] inline-flex items-center"
+                          className="inline-flex items-center gap-1 min-h-[38px] px-3 py-1 rounded-[10px] bg-[var(--surface-2)] border border-[var(--bd)] text-[12.5px] font-bold text-[var(--pri)] cursor-pointer active:scale-95 shadow-sm"
                         >
                           تفاصيل الأهداف
                         </button>
                       </div>
                       {targetsList.length === 0 ? (
-                        <div className="text-xs text-[var(--mu)] py-2">لا توجد أهداف بيعية محددة حالياً.</div>
+                        <div className="text-[13px] font-medium text-[var(--mu)] py-2">لا توجد أهداف بيعية محددة حالياً.</div>
                       ) : (
                         <div className="divide-y divide-[var(--bd)]">
                           {(showAllTargets ? targetsList : targetsList.slice(0, 3)).map((t) => {
                             const pct = Math.max(0, Math.round(t.completionPct * 10) / 10);
-                            const tone: SemanticTone = pct < 10 ? 'expense' : pct < 50 ? 'warning' : pct < 80 ? 'gold' : 'income';
+                            const tone: SemanticTone = t.paceStatus === 'behind' ? 'expense' : pct >= 100 || t.paceStatus === 'ahead' ? 'income' : 'brand';
+                            const paceWord = t.paceStatus === 'behind' ? 'تأخر' : t.completionPct >= 100 ? 'وصل للهدف' : t.paceStatus === 'ahead' ? 'متقدم' : 'على المسار';
+                            const isMoney = t.metricType === 'sales_amount' || t.metricType === 'collection_amount';
+                            const fmtT = (v: number) => (isMoney ? formatMoney(v, curr, ctx.lang) : formatNum(v));
                             return (
-                              <div key={t.id} className="py-2 first:pt-0 last:pb-0 space-y-1">
-                                <div className="flex items-center justify-between gap-2 text-[12px]">
-                                  <span className="font-bold text-[var(--tx)]">{t.repName}</span>
-                                  <span dir="ltr" className="font-bold tabular-nums text-[var(--pri)]">{pct}%</span>
+                              <div key={t.id} className="py-2.5 first:pt-0 last:pb-0 space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[14px] font-bold text-[var(--tx)]">{t.repName}</span>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <span className={`text-[12px] font-bold ${t.paceStatus === 'behind' ? 'text-[var(--expense)]' : 'text-[var(--income)]'}`}>
+                                      {paceWord}
+                                    </span>
+                                    <span dir="ltr" className="text-[14px] font-extrabold tabular-nums text-[var(--pri)]">{pct}%</span>
+                                  </div>
                                 </div>
                                 <ProgressBar pct={pct} tone={tone} heightClass="h-1.5" />
-                                <div className="flex items-center justify-between text-[11px] text-[var(--mu)] tabular-nums amt">
+                                <div className="flex items-center justify-between text-[12px] font-medium text-[var(--mu)] tabular-nums amt">
                                   <span>
-                                    {formatMoney(t.achievedValue, curr, ctx.lang)} / {formatMoney(t.targetValue, curr, ctx.lang)}
+                                    حقق: {fmtT(t.achievedValue)} · باقي: {fmtT(t.remainingValue)}
                                   </span>
-                                  <span>متبقي {t.remainingWorkingDays} يوم</span>
+                                  <span className="text-[var(--pri)] font-bold">
+                                    {t.remainingWorkingDays} يوم · يومياً {fmtT(t.requiredDaily)}
+                                  </span>
                                 </div>
                               </div>
                             );
@@ -1337,7 +1371,7 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                         <button
                           type="button"
                           onClick={() => setShowAllTargets((v) => !v)}
-                          className="w-full text-center text-[11.5px] font-bold text-[var(--pri)] py-1 cursor-pointer min-h-[48px]"
+                          className="w-full text-center text-[13px] font-bold text-[var(--pri)] py-1 cursor-pointer min-h-[44px]"
                         >
                           {showAllTargets ? 'عرض أقل' : `عرض الكل (${targetsList.length})`}
                         </button>
@@ -1356,7 +1390,7 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
               {detailsTab === 'followup' && (
                 <div>
                   {followUpItems.length === 0 ? (
-                    <div className="p-5 text-center text-xs text-[var(--mu)]">
+                    <div className="p-5 text-center text-[13.5px] font-medium text-[var(--mu)]">
                       لا توجد عمليات معلقة تحتاج للمتابعة حالياً.
                     </div>
                   ) : (
@@ -1366,11 +1400,11 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                           key={item.id}
                           type="button"
                           onClick={() => ctx.can(item.screen, 'view') && ctx.go(item.screen, item.param || null)}
-                          className="w-full min-h-[52px] px-4 py-2.5 text-start flex items-center justify-between gap-2.5 active:bg-[var(--surface-2)]/60 transition-colors cursor-pointer"
+                          className="w-full min-h-[54px] px-4 py-3 text-start flex items-center justify-between gap-2.5 active:bg-[var(--surface-2)]/60 transition-colors cursor-pointer"
                         >
                           <div className="min-w-0">
-                            <div className="text-[12.5px] font-bold text-[var(--tx)] leading-snug">{item.title}</div>
-                            <div className="text-[11px] text-[var(--mu)] leading-snug mt-0.5">{item.detail}</div>
+                            <div className="text-[14px] font-bold text-[var(--tx)] leading-snug">{item.title}</div>
+                            <div className="text-[12.5px] font-medium text-[var(--mu)] leading-snug mt-0.5">{item.detail}</div>
                           </div>
                           <DirChevron className="w-4 h-4 text-[var(--mu)] shrink-0" />
                         </button>
@@ -1378,11 +1412,11 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                     </div>
                   )}
                   {ctx.can('ORV-010', 'view') && (
-                    <div className="px-4 py-2 border-t border-[var(--bd)] bg-[var(--surface-2)]/40 flex justify-end">
+                    <div className="px-4 py-2.5 border-t border-[var(--bd)] bg-[var(--surface-2)]/40 flex justify-end">
                       <button
                         type="button"
                         onClick={() => ctx.go('ORV-010')}
-                        className="text-[12px] font-bold text-[var(--pri)] cursor-pointer min-h-[48px] inline-flex items-center"
+                        className="inline-flex items-center gap-1 min-h-[42px] px-3.5 py-1.5 rounded-[11px] bg-[var(--card)] border border-[var(--bd)] text-[13px] font-bold text-[var(--pri)] cursor-pointer active:scale-95 shadow-sm"
                       >
                         فتح مركز الإشعارات ({unreadNotifs.length})
                       </button>
@@ -1400,30 +1434,32 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
   };
 
   return (
-    <div className={`space-y-3 min-w-0 ${numbersMasked ? 'amt-hidden' : ''}`} data-screen-code="ORV-007">
-      {/* 1. Clean Greeting Header */}
-      <div className="px-0.5 pt-0.5">
+    <div className={`space-y-3.5 min-w-0 ${numbersMasked ? 'amt-hidden' : ''}`} data-screen-code="ORV-007">
+      {/* 1. Clean Compact Greeting Header */}
+      <div className="px-0.5 flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <h1 className="text-[23px] font-bold tracking-tight text-[var(--tx)] leading-[1.3]">
+          <h1 className="text-[21px] font-extrabold tracking-tight text-[var(--tx)] leading-[1.3] truncate">
             {rk === 'platform' ? 'الإدارة التقنية للمنصة' : `مرحباً، ${ctx.user.name}`}
           </h1>
-          <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium text-[var(--mu)] mt-0.5 leading-[1.45]">
-            <span>{ctx.user.roleName}</span>
-            <span aria-hidden="true">•</span>
-            <span>
-              {rk === 'platform'
-                ? 'منصة أورفكس'
-                : typeof m.trialBalanced === 'boolean'
-                  ? m.trialBalanced
-                    ? 'الحالة متوازنة'
-                    : 'تحتاج مراجعة التوازن'
-                  : ctx.settings.name}
+          <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--mu)] mt-0.5 leading-[1.35] min-w-0">
+            <span className="truncate">
+              {rk === 'platform' ? 'منصة أورفكس' : ctx.settings.name || 'الحسابات متوازنة'}
             </span>
-            {typeof m.trialBalanced === 'boolean' && m.trialBalanced && (
+            {(typeof m.trialBalanced !== 'boolean' || m.trialBalanced) && (
               <CheckCircle2 className="w-4 h-4 text-[var(--ok)] shrink-0" />
             )}
           </div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setCustomizerOpen(true)}
+          aria-label="تخصيص الشاشة الرئيسية"
+          className="h-10 px-3 rounded-[11px] bg-[var(--card)]/85 border border-[var(--bd)]/75 text-[12.5px] font-bold text-[var(--mu)] hover:text-[var(--tx)] active:border-[var(--pri)] inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+        >
+          <SlidersHorizontal className="w-4 h-4 text-[var(--pri)]" />
+          <span>ترتيب</span>
+        </button>
       </div>
 
       {/* 2. Soft Emerald Alert Strip */}
@@ -1431,26 +1467,26 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
         <button
           type="button"
           onClick={() => ctx.go(urgentTask.screen, urgentTask.param || null)}
-          className="orvex-alert-bar w-full min-h-[44px] px-3.5 py-2 flex items-center gap-2.5 text-start text-[13.5px] font-semibold cursor-pointer active:scale-[0.99] transition-transform"
+          className="orvex-alert-bar w-full min-h-[46px] px-3.5 py-2.5 flex items-center gap-2.5 text-start text-[14px] font-bold cursor-pointer active:scale-[0.99] transition-transform"
         >
-          <AlertTriangle className="w-[19px] h-[19px] text-[var(--alert-icon)] shrink-0" strokeWidth={2} />
-          <span className="leading-[1.4] flex-1 truncate">{formatNotificationText(urgentTask.title)}</span>
+          <AlertTriangle className="w-[18px] h-[18px] text-[var(--alert-icon)] shrink-0" strokeWidth={2} />
+          <span className="leading-[1.35] flex-1 truncate">{formatNotificationText(urgentTask.title)}</span>
           <DirChevron className="w-4 h-4 text-[var(--tx)]/65 shrink-0" />
         </button>
       )}
 
       {rk === 'platform' && (
-        <div className="orvex-alert-bar px-3.5 py-2.5 flex items-center gap-2 text-[12.5px] font-bold">
+        <div className="orvex-alert-bar px-3.5 py-2.5 flex items-center gap-2 text-[13.5px] font-bold">
           <LockKeyhole className="w-4 h-4 shrink-0" />
           <span>عزل مالي تام مفعّل على الخادم لحماية بيانات المنشآت.</span>
         </div>
       )}
 
-      {/* 3. Hero Card & 2x2 KPIs */}
+      {/* 3. Signature Hero: Daily Summary (الملخص اليومي) */}
       {renderSection('daily_summary')}
 
       {/* 4. Category Cards & Collapsible Activity */}
-      <div className="space-y-3 min-w-0">
+      <div className="space-y-3.5 min-w-0">
         {effectiveOrder
           .filter((s) => s !== 'daily_summary')
           .map((secId) => renderSection(secId))}
@@ -1463,9 +1499,9 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
           aria-label="الباقة المجانية"
           className={`${cardCls} p-3.5 space-y-2`}
         >
-          <div className="flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center justify-between gap-2 text-[14px]">
             <span className="font-bold text-[var(--tx)]">الباقة المجانية</span>
-            <span className="tabular-nums font-bold text-[var(--pri)]">
+            <span className="tabular-nums font-extrabold text-[var(--pri)]">
               <span dir="ltr">{trialPct}%</span> · {postedCount} / {trialLimit}
             </span>
           </div>
@@ -1475,13 +1511,13 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
             heightClass="h-1.5"
             testId="trial-quota-fill"
           />
-          <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--mu)]">
-            <span className="tabular-nums">متبقي {Math.max(0, trialLimit - postedCount)} عملية</span>
+          <div className="flex items-center justify-between gap-2 text-[13px] text-[var(--mu)] pt-0.5">
+            <span className="tabular-nums font-medium">متبقي {Math.max(0, trialLimit - postedCount)} عملية</span>
             {ctx.can('ORV-116', 'view') && (
               <button
                 type="button"
                 onClick={() => ctx.go('ORV-116')}
-                className="font-bold text-[var(--pri)] cursor-pointer min-h-[48px] inline-flex items-center"
+                className="inline-flex items-center gap-1 min-h-[40px] px-3.5 py-1 rounded-[10px] bg-[var(--surface-2)] border border-[var(--bd)] text-[13px] font-bold text-[var(--pri)] cursor-pointer active:scale-95 shadow-sm"
               >
                 تفاصيل الباقة
               </button>
@@ -1570,23 +1606,106 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
         </div>
       </BottomSheet>
 
-      {/* Clean Grouped Sub-Menu BottomSheet */}
+      {/* Clean Apple-Style Grouped Sub-Menu BottomSheet */}
       <BottomSheet
         open={Boolean(activeSubMenuMod)}
         onClose={() => setActiveSubMenuMod(null)}
         title={activeSubMenuMod ? (ctx.lang === 'ar' ? activeSubMenuMod.nameAr : activeSubMenuMod.nameEn) : ''}
         subtitle={activeSubMenuMod ? (ctx.lang === 'ar' ? activeSubMenuMod.shortDescAr : activeSubMenuMod.shortDescEn) : undefined}
       >
-        {activeSubMenuMod && (
-          <div
-            data-testid="module-submenu-list"
-            className="divide-y divide-[var(--bd)] border border-[var(--bd)] rounded-[var(--r-control)] overflow-hidden bg-[var(--card)]"
-          >
-            {activeSubMenuMod.subItems
-              .filter((sub) => ctx.can(sub.code, 'view'))
-              .map((sub) => {
-                const SubIcon = MODULE_UNIQUE_ICON[activeSubMenuMod.id] || activeSubMenuMod.icon;
-                const catCssVar = MODULE_TINT_VAR[activeSubMenuMod.id] || '--pri';
+        {activeSubMenuMod && (() => {
+          const groupId = getMenuModuleGroupId(activeSubMenuMod.id);
+          if (groupId) {
+            const cfg = MODULE_NAV_CONFIGS[groupId];
+            const visibleGroups = cfg.groups
+              .map((g) => ({
+                ...g,
+                items: g.items.filter((item) =>
+                  item.requireAdd
+                    ? ctx.can(item.code, 'add') || ctx.can(item.code, 'view')
+                    : ctx.can(item.code, 'view'),
+                ),
+              }))
+              .filter((g) => g.items.length > 0);
+            const catCssVar = MODULE_TINT_VAR[activeSubMenuMod.id] || '--pri';
+            return (
+              <div data-testid="module-submenu-list" className="space-y-3.5">
+                {visibleGroups.map((group) => (
+                  <div key={group.id} className="space-y-1.5">
+                    <div className="flex items-center justify-between px-1">
+                      <span className="text-[12.5px] font-extrabold text-[var(--mu)]">
+                        {ctx.lang === 'ar' ? group.labelAr : group.labelEn}
+                      </span>
+                      <span className="text-[11px] font-bold text-[var(--mu)] tabular-nums">{group.items.length}</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {group.items.map((item, idx) => {
+                        const ItemIcon = item.icon;
+                        const isOddLast = group.items.length % 2 === 1 && idx === group.items.length - 1;
+                        return (
+                          <button
+                            key={`${item.code}-${item.labelAr}`}
+                            type="button"
+                            onClick={() => {
+                              setActiveSubMenuMod(null);
+                              ctx.go(item.code);
+                            }}
+                            className={`rounded-[14px] border border-[var(--bd)] bg-[var(--card)] shadow-[var(--shadow-sm)] p-2.5 text-start cursor-pointer transition-all active:scale-[0.98] active:border-[var(--pri)] hover:border-[var(--pri)]/45 min-w-0 ${
+                              isOddLast
+                                ? 'col-span-2 flex items-center justify-between gap-2.5 min-h-[58px]'
+                                : 'flex flex-col justify-between gap-2 min-h-[88px]'
+                            }`}
+                          >
+                            <div className={`flex items-center gap-2 min-w-0 ${isOddLast ? 'flex-1' : 'justify-between'}`}>
+                              <span
+                                style={{ '--cat-tint': `var(${catCssVar})` } as React.CSSProperties}
+                                className="w-9 h-9 rounded-[11px] orvex-cat-icon inline-flex items-center justify-center shrink-0"
+                              >
+                                <ItemIcon className="w-[18px] h-[18px]" />
+                              </span>
+                              {isOddLast ? (
+                                <div className="min-w-0 flex-1">
+                                  <div className="font-extrabold text-[13.5px] text-[var(--tx)] leading-[1.25] truncate">
+                                    {ctx.lang === 'ar' ? item.labelAr : item.labelEn}
+                                  </div>
+                                  {item.descAr && (
+                                    <div className="text-[11.5px] font-medium text-[var(--mu)] leading-[1.3] mt-0.5 truncate">{item.descAr}</div>
+                                  )}
+                                </div>
+                              ) : (
+                                <DirChevron className="w-4 h-4 text-[var(--mu)] shrink-0" />
+                              )}
+                            </div>
+                            {isOddLast ? (
+                              <DirChevron className="w-4 h-4 text-[var(--mu)] shrink-0" />
+                            ) : (
+                              <div className="min-w-0">
+                                <div className="font-extrabold text-[13px] text-[var(--tx)] leading-[1.25] line-clamp-1">
+                                  {ctx.lang === 'ar' ? item.labelAr : item.labelEn}
+                                </div>
+                                {item.descAr && (
+                                  <div className="text-[11.5px] font-medium text-[var(--mu)] leading-[1.3] mt-0.5 line-clamp-2">{item.descAr}</div>
+                                )}
+                              </div>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          }
+
+          const permittedSubs = activeSubMenuMod.subItems.filter((sub) => ctx.can(sub.code, 'view'));
+          const SubIcon = MODULE_UNIQUE_ICON[activeSubMenuMod.id] || activeSubMenuMod.icon;
+          const catCssVar = MODULE_TINT_VAR[activeSubMenuMod.id] || '--pri';
+
+          return (
+            <div data-testid="module-submenu-list" className="grid grid-cols-2 gap-2">
+              {permittedSubs.map((sub, idx) => {
+                const isOddLast = permittedSubs.length % 2 === 1 && idx === permittedSubs.length - 1;
                 return (
                   <button
                     key={`${sub.code}-${sub.labelAr}`}
@@ -1595,28 +1714,46 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                       setActiveSubMenuMod(null);
                       ctx.go(sub.code);
                     }}
-                    className="w-full min-h-[54px] px-3.5 py-2.5 text-start flex items-center justify-between gap-3 active:bg-[var(--surface-2)] cursor-pointer transition-colors"
+                    className={`rounded-[14px] border border-[var(--bd)] bg-[var(--card)] shadow-[var(--shadow-sm)] p-2.5 text-start cursor-pointer transition-all active:scale-[0.98] active:border-[var(--pri)] hover:border-[var(--pri)]/45 min-w-0 ${
+                      isOddLast
+                        ? 'col-span-2 flex items-center justify-between gap-2.5 min-h-[58px]'
+                        : 'flex flex-col justify-between gap-2 min-h-[88px]'
+                    }`}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className={`flex items-center gap-2 min-w-0 ${isOddLast ? 'flex-1' : 'justify-between'}`}>
                       <span
                         style={{ '--cat-tint': `var(${catCssVar})` } as React.CSSProperties}
-                        className="w-9 h-9 orvex-cat-icon inline-flex items-center justify-center shrink-0"
+                        className="w-9 h-9 rounded-[11px] orvex-cat-icon inline-flex items-center justify-center shrink-0"
                       >
-                        <SubIcon className="w-4 h-4" />
+                        <SubIcon className="w-[18px] h-[18px]" />
                       </span>
+                      {isOddLast ? (
+                        <div className="min-w-0 flex-1">
+                          <div className="font-extrabold text-[13.5px] text-[var(--tx)] leading-[1.25] truncate">
+                            {ctx.lang === 'ar' ? sub.labelAr : sub.labelEn}
+                          </div>
+                          <div className="text-[11.5px] font-medium text-[var(--mu)] leading-[1.3] mt-0.5 truncate">{sub.descAr}</div>
+                        </div>
+                      ) : (
+                        <DirChevron className="w-4 h-4 text-[var(--mu)] shrink-0" />
+                      )}
+                    </div>
+                    {isOddLast ? (
+                      <DirChevron className="w-4 h-4 text-[var(--mu)] shrink-0" />
+                    ) : (
                       <div className="min-w-0">
-                        <div className="font-bold text-[13px] text-[var(--tx)] leading-snug">
+                        <div className="font-extrabold text-[13px] text-[var(--tx)] leading-[1.25] line-clamp-1">
                           {ctx.lang === 'ar' ? sub.labelAr : sub.labelEn}
                         </div>
-                        <div className="text-[11px] text-[var(--mu)] leading-snug mt-0.5">{sub.descAr}</div>
+                        <div className="text-[11.5px] font-medium text-[var(--mu)] leading-[1.3] mt-0.5 line-clamp-2">{sub.descAr}</div>
                       </div>
-                    </div>
-                    <DirChevron className="w-4 h-4 text-[var(--mu)] shrink-0" />
+                    )}
                   </button>
                 );
               })}
-          </div>
-        )}
+            </div>
+          );
+        })()}
       </BottomSheet>
 
       {/* Dashboard Customizer Modal */}
@@ -1920,21 +2057,33 @@ export function NotificationsCenterView({ ctx }: { ctx: AppCtx }) {
     <div className="space-y-3" data-screen-code="ORV-010">
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--bd)]">
         <div>
-          <h1 className="text-[24px] font-bold text-[var(--tx)] leading-[1.3]">مركز الإشعارات والتنبيهات الذكية</h1>
-          <p className="text-[13px] font-normal text-[var(--mu)] mt-0.5 leading-[1.5]">رصد آلي للمخزون والصلاحية والديون المتأخرة والاعتمادات</p>
+          <h1 className="text-[24px] font-extrabold text-[var(--tx)] leading-[1.3]">مركز الإشعارات والتنبيهات الذكية</h1>
+          <p className="text-[13.5px] font-medium text-[var(--mu)] mt-0.5 leading-[1.5]">رصد آلي للمخزون والصلاحية والديون المتأخرة والاعتمادات</p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5 w-full">
           {ctx.user.roleKey !== 'platform' && (
-            <button type="button" disabled={scanning} onClick={scanNow} className={`${btnPrimary} flex-1 text-xs`}>
+            <button type="button" disabled={scanning} onClick={scanNow} className={`${btnPrimary} flex-1`}>
               <ShieldAlert className="w-4 h-4" />
               <span>{scanning ? 'جاري الفحص...' : 'فحص التنبيهات الذكية'}</span>
             </button>
           )}
-          <button type="button" onClick={markAll} className={`${btnSecondary} text-xs`}>
+          <button type="button" onClick={markAll} className={btnSecondary}>
             تعليم الكل كمقروء
           </button>
         </div>
       </div>
+
+      <ModuleInternalNav
+        ctx={ctx}
+        moduleId="notifications"
+        activeScreen="ORV-010"
+        mode="hub"
+        metaByCode={{
+          'ORV-027': `${list.filter((n) => classifyNotif(n) === 'debt').length} تنبيه`,
+          'ORV-049': `${list.filter((n) => classifyNotif(n) === 'stock').length} تنبيه`,
+          'ORV-063': `${list.filter((n) => classifyNotif(n) === 'approvals').length} طلب`,
+        }}
+      />
 
       <SectionTabs
         tabs={[
@@ -1949,18 +2098,18 @@ export function NotificationsCenterView({ ctx }: { ctx: AppCtx }) {
       />
 
       {browserPerm !== 'unsupported' && browserPerm !== 'granted' && (
-        <div className={`${cardCls} p-3.5 flex items-center justify-between gap-2 text-xs`}>
+        <div className={`${cardCls} p-3.5 flex items-center justify-between gap-2`}>
           <div className="min-w-0">
-            <div className="font-bold text-[var(--tx)]">إشعارات الجوال الفورية</div>
-            <div className="text-[11px] text-[var(--mu)]">فعّل الإشعارات لاستلام تنبيهات المخزون والديون تلقائياً</div>
+            <div className="text-[14.5px] font-bold text-[var(--tx)]">إشعارات الجوال الفورية</div>
+            <div className="text-[12.5px] font-medium text-[var(--mu)]">فعّل الإشعارات لاستلام تنبيهات المخزون والديون تلقائياً</div>
           </div>
-          <button type="button" onClick={enableBrowserAlerts} className={`${btnSecondary} text-xs shrink-0`}>
+          <button type="button" onClick={enableBrowserAlerts} className={`${btnSecondary} shrink-0`}>
             تفعيل
           </button>
         </div>
       )}
 
-      <div className={`${cardCls} divide-y divide-[var(--bd)] overflow-hidden`}>
+      <div className={listGroupCls}>
         {filtered.map((n) => {
           const cat = classifyNotif(n);
           const prioTone =
@@ -1970,15 +2119,15 @@ export function NotificationsCenterView({ ctx }: { ctx: AppCtx }) {
                 ? 'warning'
                 : 'info';
           return (
-            <div key={n.id} className="p-3.5 flex items-center justify-between gap-3">
+            <div key={n.id} className="px-3.5 py-3 flex items-center justify-between gap-3">
               <div className="flex items-start gap-2.5 min-w-0 flex-1">
                 {n.read ? (
-                  <Bell className="w-4 h-4 mt-0.5 shrink-0 text-[var(--mu)]" />
+                  <Bell className="w-4 h-4 mt-1 shrink-0 text-[var(--mu)]" />
                 ) : (
-                  <ShieldAlert className="w-4 h-4 mt-0.5 shrink-0 text-[var(--wa)]" />
+                  <ShieldAlert className="w-4 h-4 mt-1 shrink-0 text-[var(--wa)]" />
                 )}
                 <div className="min-w-0 space-y-1">
-                  <div className={`text-[13px] leading-snug ${n.read ? 'text-[var(--mu)]' : 'font-bold text-[var(--tx)]'}`}>
+                  <div className={`text-[14.5px] leading-snug ${n.read ? 'font-medium text-[var(--mu)]' : 'font-bold text-[var(--tx)]'}`}>
                     {formatNotificationText(n.text)}
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
@@ -1986,7 +2135,7 @@ export function NotificationsCenterView({ ctx }: { ctx: AppCtx }) {
                       tone={prioTone}
                       label={cat === 'stock' ? 'مخزون' : cat === 'debt' ? 'مديونية' : cat === 'recurring' ? 'متكرر' : cat === 'approvals' ? 'اعتماد' : 'تنبيه'}
                     />
-                    <span dir="ltr" className="text-[11px] text-[var(--mu)] tabular-nums">
+                    <span dir="ltr" className="text-[12.5px] font-medium text-[var(--mu)] tabular-nums">
                       {formatDateAr(n.at, ctx.lang, true)}
                     </span>
                   </div>
@@ -1995,7 +2144,7 @@ export function NotificationsCenterView({ ctx }: { ctx: AppCtx }) {
               <button
                 type="button"
                 onClick={() => ctx.go(n.screen || 'ORV-007')}
-                className={`${btnSecondary} min-h-[48px] px-3 text-xs shrink-0`}
+                className={`${btnSecondary} min-h-[42px] px-3.5 text-[13px] shrink-0`}
               >
                 عرض
               </button>
@@ -2006,26 +2155,26 @@ export function NotificationsCenterView({ ctx }: { ctx: AppCtx }) {
       </div>
 
       {ctx.user.roleKey === 'owner' && rules.length > 0 && (
-        <div className={`${cardCls} p-3.5 space-y-2.5`}>
-          <div className="flex items-center justify-between">
-            <h2 className="text-xs font-bold text-[var(--tx)]">قواعد التنبيه التلقائي (للمالك)</h2>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between px-1">
+            <h2 className="text-[15.5px] font-extrabold text-[var(--tx)]">قواعد التنبيه التلقائي (للمالك)</h2>
             <Chip tone="brand" label={`${rules.filter((r) => r.enabled).length} مفعّلة`} />
           </div>
-          <div className="space-y-2">
+          <div className={listGroupCls}>
             {rules.map((r) => (
               <div
                 key={r.id}
-                className="rounded-[var(--r-control)] border border-[var(--bd)] bg-[var(--surface-2)]/60 p-2.5 flex items-center justify-between gap-2 text-xs"
+                className="px-3.5 py-3 flex items-center justify-between gap-2"
               >
                 <div className="min-w-0">
-                  <div className="font-bold text-[var(--tx)]">{ruleLabel(r.kind)}</div>
-                  <div className="text-[11px] text-[var(--mu)]">الحد: {r.threshold}</div>
+                  <div className="text-[14.5px] font-bold text-[var(--tx)]">{ruleLabel(r.kind)}</div>
+                  <div className="text-[12.5px] font-medium text-[var(--mu)]">الحد: {r.threshold}</div>
                 </div>
                 <button
                   type="button"
                   disabled={ruleBusyId === r.id}
                   onClick={() => toggleRule(r)}
-                  className={`${r.enabled ? btnPrimary : btnSecondary} min-h-[48px] px-3 text-xs`}
+                  className={`${r.enabled ? btnPrimary : btnSecondary} min-h-[42px] px-3.5 text-[13px] shrink-0`}
                 >
                   {r.enabled ? 'مفعّل' : 'متوقف'}
                 </button>

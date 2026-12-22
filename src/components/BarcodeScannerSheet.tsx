@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BrowserMultiFormatReader } from '@zxing/browser';
 import { Camera, Flashlight, Keyboard, RefreshCw, ScanBarcode } from 'lucide-react';
 import { BottomSheet, btnPrimary, btnSecondary, inputCls } from './UiPrimitives';
 
@@ -163,6 +162,8 @@ export function BarcodeScannerSheet({
           rafRef.current = requestAnimationFrame(tick);
         } else {
           setEngineLabel('محرك المسح المتوافق (ZXing)');
+          const { BrowserMultiFormatReader } = await import('@zxing/browser');
+          if (!active || detectedOnceRef.current) return;
           const reader = new BrowserMultiFormatReader();
           const controls = await reader.decodeFromVideoElement(video, (result) => {
             if (!active || detectedOnceRef.current) return;
@@ -226,20 +227,20 @@ export function BarcodeScannerSheet({
         </div>
 
         {/* Camera Controls */}
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2.5">
           <button
             type="button"
             onClick={() => setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'))}
-            className={`${btnSecondary} flex-1 text-xs`}
+            className={`${btnSecondary} flex-1 text-[13px] font-bold`}
           >
-            <RefreshCw className="w-4 h-4 text-[var(--brand)]" />
+            <RefreshCw className="w-4 h-4 text-[var(--pri)]" />
             <span>تبديل الكاميرا</span>
           </button>
           <button
             type="button"
             disabled={!torchSupported}
             onClick={toggleTorch}
-            className={`${btnSecondary} flex-1 text-xs ${torchOn ? 'border-[var(--warning)] text-[var(--warning)]' : ''}`}
+            className={`${btnSecondary} flex-1 text-[13px] font-bold ${torchOn ? 'border-[var(--warning)] text-[var(--warning)]' : ''}`}
           >
             <Flashlight className="w-4 h-4" />
             <span>{torchOn ? 'إطفاء الفلاش' : 'الفلاش'}</span>
@@ -247,7 +248,7 @@ export function BarcodeScannerSheet({
         </div>
 
         {engineLabel && (
-          <div className="text-[11px] text-center text-[var(--text-muted)]">{engineLabel}</div>
+          <div className="text-[12.5px] font-medium text-center text-[var(--text-muted)]">{engineLabel}</div>
         )}
 
         {/* Manual Entry Fallback */}
@@ -259,7 +260,7 @@ export function BarcodeScannerSheet({
           }}
           className="pt-2 border-t border-[var(--border)] space-y-2"
         >
-          <label className="text-xs font-semibold text-[var(--text-muted)] flex items-center gap-1.5">
+          <label className="text-[13px] font-semibold text-[var(--text-muted)] flex items-center gap-1.5">
             <Keyboard className="w-3.5 h-3.5 text-[var(--brand)]" />
             <span>إدخال يدوي أو قارئ لاسلكي</span>
           </label>

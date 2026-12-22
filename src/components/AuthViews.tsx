@@ -46,6 +46,7 @@ export function AuthViews({
   const [regEmail, setRegEmail] = useState('');
   const [regPhone, setRegPhone] = useState('');
   const [regPass, setRegPass] = useState('');
+  const [regAccountType, setRegAccountType] = useState<'independent' | 'company'>('independent');
   const [regTemplate, setRegTemplate] = useState<'retail' | 'distribution' | 'services' | 'enterprise'>('distribution');
   const [regCountry, setRegCountry] = useState('SA');
   const [regCurrency, setRegCurrency] = useState('SAR');
@@ -112,7 +113,7 @@ export function AuthViews({
           email: regEmail,
           phone: regPhone,
           password: regPass,
-          accountType: 'company',
+          accountType: regAccountType,
           activityTemplate: regTemplate,
           country: regCountry,
           currency: regCurrency,
@@ -241,41 +242,41 @@ export function AuthViews({
             </section>
 
             <div className="flex flex-col gap-3.5">
-              <section className={`${cardCls} p-4 space-y-3.5`}>
-                <div className="pb-2 border-b border-[var(--bd)]">
-                  <div className="font-bold text-[14px] text-[var(--tx)]">مزايا التشغيل والرقابة</div>
+              <section className={`${cardCls} overflow-hidden`}>
+                <div className="px-4 py-3 border-b border-[var(--bd)]">
+                  <div className="font-extrabold text-[15px] text-[var(--tx)]">مزايا التشغيل والرقابة</div>
                 </div>
-                <div className="space-y-3">
-                  <div className="p-3 rounded-[var(--r-control)] bg-[var(--surface-2)]/70 border border-[var(--bd)]">
-                    <div className="font-bold text-xs text-[var(--text)]">محاسبة مزدوجة آلية</div>
-                    <p className="text-[11.5px] text-[var(--text-muted)] mt-0.5 leading-relaxed">
+                <div className="divide-y divide-[var(--bd)]">
+                  <div className="px-4 py-3">
+                    <div className="font-bold text-[14px] text-[var(--text)]">محاسبة مزدوجة آلية</div>
+                    <p className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 leading-relaxed">
                       ترحيل قيود تلقائي ومتوازن مع 22 حساباً قياسياً وميزان مراجعة فوري.
                     </p>
                   </div>
-                  <div className="p-3 rounded-[var(--r-control)] bg-[var(--surface-2)]/70 border border-[var(--bd)]">
-                    <div className="font-bold text-xs text-[var(--text)]">إدارة مرنة (فردي أو مع عمال)</div>
-                    <p className="text-[11.5px] text-[var(--text-muted)] mt-0.5 leading-relaxed">
+                  <div className="px-4 py-3">
+                    <div className="font-bold text-[14px] text-[var(--text)]">إدارة مرنة (فردي أو مع عمال)</div>
+                    <p className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 leading-relaxed">
                       ابدأ فوراً بصفتك مالك المنشأة، وأضف عمالك متى ما أردت بمفاتيح صلاحيات واضحة.
                     </p>
                   </div>
-                  <div className="p-3 rounded-[var(--r-control)] bg-[var(--surface-2)]/70 border border-[var(--bd)]">
-                    <div className="font-bold text-xs text-[var(--text)]">جاهز للعمل بدون إنترنت</div>
-                    <p className="text-[11.5px] text-[var(--text-muted)] mt-0.5 leading-relaxed">
+                  <div className="px-4 py-3">
+                    <div className="font-bold text-[14px] text-[var(--text)]">جاهز للعمل بدون إنترنت</div>
+                    <p className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 leading-relaxed">
                       حفظ تلقائي للعمليات محلياً عند انقطاع الشبكة ومزامنة فور عودة الاتصال.
                     </p>
                   </div>
                 </div>
               </section>
 
-              <section className={`${cardCls} p-4 flex flex-col gap-1 text-xs`}>
-                <div className="flex items-center justify-between gap-2">
+              <section className={`${cardCls} p-4 flex flex-col gap-1`}>
+                <div className="flex items-center justify-between gap-2 text-[14px]">
                   <div className="flex items-center gap-1.5 font-bold text-[var(--tx)]">
                     <ShieldCheck className="w-4 h-4 text-[var(--pri)] shrink-0" />
                     <span>الباقة المجانية · 22 دولة عربية</span>
                   </div>
-                  <span className="text-[11px] font-bold text-[var(--pri)]">40 عملية</span>
+                  <span className="text-[12.5px] font-extrabold text-[var(--pri)]">40 عملية</span>
                 </div>
-                <span className="text-[11.5px] text-[var(--mu)]">
+                <span className="text-[12.5px] font-medium text-[var(--mu)]">
                   تتضمن تجربة جميع الأقسام والطباعة والتقارير ورمز ZATCA.
                 </span>
               </section>
@@ -290,20 +291,20 @@ export function AuthViews({
                 <div className="flex items-center gap-3 mb-4 pb-3 border-b border-[var(--bd)]">
                   <OrvexLogo size={46} variant="app" />
                   <div className="min-w-0">
-                    <h1 className="text-[17px] font-bold text-[var(--tx)]">تسجيل الدخول إلى ORVEX</h1>
-                    <p className="text-[11.5px] text-[var(--mu)] mt-0.5">
+                    <h1 className="text-[18px] font-extrabold text-[var(--tx)]">تسجيل الدخول إلى ORVEX</h1>
+                    <p className="text-[12.5px] font-medium text-[var(--mu)] mt-0.5">
                       أدخل البريد الإلكتروني أو رقم الجوال/الدخول وكلمة المرور.
                     </p>
                   </div>
                 </div>
 
                 {error && (
-                  <div className="mb-3 px-3 py-2.5 rounded-[var(--r-control)] bg-[var(--error-soft)] border border-[var(--er)]/35 text-[var(--er)] text-xs font-semibold">
+                  <div className="mb-3 px-3 py-2.5 rounded-[var(--r-control)] bg-[var(--error-soft)] border border-[var(--er)]/35 text-[var(--er)] text-[13px] font-semibold">
                     {error}
                   </div>
                 )}
                 {info && (
-                  <div className="mb-3 px-3 py-2.5 rounded-[var(--r-control)] bg-[var(--success-soft)] border border-[var(--ok)]/35 text-[var(--ok)] text-xs font-semibold">
+                  <div className="mb-3 px-3 py-2.5 rounded-[var(--r-control)] bg-[var(--success-soft)] border border-[var(--ok)]/35 text-[var(--ok)] text-[13px] font-semibold">
                     {info}
                   </div>
                 )}
@@ -316,7 +317,7 @@ export function AuthViews({
                   className="space-y-3"
                 >
                   <div>
-                    <label className="block text-[11.5px] font-semibold text-[var(--text)] mb-1">البريد الإلكتروني أو رقم الدخول / الجوال</label>
+                    <label className="block text-[12.5px] font-semibold text-[var(--text)] mb-1">البريد الإلكتروني أو رقم الدخول / الجوال</label>
                     <input
                       className={inputCls}
                       value={email}
@@ -327,11 +328,11 @@ export function AuthViews({
                   </div>
                   <div>
                     <div className="flex items-center justify-between mb-1">
-                      <label className="text-[11.5px] font-semibold text-[var(--text)]">كلمة المرور</label>
+                      <label className="text-[12.5px] font-semibold text-[var(--text)]">كلمة المرور</label>
                       <button
                         type="button"
                         onClick={() => goAuth('ORV-006')}
-                        className="text-[11.5px] font-medium text-[var(--brand)] active:underline cursor-pointer min-h-[48px] px-1"
+                        className="text-[12.5px] font-semibold text-[var(--brand)] active:underline cursor-pointer min-h-[48px] px-1"
                       >
                         نسيت كلمة المرور؟
                       </button>
@@ -357,7 +358,7 @@ export function AuthViews({
 
                   {otpSent && (
                     <div>
-                      <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">
+                      <label className="block text-[12.5px] font-semibold text-[var(--text-muted)] mb-1">
                         رمز التحقق الاختياري (تجريبي: 123456)
                       </label>
                       <input
@@ -422,7 +423,7 @@ export function AuthViews({
                     <React.Fragment key={s.step}>
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span
-                          className={`w-6 h-6 rounded-full text-[11px] font-mono-num font-bold inline-flex items-center justify-center shrink-0 ${
+                          className={`w-6 h-6 rounded-full text-[12px] font-mono-num font-bold inline-flex items-center justify-center shrink-0 ${
                             done
                               ? 'bg-[var(--success-solid)] text-[var(--on-success)]'
                               : active
@@ -433,8 +434,8 @@ export function AuthViews({
                           {done ? <Check className="w-3.5 h-3.5" /> : s.step}
                         </span>
                         <span
-                          className={`text-[11.5px] leading-snug ${
-                            active ? 'font-bold text-[var(--tx)]' : 'text-[var(--mu)]'
+                          className={`text-[13px] leading-snug ${
+                            active ? 'font-bold text-[var(--tx)]' : 'font-medium text-[var(--mu)]'
                           }`}
                         >
                           {s.label}
@@ -448,26 +449,62 @@ export function AuthViews({
 
               {authScreen === 'ORV-003' && (
                 <div className={`${cardCls} p-4`}>
-                  <h2 className="text-[16px] font-bold mb-0.5">إنشاء حساب جديد</h2>
-                  <p className="text-xs text-[var(--mu)] mb-4">ابدأ بتعريف اسم منشأتك وبيانات التواصل الأساسية.</p>
-                  {error && <div className="mb-3 p-2.5 rounded-[var(--r-control)] bg-[var(--error-soft)] border border-[var(--er)]/40 text-[var(--er)] text-xs font-semibold">{error}</div>}
+                  <h2 className="text-[17px] font-extrabold mb-0.5">إنشاء حساب جديد</h2>
+                  <p className="text-[13px] font-medium text-[var(--mu)] mb-4">اختر طريقة عملك وعرّف اسم نشاطك وبيانات التواصل الأساسية.</p>
+                  {error && <div className="mb-3 p-2.5 rounded-[var(--r-control)] bg-[var(--error-soft)] border border-[var(--er)]/40 text-[var(--er)] text-[13px] font-semibold">{error}</div>}
                   <div className="space-y-3">
                     <div>
-                      <label className="block text-[11.5px] font-semibold mb-1">اسم المنشأة أو المندوب</label>
-                      <input className={inputCls} value={regName} onChange={(e) => setRegName(e.target.value)} placeholder="مثال: شركة الآفاق التجارية" />
+                      <label className="block text-[12.5px] font-semibold mb-1.5">طبيعة النشاط</label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setRegAccountType('independent')}
+                          className={`p-3 rounded-[var(--r-tile)] border text-start cursor-pointer transition-colors ${
+                            regAccountType === 'independent'
+                              ? 'border-[var(--pri)] bg-[var(--pri)]/10 text-[var(--tx)]'
+                              : 'border-[var(--bd)] bg-[var(--surface-2)]/60 text-[var(--mu)]'
+                          }`}
+                        >
+                          <div className="text-[13.5px] font-bold">أعمل بمفردي</div>
+                          <div className="text-[12px] font-medium opacity-85 mt-0.5 leading-snug">تاجر أو محل مستقل، بدون تعقيد فريق</div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRegAccountType('company')}
+                          className={`p-3 rounded-[var(--r-tile)] border text-start cursor-pointer transition-colors ${
+                            regAccountType === 'company'
+                              ? 'border-[var(--pri)] bg-[var(--pri)]/10 text-[var(--tx)]'
+                              : 'border-[var(--bd)] bg-[var(--surface-2)]/60 text-[var(--mu)]'
+                          }`}
+                        >
+                          <div className="text-[13.5px] font-bold">منشأة مع عمال</div>
+                          <div className="text-[12px] font-medium opacity-85 mt-0.5 leading-snug">تعدد مستخدمين وصلاحيات ومستودعات</div>
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[12.5px] font-semibold mb-1">
+                        {regAccountType === 'independent' ? 'اسم النشاط أو المتجر' : 'اسم المنشأة أو الشركة'}
+                      </label>
+                      <input
+                        className={inputCls}
+                        value={regName}
+                        onChange={(e) => setRegName(e.target.value)}
+                        placeholder={regAccountType === 'independent' ? 'مثال: متجر النور' : 'مثال: شركة الآفاق التجارية'}
+                      />
                     </div>
                     <div className="grid grid-cols-1 gap-3">
                       <div>
-                        <label className="block text-[11.5px] font-semibold mb-1">البريد الإلكتروني</label>
+                        <label className="block text-[12.5px] font-semibold mb-1">البريد الإلكتروني</label>
                         <input type="email" className={inputCls} value={regEmail} onChange={(e) => setRegEmail(e.target.value)} placeholder="name@company.com" />
                       </div>
                       <div>
-                        <label className="block text-[11.5px] font-semibold mb-1">رقم الجوال</label>
+                        <label className="block text-[12.5px] font-semibold mb-1">رقم الجوال</label>
                         <input className={`${inputCls} font-mono-num`} value={regPhone} onChange={(e) => setRegPhone(e.target.value)} placeholder="05xxxxxxxx" />
                       </div>
                     </div>
                     <div>
-                      <label className="block text-[11.5px] font-semibold mb-1">كلمة المرور (6 أحرف فأكثر)</label>
+                      <label className="block text-[12.5px] font-semibold mb-1">كلمة المرور (6 أحرف فأكثر)</label>
                       <input type="password" className={inputCls} value={regPass} onChange={(e) => setRegPass(e.target.value)} />
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--bd)]">
@@ -503,12 +540,12 @@ export function AuthViews({
 
               {authScreen === 'ORV-005' && (
                 <div className={`${cardCls} p-4`}>
-                  <h2 className="text-[16px] font-bold mb-0.5">تهيئة النشاط والأرصدة الافتتاحية</h2>
-                  <p className="text-xs text-[var(--mu)] mb-4">إعداد الدولة والعملة والضريبة وقالب النشاط.</p>
-                  {error && <div className="mb-3 p-2.5 rounded-[var(--r-control)] bg-[var(--error-soft)] border border-[var(--er)]/40 text-[var(--er)] text-xs font-semibold">{error}</div>}
+                  <h2 className="text-[17px] font-extrabold mb-0.5">تهيئة النشاط والأرصدة الافتتاحية</h2>
+                  <p className="text-[13px] font-medium text-[var(--mu)] mb-4">إعداد الدولة والعملة والضريبة وقالب النشاط.</p>
+                  {error && <div className="mb-3 p-2.5 rounded-[var(--r-control)] bg-[var(--error-soft)] border border-[var(--er)]/40 text-[var(--er)] text-[13px] font-semibold">{error}</div>}
                   <div className="grid grid-cols-1 gap-3">
                     <div>
-                      <label className="block text-[11.5px] font-semibold mb-1">قالب النشاط</label>
+                      <label className="block text-[12.5px] font-semibold mb-1">قالب النشاط</label>
                       <select className={inputCls} value={regTemplate} onChange={(e) => setRegTemplate(e.target.value as typeof regTemplate)}>
                         <option value="distribution">تجارة وتوزيع</option>
                         <option value="retail">بيع تجزئة</option>
@@ -517,7 +554,7 @@ export function AuthViews({
                       </select>
                     </div>
                     <div>
-                      <label className="block text-[11.5px] font-semibold mb-1">الدولة (22 دولة عربية)</label>
+                      <label className="block text-[12.5px] font-semibold mb-1">الدولة (22 دولة عربية)</label>
                       <select
                         className={inputCls}
                         value={regCountry}
@@ -541,7 +578,7 @@ export function AuthViews({
                     </div>
                     <div className="grid grid-cols-2 gap-2.5">
                       <div>
-                        <label className="block text-[11.5px] font-semibold mb-1">العملة الأساسية</label>
+                        <label className="block text-[12.5px] font-semibold mb-1">العملة الأساسية</label>
                         <select className={inputCls} value={regCurrency} onChange={(e) => setRegCurrency(e.target.value)}>
                           {CURRENCIES.map((c) => (
                             <option key={c.code} value={c.code}>
@@ -551,17 +588,17 @@ export function AuthViews({
                         </select>
                       </div>
                       <div>
-                        <label className="block text-[11.5px] font-semibold mb-1">العهدة الافتتاحية</label>
+                        <label className="block text-[12.5px] font-semibold mb-1">العهدة الافتتاحية</label>
                         <input type="number" className={`${inputCls} font-mono-num`} value={regOpeningCash} onChange={(e) => setRegOpeningCash(Number(e.target.value))} />
                       </div>
                     </div>
                     <div className="flex items-center gap-2.5 pt-1">
                       <input id="taxEn" type="checkbox" checked={regTaxEnabled} onChange={(e) => setRegTaxEnabled(e.target.checked)} className="w-4 h-4 accent-[var(--brand)]" />
-                      <label htmlFor="taxEn" className="text-xs font-medium">تفعيل ضريبة القيمة المضافة</label>
+                      <label htmlFor="taxEn" className="text-[13px] font-semibold">تفعيل ضريبة القيمة المضافة</label>
                     </div>
                     {regTaxEnabled && (
                       <div>
-                        <label className="block text-[11.5px] font-semibold mb-1">نسبة الضريبة (%)</label>
+                        <label className="block text-[12.5px] font-semibold mb-1">نسبة الضريبة (%)</label>
                         <input type="number" className={`${inputCls} font-mono-num`} value={regTaxRate} onChange={(e) => setRegTaxRate(Number(e.target.value))} />
                       </div>
                     )}
@@ -589,14 +626,14 @@ export function AuthViews({
           {/* ORV-006 PASSWORD RECOVERY */}
           {authScreen === 'ORV-006' && (
             <div className={`${cardCls} w-full max-w-[460px] mx-auto p-5`}>
-              <h2 className="text-[16px] font-bold mb-0.5">استعادة كلمة المرور</h2>
-              <p className="text-xs text-[var(--text-muted)] mb-4">أدخل البريد الإلكتروني المرتبط بحسابك لاستلام رمز التحقق وتعيين كلمة مرور جديدة.</p>
-              {error && <div className="mb-3 p-2.5 rounded-[var(--r-control)] bg-[var(--error-soft)] border border-[var(--er)]/40 text-[var(--er)] text-xs font-semibold">{error}</div>}
-              {info && <div className="mb-3 p-2.5 rounded-[var(--r-control)] bg-[var(--primary-soft)] border border-[var(--pri)]/40 text-[var(--pri)] text-xs font-semibold">{info}</div>}
+              <h2 className="text-[17px] font-extrabold mb-0.5">استعادة كلمة المرور</h2>
+              <p className="text-[13px] font-medium text-[var(--text-muted)] mb-4">أدخل البريد الإلكتروني المرتبط بحسابك لاستلام رمز التحقق وتعيين كلمة مرور جديدة.</p>
+              {error && <div className="mb-3 p-2.5 rounded-[var(--r-control)] bg-[var(--error-soft)] border border-[var(--er)]/40 text-[var(--er)] text-[13px] font-semibold">{error}</div>}
+              {info && <div className="mb-3 p-2.5 rounded-[var(--r-control)] bg-[var(--primary-soft)] border border-[var(--pri)]/40 text-[var(--pri)] text-[13px] font-semibold">{info}</div>}
 
               <div className="space-y-3">
                 <div>
-                  <label className="block text-[11.5px] font-semibold mb-1">البريد الإلكتروني</label>
+                  <label className="block text-[12.5px] font-semibold mb-1">البريد الإلكتروني</label>
                   <input
                     type="email"
                     className={inputCls}
@@ -643,7 +680,7 @@ export function AuthViews({
                 ) : (
                   <>
                     <div>
-                      <label className="block text-[11.5px] font-semibold mb-1">رمز التحقق (6 أرقام)</label>
+                      <label className="block text-[12.5px] font-semibold mb-1">رمز التحقق (6 أرقام)</label>
                       <input
                         type="text"
                         maxLength={6}
@@ -654,7 +691,7 @@ export function AuthViews({
                       />
                     </div>
                     <div>
-                      <label className="block text-[11.5px] font-semibold mb-1">كلمة المرور الجديدة</label>
+                      <label className="block text-[12.5px] font-semibold mb-1">كلمة المرور الجديدة</label>
                       <div className="relative">
                         <input
                           type={showPass ? 'text' : 'password'}

@@ -1,20 +1,30 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
+  BarChart2,
   Bell,
   BookOpen,
   Boxes,
   Briefcase,
   Building2,
+  Calendar,
   CheckCheck,
+  ChevronDown,
+  ClipboardCheck,
   CreditCard,
   Database,
   Download,
-  Globe,
+  FileBarChart2,
+  FilePlus2,
+  FileText,
   HelpCircle,
   Home,
-  LayoutGrid,
+  Landmark,
+  LayoutDashboard,
   LogOut,
   Menu,
   Moon,
@@ -22,15 +32,25 @@ import {
   Percent,
   Plus,
   Printer,
+  Receipt,
   RefreshCw,
+  RotateCcw,
   Search,
   ServerCog,
   Settings,
-  ShieldCheck,
+  Shield,
+  ShoppingBag,
   ShoppingCart,
+  Smartphone,
+  Sparkles,
   Sun,
+  Target,
+  TrendingUp,
+  Truck,
+  UserCog,
   Users,
   Wallet,
+  Warehouse,
   Wifi,
   WifiOff,
   X,
@@ -38,8 +58,6 @@ import {
 import type { AppCtx } from '../lib/appTypes';
 import { formatDateAr, formatNotificationText } from '../lib/i18n';
 import {
-  MENU_SECTIONS,
-  ORVEX_MENU_MODULES,
   getModuleForScreen,
   getScreenDisplayName,
 } from '../lib/navContext';
@@ -47,6 +65,7 @@ import { usePWAInstall } from '../lib/pwa';
 import { SCREENS } from '../shared/catalog';
 import { GlobalSearchSheet } from './GlobalSearchSheet';
 import { QuickAddSheet } from './QuickAddFab';
+import { SmartAssistantSheet } from './SmartAssistantSheet';
 import { BottomSheet, EmptyState, OrvexLogo, btnSecondary } from './UiPrimitives';
 
 export function ShellLayout({
@@ -57,12 +76,21 @@ export function ShellLayout({
   children: React.ReactNode;
 }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [sectionsOpen, setSectionsOpen] = useState(false);
+  const [assistantOpen, setAssistantOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [expandedSectionId, setExpandedSectionId] = useState<string | null>('sec-main');
+  const [headerScrolled, setHeaderScrolled] = useState(false);
   const pwa = usePWAInstall();
+
+  useEffect(() => {
+    const onScroll = () => setHeaderScrolled(window.scrollY > 10);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   const currentScreenMeta = useMemo(() => SCREENS.find((s) => s.code === ctx.screen), [ctx.screen]);
   const activeModule = useMemo(() => getModuleForScreen(ctx.screen), [ctx.screen]);
@@ -73,139 +101,154 @@ export function ShellLayout({
     return () => window.removeEventListener('orvex:open-menu', openMenu);
   }, []);
 
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSidebarOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [sidebarOpen]);
+
   const isFullscreenSales = ['ORV-013', 'ORV-014', 'ORV-015', 'ORV-037'].includes(ctx.screen);
 
-  const permittedScreens = useMemo(() => {
-    return SCREENS.filter((s) => {
-      if (s.id <= 6 || s.code === 'ORV-008' || s.code === 'ORV-009') return false;
-      return ctx.can(s.code, 'view');
-    });
+  type SidebarItemDef = {
+    id: string;
+    code: string;
+    label: string;
+    icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+    badgeType?: 'notif' | 'sync';
+  };
+
+  type SidebarSectionDef = {
+    id: string;
+    title: string;
+    icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+    items: SidebarItemDef[];
+  };
+
+  const sidebarSections = useMemo<SidebarSectionDef[]>(() => {
+    const ar = ctx.lang === 'ar';
+
+    const sections: SidebarSectionDef[] = [
+      {
+        id: 'sec-main',
+        title: ar ? 'الرئيسية' : 'Main',
+        icon: LayoutDashboard,
+        items: [
+          { id: 'main-dash', code: 'ORV-007', label: ar ? 'لوحة التحكم' : 'Dashboard', icon: Home },
+          { id: 'main-notif', code: 'ORV-010', label: ar ? 'الإشعارات والتنبيهات' : 'Notifications', icon: Bell, badgeType: 'notif' },
+          { id: 'main-cal', code: 'ORV-011', label: ar ? 'التقويم والمهام' : 'Calendar & Tasks', icon: Calendar },
+        ],
+      },
+      {
+        id: 'sec-sales',
+        title: ar ? 'إدارة المبيعات' : 'Sales Management',
+        icon: ShoppingCart,
+        items: [
+          { id: 'sales-inv', code: 'ORV-012', label: ar ? 'فواتير المبيعات' : 'Sales Invoices', icon: ShoppingCart },
+          { id: 'sales-new', code: 'ORV-013', label: ar ? 'فاتورة بيع جديدة' : 'New Sale Invoice', icon: FilePlus2 },
+          { id: 'sales-ret', code: 'ORV-021', label: ar ? 'مرتجعات المبيعات' : 'Sales Returns', icon: RotateCcw },
+          { id: 'sales-col', code: 'ORV-027', label: ar ? 'التحصيلات والمتأخرات' : 'Collections', icon: CreditCard },
+          { id: 'sales-cust', code: 'ORV-022', label: ar ? 'العملاء وأرصدتهم' : 'Customers & Balances', icon: Users },
+          { id: 'sales-stmt', code: 'ORV-025', label: ar ? 'كشوفات حسابات العملاء' : 'Customer Statements', icon: FileText },
+        ],
+      },
+      {
+        id: 'sec-purchases',
+        title: ar ? 'إدارة المشتريات' : 'Purchases Management',
+        icon: ShoppingBag,
+        items: [
+          { id: 'pur-inv', code: 'ORV-036', label: ar ? 'فواتير المشتريات' : 'Purchase Invoices', icon: ShoppingBag },
+          { id: 'pur-ret', code: 'ORV-039', label: ar ? 'مرتجعات المشتريات' : 'Purchase Returns', icon: RotateCcw },
+          { id: 'pur-sup', code: 'ORV-030', label: ar ? 'الموردون وأرصدتهم' : 'Suppliers & Balances', icon: Truck },
+          { id: 'pur-pay', code: 'ORV-034', label: ar ? 'مدفوعات الموردين' : 'Supplier Payments', icon: CreditCard },
+          { id: 'pur-stmt', code: 'ORV-033', label: ar ? 'كشوفات حسابات الموردين' : 'Supplier Statements', icon: FileText },
+        ],
+      },
+      {
+        id: 'sec-inventory',
+        title: ar ? 'إدارة المخزون' : 'Inventory Management',
+        icon: Boxes,
+        items: [
+          { id: 'inv-prod', code: 'ORV-042', label: ar ? 'المنتجات والأرصدة' : 'Products & Balances', icon: Boxes },
+          { id: 'inv-move', code: 'ORV-044', label: ar ? 'حركة المخزون' : 'Stock Movements', icon: ArrowLeftRight },
+          { id: 'inv-wh', code: 'ORV-046', label: ar ? 'المخازن والمستودعات' : 'Warehouses', icon: Warehouse },
+          { id: 'inv-tr', code: 'ORV-048', label: ar ? 'التحويل وصرف المخزون' : 'Inventory Transfers', icon: ArrowLeftRight },
+          { id: 'inv-stk', code: 'ORV-052', label: ar ? 'محاضر الجرد' : 'Stocktaking', icon: ClipboardCheck },
+          { id: 'inv-low', code: 'ORV-049', label: ar ? 'تنبيهات إعادة الطلب' : 'Reorder Alerts', icon: AlertTriangle },
+        ],
+      },
+      {
+        id: 'sec-finance',
+        title: ar ? 'الإدارة المالية' : 'Financial Management',
+        icon: Wallet,
+        items: [
+          { id: 'fin-acc', code: 'ORV-087', label: ar ? 'المحاسبة والدفاتر' : 'Accounting', icon: BookOpen },
+          { id: 'fin-jrn', code: 'ORV-090', label: ar ? 'القيود اليومية' : 'Journal Entries', icon: FileText },
+          { id: 'fin-cash', code: 'ORV-071', label: ar ? 'الصناديق والبنوك' : 'Cashboxes & Banks', icon: Landmark },
+          { id: 'fin-exp', code: 'ORV-067', label: ar ? 'المصروفات' : 'Expenses', icon: Receipt },
+          { id: 'fin-cust', code: 'ORV-058', label: ar ? 'إدارة العهد' : 'Custody Management', icon: Briefcase },
+          { id: 'fin-act', code: 'ORV-077', label: ar ? 'سجل حركة الشركة' : 'Company Activity', icon: Activity },
+        ],
+      },
+      {
+        id: 'sec-hr',
+        title: ar ? 'الموارد البشرية' : 'Human Resources',
+        icon: Users,
+        items: [
+          { id: 'hr-emp', code: 'ORV-079', label: ar ? 'الموظفون' : 'Employees', icon: Users },
+          { id: 'hr-wrk', code: 'ORV-080', label: ar ? 'حسابات العمال' : 'User Accounts', icon: UserCog },
+          { id: 'hr-rep', code: 'ORV-109', label: ar ? 'المناديب والأهداف' : 'Sales Reps & Targets', icon: Target },
+          { id: 'hr-prm', code: 'ORV-082', label: ar ? 'الصلاحيات' : 'Permissions', icon: Shield },
+        ],
+      },
+      {
+        id: 'sec-reports',
+        title: ar ? 'التقارير' : 'Reports',
+        icon: BarChart2,
+        items: [
+          { id: 'rep-hub', code: 'ORV-098', label: ar ? 'مركز التقارير' : 'Reports Center', icon: BarChart2 },
+          { id: 'rep-sp', code: 'ORV-099', label: ar ? 'تقارير المبيعات والمشتريات' : 'Sales & Purchase Reports', icon: FileBarChart2 },
+          { id: 'rep-age', code: 'ORV-100', label: ar ? 'أعمار الديون والتحصيل' : 'Debt Aging Reports', icon: TrendingUp },
+          { id: 'rep-inv', code: 'ORV-102', label: ar ? 'تقارير المخزون والجرد' : 'Inventory Reports', icon: Boxes },
+          { id: 'rep-exp', code: 'ORV-101', label: ar ? 'تقارير العهد والمصروفات' : 'Custody & Expense Reports', icon: Receipt },
+          { id: 'rep-inc', code: 'ORV-093', label: ar ? 'القوائم المالية والدخل' : 'Financial Reports', icon: BookOpen },
+        ],
+      },
+      {
+        id: 'sec-settings',
+        title: ar ? 'الإعدادات والنظام' : 'Settings & System',
+        icon: Settings,
+        items: [
+          { id: 'set-gen', code: 'ORV-110', label: ar ? 'إعدادات المنشأة العامة' : 'Organization Settings', icon: Settings },
+          { id: 'set-br', code: 'ORV-111', label: ar ? 'الفروع والمواقع' : 'Branch Settings', icon: Building2 },
+          { id: 'set-tax', code: 'ORV-112', label: ar ? 'الضرائب والعملات' : 'Tax & Currencies', icon: Percent },
+          { id: 'set-prt', code: 'ORV-144', label: ar ? 'الطابعة وقوالب الطباعة' : 'Printer & Templates', icon: Printer },
+          { id: 'set-bkp', code: 'ORV-117', label: ar ? 'النسخ الاحتياطي والاستعادة' : 'Backup & Restore', icon: Database },
+          { id: 'set-syn', code: 'ORV-119', label: ar ? 'المزامنة دون إنترنت' : 'Offline & Sync', icon: RefreshCw, badgeType: 'sync' },
+          { id: 'set-app', code: 'ORV-120', label: ar ? 'المظهر واللغة والأمان' : 'Theme, Language & Security', icon: Palette },
+          { id: 'set-hlp', code: 'ORV-146', label: ar ? 'المساعدة والدعم الفني' : 'Help & Support', icon: HelpCircle },
+          { id: 'set-and', code: 'ORV-138', label: ar ? 'النشر وAndroid / AAB' : 'Deploy & Android / AAB', icon: Smartphone },
+          { id: 'set-qa', code: 'ORV-139', label: ar ? 'مختبر الاختبارات' : 'QA Test Lab', icon: ServerCog },
+        ],
+      },
+    ];
+
+    return sections
+      .map((sec) => ({
+        ...sec,
+        items: sec.items.filter((item) => ctx.can(item.code, 'view')),
+      }))
+      .filter((sec) => sec.items.length > 0);
   }, [ctx]);
 
-  const operationalSections = useMemo(() => {
-    const opsSectionIds = new Set(['commercial', 'parties_inventory', 'finance_control']);
-    return MENU_SECTIONS.filter((sec) => opsSectionIds.has(sec.id))
-      .map((sec) => {
-        const modules = ORVEX_MENU_MODULES.filter((m) => m.section === sec.id && m.id !== 'dashboard')
-          .map((mod) => {
-            const modScreens = mod.screenCodes
-              .map((code) => permittedScreens.find((s) => s.code === code))
-              .filter((x): x is NonNullable<typeof x> => Boolean(x));
-            return { mod, modScreens };
-          })
-          .filter((item) => item.modScreens.length > 0);
-        return { sec, modules };
-      })
-      .filter((g) => g.modules.length > 0);
-  }, [permittedScreens]);
-
-  const sidebarGroups = useMemo(
-    () =>
-      [
-        {
-          id: 'settings_account',
-          title: ctx.lang === 'ar' ? 'الإعدادات والحساب' : 'Settings & Account',
-          items: [
-            {
-              id: 'settings',
-              code: 'ORV-110',
-              label: ctx.lang === 'ar' ? 'الإعدادات العامة' : 'General Settings',
-              desc: ctx.lang === 'ar' ? 'المتجر، البنك، الشعار، والمبيعات' : 'Store, bank & sales rules',
-              icon: Settings,
-            },
-            {
-              id: 'company',
-              code: 'ORV-111',
-              label: ctx.lang === 'ar' ? 'الفروع والمستودعات' : 'Branches & Warehouses',
-              desc: ctx.lang === 'ar' ? 'إضافة وإدارة الفروع والعناوين' : 'Branches & addresses',
-              icon: Building2,
-            },
-            {
-              id: 'team',
-              code: ctx.can('ORV-080', 'view') ? 'ORV-080' : 'ORV-110',
-              label: ctx.lang === 'ar' ? 'إضافة العمال وصلاحياتهم' : 'Team & Permissions',
-              desc: ctx.lang === 'ar' ? 'حسابات العمال ومفاتيح الصلاحيات' : 'Workers & permission toggles',
-              icon: ShieldCheck,
-            },
-            {
-              id: 'tax',
-              code: 'ORV-112',
-              label: ctx.lang === 'ar' ? 'الضرائب والعملة والترقيم' : 'Tax, Currency & Numbers',
-              desc: ctx.lang === 'ar' ? 'العملة، الضريبة، وتسلسل الفواتير' : 'VAT, currency & prefixes',
-              icon: Percent,
-            },
-            {
-              id: 'wallets',
-              code: 'ORV-143',
-              label: ctx.lang === 'ar' ? 'المحافظ الرقمية' : 'Digital Wallets',
-              desc: ctx.lang === 'ar' ? 'مدى، STC Pay، وحسابات التحصيل' : 'STC Pay, Mada & wallets',
-              icon: Wallet,
-            },
-            {
-              id: 'printer',
-              code: 'ORV-144',
-              label: ctx.lang === 'ar' ? 'الطابعة وقوالب الطباعة' : 'Printer & Templates',
-              desc: ctx.lang === 'ar' ? 'مقاس 58/80/A4 وطباعة تجريبية' : 'Thermal & A4 printing',
-              icon: Printer,
-            },
-            {
-              id: 'appearance',
-              code: 'ORV-120',
-              label: ctx.lang === 'ar' ? 'المظهر واللغة والأمان' : 'Appearance & Security',
-              desc: ctx.lang === 'ar' ? 'الوضع، اللغة، التنسيق، وقفل PIN' : 'Theme, language & PIN lock',
-              icon: Palette,
-            },
-            {
-              id: 'subscription',
-              code: 'ORV-116',
-              label: ctx.lang === 'ar' ? 'الاشتراك والتفعيل' : 'Subscription & Plan',
-              desc: ctx.lang === 'ar' ? 'حالة الباقة والتجديد' : 'Plan status & activation',
-              icon: CreditCard,
-            },
-          ],
-        },
-        {
-          id: 'backup_sync',
-          title: ctx.lang === 'ar' ? 'النسخ الاحتياطي والمزامنة' : 'Backup & Sync',
-          items: [
-            {
-              id: 'backup',
-              code: 'ORV-117',
-              label: ctx.lang === 'ar' ? 'النسخ الاحتياطي والاستعادة' : 'Backup & Restore',
-              desc: ctx.lang === 'ar' ? 'حفظ واستعادة نسخة كاملة' : 'Export & restore data',
-              icon: Database,
-            },
-            {
-              id: 'sync',
-              code: 'ORV-119',
-              label: ctx.lang === 'ar' ? 'طابور المزامنة دون اتصال' : 'Offline Sync Queue',
-              desc: ctx.lang === 'ar' ? 'متابعة العمليات المعلقة والتعارضات' : 'Pending queue & conflicts',
-              icon: RefreshCw,
-              badge: true,
-            },
-          ],
-        },
-        {
-          id: 'help_support',
-          title: ctx.lang === 'ar' ? 'المساعدة والدعم' : 'Help & Support',
-          items: [
-            {
-              id: 'support',
-              code: 'ORV-146',
-              label: ctx.lang === 'ar' ? 'الدعم الفني والمساعدة' : 'Support & Help',
-              desc: ctx.lang === 'ar' ? 'دليل الاستخدام، الخصوصية، والتحديث' : 'Help center & privacy',
-              icon: HelpCircle,
-            },
-          ],
-        },
-      ]
-        .map((group) => ({
-          ...group,
-          items: group.items.filter((item) => ctx.can(item.code, 'view')),
-        }))
-        .filter((group) => group.items.length > 0),
-    [ctx],
-  );
+  // Automatically expand the category containing the currently active screen when opening the drawer
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const match = sidebarSections.find((sec) => sec.items.some((item) => item.code === ctx.screen));
+    if (match) setExpandedSectionId(match.id);
+  }, [sidebarOpen, ctx.screen, sidebarSections]);
 
   const hasInlineSearch = useMemo(
     () => new Set(['ORV-012', 'ORV-036', 'ORV-022', 'ORV-030', 'ORV-042', 'ORV-067']).has(ctx.screen),
@@ -274,10 +317,10 @@ export function ShellLayout({
         >
           <OrvexLogo size={36} variant="plain" logoDataUrl={ctx.settings.logoDataUrl} />
           <div className="min-w-0">
-            <div className="font-semibold text-[15px] text-[var(--tx)] leading-[1.35]">
-              ORVEX <span className="opacity-40 font-normal">|</span> أورفكس
+            <div className="font-bold text-[15.5px] text-[var(--tx)] leading-[1.35]">
+              ORVEX <span className="opacity-40 font-medium">|</span> أورفكس
             </div>
-            <div className="text-[12px] font-normal text-[var(--mu)] leading-[1.4] truncate">{ctx.settings.name}</div>
+            <div className="text-[12.5px] font-medium text-[var(--mu)] leading-[1.4] truncate">{ctx.settings.name}</div>
           </div>
         </button>
         <button
@@ -290,99 +333,150 @@ export function ShellLayout({
         </button>
       </div>
 
-      {/* Quick Connection & Sync Status */}
-      <div className="p-3 border-b border-[var(--bd)] space-y-2 shrink-0">
-        <div className="flex items-center gap-2">
+      {/* Compact Sync Strip */}
+      <div className="px-3.5 py-2.5 border-b border-[var(--bd)] flex items-center justify-between gap-2 shrink-0 bg-[var(--surface-2)]/50">
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              await ctx.runSync();
+            } catch (err) {
+              ctx.notify(err instanceof Error ? err.message : 'تعذر المزامنة', 'err');
+            }
+          }}
+          className={`flex-1 min-h-[44px] px-3 rounded-[12px] border text-[12px] font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-sm ${
+            !ctx.online || pendingOutbox > 0
+              ? 'border-[var(--warning-bd)] bg-[var(--warning-soft)] text-[var(--wa)]'
+              : 'border-[var(--bd)] bg-[var(--card)] text-[var(--ok)] active:border-[var(--ok)]'
+          }`}
+        >
+          {ctx.online ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4" />}
+          <span>{ctx.online ? (pendingOutbox > 0 ? `بانتظار المزامنة (${pendingOutbox})` : 'متصل • مزامنة فورية') : 'دون اتصال'}</span>
+        </button>
+
+        {pwa.canPromptInstall && (
           <button
             type="button"
-            onClick={async () => {
-              try {
-                await ctx.runSync();
-              } catch (err) {
-                ctx.notify(err instanceof Error ? err.message : 'تعذر المزامنة', 'err');
-              }
-            }}
-            className={`flex-1 min-h-[48px] px-3 rounded-[var(--r-control)] border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-              ctx.online
-                ? 'border-[var(--bd)] bg-[var(--card)] text-[var(--ok)] active:border-[var(--ok)]'
-                : 'border-[var(--warning-bd)] bg-[var(--warning-soft)] text-[var(--wa)]'
-            }`}
+            onClick={() => pwa.install()}
+            className="min-h-[44px] px-3 rounded-[12px] orvex-pri-grad text-[12px] font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 shadow-sm"
           >
-            {ctx.online ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4" />}
-            <span>{ctx.online ? 'متصل • تحديث' : 'دون اتصال'}</span>
-            {pendingOutbox > 0 && <span className="tabular-nums">({pendingOutbox})</span>}
+            <Download className="w-4 h-4" />
+            <span>تثبيت</span>
           </button>
-
-          {pwa.canPromptInstall && (
-            <button
-              type="button"
-              onClick={() => pwa.install()}
-              className="min-h-[48px] px-3 rounded-[var(--r-control)] orvex-pri-grad text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Download className="w-4 h-4" />
-              <span>تثبيت</span>
-            </button>
-          )}
-        </div>
+        )}
       </div>
 
-      {/* Account & Settings Only — Organized into 3 Clean Groups */}
-      <nav aria-label="الإعدادات والحساب" className="flex-1 overflow-y-auto px-3 py-2.5 space-y-3">
-        {sidebarGroups.map((group, gIdx) => (
-          <div key={group.id} className={gIdx > 0 ? 'pt-2.5 border-t border-[var(--bd)]/80 space-y-1' : 'space-y-1'}>
-            <div className="px-2.5 pb-1 text-[11px] font-bold text-[var(--mu)]">
-              {group.title}
-            </div>
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              const isActive = ctx.screen === item.code && !(item.id === 'team' && item.code === 'ORV-110');
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-nav-account={item.id}
-                  onClick={() => {
-                    ctx.go(item.code);
-                    setSidebarOpen(false);
-                  }}
-                  className={`w-full min-h-[50px] px-2.5 py-2 rounded-[var(--r-control)] flex items-center gap-2.5 text-start cursor-pointer transition-all ${
-                    isActive
-                      ? 'orvex-pri-grad'
-                      : 'text-[var(--tx)] active:bg-[var(--surface-2)]'
-                  }`}
-                >
+      {/* Reorganized Logical Mobile Sidebar (8 Clean Categories, Single-Open Accordion) */}
+      <nav aria-label="القائمة الجانبية المنظمة" className="flex-1 overflow-y-auto px-3 py-2.5 space-y-1.5">
+        {sidebarSections.map((section) => {
+          const SecIcon = section.icon;
+          const isOpen = expandedSectionId === section.id;
+          const hasActiveItem = section.items.some((item) => ctx.screen === item.code);
+
+          return (
+            <div
+              key={section.id}
+              data-testid={`sidebar-section-${section.id}`}
+              className={`rounded-[13px] border overflow-hidden transition-colors ${
+                isOpen || hasActiveItem
+                  ? 'border-[var(--pri)]/35 bg-[var(--surface-2)]/45'
+                  : 'border-[var(--bd)]/75 bg-[var(--card)]'
+              }`}
+            >
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                onClick={() => setExpandedSectionId((prev) => (prev === section.id ? null : section.id))}
+                className={`w-full min-h-[46px] px-3 py-2 flex items-center justify-between gap-2 text-start cursor-pointer transition-colors ${
+                  hasActiveItem && !isOpen ? 'bg-[var(--primary-soft)]/55' : 'active:bg-[var(--surface-2)]'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
                   <span
-                    className={`w-9 h-9 rounded-[11px] inline-flex items-center justify-center shrink-0 ${
-                      isActive ? 'bg-white/20 text-[var(--onpri)]' : 'bg-[var(--primary-soft)] text-[var(--pri)]'
+                    className={`w-8 h-8 rounded-[10px] inline-flex items-center justify-center shrink-0 transition-colors ${
+                      isOpen || hasActiveItem
+                        ? 'orvex-pri-grad text-[var(--onpri)]'
+                        : 'bg-[var(--surface-2)] text-[var(--pri)] border border-[var(--bd)]/70'
                     }`}
                   >
-                    <Icon className="w-[18px] h-[18px]" strokeWidth={1.9} />
+                    <SecIcon className="w-[17px] h-[17px]" strokeWidth={2} />
                   </span>
-                  <span className="min-w-0 flex-1">
-                    <span className={`block text-[13px] leading-snug ${isActive ? 'font-bold text-[var(--onpri)]' : 'font-semibold text-[var(--tx)]'}`}>
-                      {item.label}
-                    </span>
-                    <span className={`block text-[10.5px] leading-snug truncate mt-0.5 ${isActive ? 'text-[var(--onpri)]/80' : 'text-[var(--mu)]'}`}>
-                      {item.desc}
-                    </span>
+                  <span className="text-[14px] font-extrabold text-[var(--tx)] truncate">
+                    {section.title}
                   </span>
-                  {'badge' in item && item.badge && pendingOutbox > 0 && (
-                    <span
-                      className={`min-w-[20px] h-5 px-1.5 rounded-full text-[10.5px] font-bold tabular-nums inline-flex items-center justify-center shrink-0 ${
-                        isActive ? 'bg-white/25 text-[var(--onpri)]' : 'bg-[var(--warning-soft)] text-[var(--wa)] border border-[var(--warning-bd)]'
-                      }`}
-                    >
-                      {pendingOutbox}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        ))}
+                </span>
+                <span className="flex items-center gap-2 shrink-0">
+                  <span className="text-[11.5px] font-bold text-[var(--mu)] tabular-nums">
+                    {section.items.length}
+                  </span>
+                  <ChevronDown
+                    className={`w-4 h-4 text-[var(--mu)] transition-transform duration-150 ${isOpen ? 'rotate-180 text-[var(--pri)]' : ''}`}
+                  />
+                </span>
+              </button>
+
+              {isOpen && (
+                <div className="px-2 pb-2 pt-1 space-y-1 border-t border-[var(--bd)]/60 bg-[var(--card)]">
+                  {section.items.map((item) => {
+                    const isActive = ctx.screen === item.code;
+                    const ItemIcon = item.icon;
+                    const badgeVal =
+                      item.badgeType === 'notif'
+                        ? unreadCount
+                        : item.badgeType === 'sync'
+                          ? pendingOutbox
+                          : 0;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-nav-item={item.id}
+                        data-nav-code={item.code}
+                        aria-current={isActive ? 'page' : undefined}
+                        onClick={() => {
+                          ctx.go(item.code);
+                          setSidebarOpen(false);
+                        }}
+                        className={`w-full min-h-[42px] px-2.5 py-1.5 rounded-[10px] flex items-center gap-2.5 text-start cursor-pointer transition-colors ${
+                          isActive
+                            ? 'bg-[var(--primary-soft)] text-[var(--pri)] font-extrabold border border-[var(--pri)]/30'
+                            : 'text-[var(--tx)] font-semibold hover:bg-[var(--surface-2)] active:bg-[var(--surface-2)] border border-transparent'
+                        }`}
+                      >
+                        <span
+                          className={`w-7 h-7 rounded-[8px] inline-flex items-center justify-center shrink-0 ${
+                            isActive
+                              ? 'bg-[var(--pri)] text-[var(--onpri)]'
+                              : 'bg-[var(--surface-2)] text-[var(--mu)]'
+                          }`}
+                        >
+                          <ItemIcon className="w-[15px] h-[15px]" strokeWidth={2} />
+                        </span>
+                        <span className="text-[13.5px] leading-snug truncate min-w-0 flex-1">
+                          {item.label}
+                        </span>
+                        {badgeVal > 0 && (
+                          <span
+                            className={`min-w-[20px] h-5 px-1.5 rounded-full text-[10.5px] font-bold tabular-nums inline-flex items-center justify-center shrink-0 ${
+                              item.badgeType === 'notif'
+                                ? 'bg-[#DC4C46] text-white'
+                                : 'bg-[var(--warning-soft)] text-[var(--wa)] border border-[var(--warning-bd)]'
+                            }`}
+                          >
+                            {badgeVal}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
       </nav>
 
-      {/* Account Footer (Clean — no role-switcher dropdown arrow) */}
+      {/* Account Footer */}
       <div className="p-3 border-t border-[var(--bd)] shrink-0">
         <button
           type="button"
@@ -393,12 +487,15 @@ export function ShellLayout({
           className="w-full min-h-[48px] px-3 py-2 rounded-[var(--r-control)] bg-[var(--surface-2)] border border-[var(--bd)] active:border-[var(--pri)] flex items-center justify-between gap-2 text-start cursor-pointer transition-colors"
         >
           <div className="min-w-0">
-            <div className="text-xs font-bold text-[var(--tx)] leading-snug truncate">{ctx.user.name}</div>
-            <div className="text-[11px] text-[var(--pri)] font-bold leading-snug truncate">
+            <div className="text-[14px] font-bold text-[var(--tx)] leading-snug truncate">{ctx.user.name}</div>
+            <div className="text-[12px] text-[var(--pri)] font-bold leading-snug truncate">
               {ctx.user.roleKey === 'owner' ? 'مالك المنشأة' : ctx.user.roleName}
             </div>
           </div>
-          <LogOut className="w-4 h-4 text-[var(--mu)] shrink-0" />
+          <span className="inline-flex items-center gap-1 text-[12px] font-bold text-[var(--mu)] shrink-0">
+            <span>الحساب</span>
+            <LogOut className="w-4 h-4" />
+          </span>
         </button>
       </div>
     </div>
@@ -461,8 +558,10 @@ export function ShellLayout({
         {/* Mobile Top Header */}
         {!isFullscreenSales && (
           <header
-          className={`sticky top-0 z-30 pt-[max(0.45rem,env(safe-area-inset-top))] px-4 pb-1 text-[var(--tx)] no-print ${
-            ctx.screen !== 'ORV-007' ? 'bg-[var(--bg)]/88 backdrop-blur-md' : 'bg-transparent'
+          className={`sticky top-0 z-30 pt-[max(0.45rem,env(safe-area-inset-top))] px-4 pb-1.5 text-[var(--tx)] no-print transition-colors duration-150 ${
+            ctx.screen !== 'ORV-007' || headerScrolled
+              ? 'bg-[var(--bg)]/94 backdrop-blur-md border-b border-[var(--bd)]/55 shadow-[var(--shadow-sm)]'
+              : 'bg-transparent'
           }`}
         >
             {ctx.screen !== 'ORV-007' ? (
@@ -478,15 +577,15 @@ export function ShellLayout({
                         ? `${ctx.lang === 'ar' ? 'رجوع إلى' : 'Back to'}: ${getScreenDisplayName(ctx.previousScreen, ctx.lang)}`
                         : undefined
                     }
-                    className="w-[42px] h-[42px] inline-flex items-center justify-center rounded-[13px] bg-[var(--card)] border border-[var(--bd)]/75 shadow-[var(--shadow-sm)] active:border-[var(--pri)] text-[var(--tx)] shrink-0 cursor-pointer transition-all"
+                    className="w-[44px] h-[44px] inline-flex items-center justify-center rounded-[13px] bg-[var(--card)] border border-[var(--bd)]/75 shadow-[var(--shadow-sm)] active:border-[var(--pri)] text-[var(--tx)] shrink-0 cursor-pointer transition-all"
                   >
                     <BackIcon className="w-4 h-4 text-[var(--pri)]" />
                   </button>
                   <div className="min-w-0 flex-1">
-                    <div className="text-[15.5px] font-bold text-[var(--tx)] truncate leading-[1.3]">
+                    <div className="text-[17px] font-extrabold text-[var(--tx)] truncate leading-[1.3]">
                       {subScreenLabel}
                     </div>
-                    <div className="text-[11.5px] font-medium text-[var(--mu)] truncate leading-[1.4]">
+                    <div className="text-[12.5px] font-semibold text-[var(--mu)] truncate leading-[1.35]">
                       {ctx.settings.name}
                     </div>
                   </div>
@@ -498,7 +597,7 @@ export function ShellLayout({
                       type="button"
                       onClick={() => setSearchOpen(true)}
                       aria-label="بحث"
-                      className="w-[42px] h-[42px] rounded-[13px] bg-[var(--card)] border border-[var(--bd)]/75 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] cursor-pointer transition-all"
+                      className="w-[44px] h-[44px] rounded-[13px] bg-[var(--card)] border border-[var(--bd)]/75 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] cursor-pointer transition-all"
                     >
                       <Search className="w-[18px] h-[18px]" strokeWidth={1.9} />
                     </button>
@@ -507,7 +606,7 @@ export function ShellLayout({
                     type="button"
                     onClick={() => setNotifOpen(true)}
                     aria-label="تنبيهات"
-                    className="relative w-[42px] h-[42px] rounded-[13px] bg-[var(--card)] border border-[var(--bd)]/75 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] cursor-pointer transition-all"
+                    className="relative w-[44px] h-[44px] rounded-[13px] bg-[var(--card)] border border-[var(--bd)]/75 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] cursor-pointer transition-all"
                   >
                     <Bell className="w-[18px] h-[18px]" strokeWidth={1.9} />
                     {unreadCount > 0 && (
@@ -520,44 +619,75 @@ export function ShellLayout({
                     type="button"
                     onClick={() => ctx.setDark(!ctx.dark)}
                     aria-label="تبديل الوضع فاتح/داكن"
-                    className="w-[42px] h-[42px] rounded-[13px] bg-[var(--card)] border border-[var(--bd)]/75 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] cursor-pointer transition-all"
+                    className="w-[44px] h-[44px] rounded-[13px] bg-[var(--card)] border border-[var(--bd)]/75 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] cursor-pointer transition-all"
                   >
                     {ctx.dark ? <Sun className="w-[18px] h-[18px] text-[var(--gold)]" /> : <Moon className="w-[18px] h-[18px]" strokeWidth={1.9} />}
                   </button>
                 </div>
               </div>
             ) : (
-              <div className="min-h-[44px] flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSidebarOpen(true)}
-                  aria-label="القائمة والحساب والإعدادات"
-                  className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-2xl text-[var(--tx)] active:bg-[var(--surface-2)] cursor-pointer transition-colors"
-                >
-                  <Menu className="w-[21px] h-[21px]" />
-                </button>
+              <div className="min-h-[50px] flex items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setSidebarOpen(true)}
+                    aria-label="القائمة والحساب والإعدادات"
+                    className="w-[42px] h-[42px] inline-flex items-center justify-center rounded-[13px] bg-[var(--card)]/90 border border-[var(--bd)]/75 shadow-[var(--shadow-sm)] text-[var(--tx)] active:border-[var(--pri)] shrink-0 cursor-pointer transition-all"
+                  >
+                    <Menu className="w-[20px] h-[20px]" strokeWidth={2} />
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => setProfileOpen(true)}
-                  className="inline-flex items-center gap-1.5 min-h-[44px] px-2 text-[15px] font-semibold text-[var(--tx)] cursor-pointer"
-                >
-                  <span>أورفكس</span>
-                  <span className="opacity-35 font-normal">|</span>
-                  <span className="tracking-wide font-bold">ORVEX</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setProfileOpen(true)}
+                    className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden text-start cursor-pointer py-1"
+                  >
+                    <OrvexLogo size={30} variant="plain" logoDataUrl={ctx.settings.logoDataUrl} />
+                    <div className="min-w-0 flex-1 overflow-hidden">
+                      <div className="flex items-center gap-1 leading-none min-w-0 overflow-hidden">
+                        <span className="font-extrabold text-[14px] text-[var(--tx)] tracking-tight shrink-0">ORVEX</span>
+                        <span className="text-[11.5px] font-bold text-[var(--pri)] truncate">أورفكس</span>
+                      </div>
+                      <div className="text-[11.5px] font-semibold text-[var(--mu)] truncate leading-tight mt-0.5">
+                        {ctx.settings.name || 'إدارة الأعمال'}
+                      </div>
+                    </div>
+                  </button>
+                </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    ctx.go('ORV-007');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  aria-label="الرئيسية"
-                  className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-2xl text-[var(--tx)] active:bg-[var(--surface-2)] cursor-pointer transition-colors"
-                >
-                  <Home className="w-[21px] h-[21px]" strokeWidth={1.8} />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setSearchOpen(true)}
+                    aria-label="بحث"
+                    className="w-[42px] h-[42px] rounded-[13px] bg-[var(--card)]/90 border border-[var(--bd)]/80 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] active:scale-95 cursor-pointer transition-all"
+                  >
+                    <Search className="w-[18px] h-[18px]" strokeWidth={2} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setNotifOpen(true)}
+                    aria-label="تنبيهات"
+                    className="relative w-[42px] h-[42px] rounded-[13px] bg-[var(--card)]/90 border border-[var(--bd)]/80 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] active:scale-95 cursor-pointer transition-all"
+                  >
+                    <Bell className="w-[18px] h-[18px]" strokeWidth={2} />
+                    {unreadCount > 0 && (
+                      <span className="absolute -top-1.5 -left-1.5 min-w-[19px] h-[19px] px-1 rounded-full bg-[#DC4C46] text-white text-[10.5px] tabular-nums font-bold flex items-center justify-center shadow-sm">
+                        {unreadCount}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => ctx.setDark(!ctx.dark)}
+                    aria-label="تبديل الوضع فاتح/داكن"
+                    className="w-[42px] h-[42px] rounded-[13px] bg-[var(--card)]/90 border border-[var(--bd)]/80 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] active:scale-95 cursor-pointer transition-all"
+                  >
+                    {ctx.dark ? <Sun className="w-[18px] h-[18px] text-[var(--gold)]" /> : <Moon className="w-[18px] h-[18px]" strokeWidth={2} />}
+                  </button>
+                </div>
               </div>
             )}
           </header>
@@ -565,67 +695,9 @@ export function ShellLayout({
 
           <main
             className={`relative z-10 flex-1 w-full min-w-0 ${
-              isFullscreenSales ? 'px-0 pt-0 pb-0' : 'px-4 pt-1 pb-[calc(112px+env(safe-area-inset-bottom))]'
+              isFullscreenSales ? 'px-0 pt-0 pb-0' : 'px-4 pt-2 pb-[calc(112px+env(safe-area-inset-bottom))]'
             }`}
           >
-            {ctx.screen === 'ORV-007' && (
-              <div className="flex items-start justify-between gap-3 pt-1 pb-4 no-print">
-                <button
-                  type="button"
-                  onClick={() => setProfileOpen(true)}
-                  className="inline-flex flex-col items-start min-w-0 text-start cursor-pointer"
-                >
-                  <div className="inline-flex items-center gap-2.5 min-w-0">
-                    <OrvexLogo size={46} variant="plain" logoDataUrl={ctx.settings.logoDataUrl} />
-                    <div className="min-w-0 flex flex-col items-center">
-                      <span className="font-extrabold text-[18px] text-[var(--tx)] tracking-tight leading-none">
-                        ORVEX
-                      </span>
-                      <span className="font-bold text-[15px] text-[var(--tx)] leading-[1.2] mt-0.5">
-                        أورفكس
-                      </span>
-                    </div>
-                  </div>
-                  <div className="text-[12px] font-medium text-[var(--mu)] truncate max-w-[205px] leading-[1.4] mt-1">
-                    {ctx.settings.name || 'شريكك الذكي لإدارة أعمالك'}
-                  </div>
-                </button>
-
-                <div className="flex items-center gap-2 shrink-0 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setSearchOpen(true)}
-                    aria-label="بحث"
-                    className="w-[42px] h-[42px] rounded-[13px] bg-[var(--card)] border border-[var(--bd)]/75 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] active:scale-95 cursor-pointer transition-all"
-                  >
-                    <Search className="w-[18px] h-[18px]" strokeWidth={1.9} />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setNotifOpen(true)}
-                    aria-label="تنبيهات"
-                    className="relative w-[42px] h-[42px] rounded-[13px] bg-[var(--card)] border border-[var(--bd)]/75 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] active:scale-95 cursor-pointer transition-all"
-                  >
-                    <Bell className="w-[18px] h-[18px]" strokeWidth={1.9} />
-                    {unreadCount > 0 && (
-                      <span className="absolute -top-1.5 -left-1.5 min-w-[19px] h-[19px] px-1 rounded-full bg-[#DC4C46] text-white text-[10.5px] tabular-nums font-bold flex items-center justify-center shadow-sm">
-                        {unreadCount}
-                      </span>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => ctx.setDark(!ctx.dark)}
-                    aria-label="تبديل الوضع فاتح/داكن"
-                    className="w-[42px] h-[42px] rounded-[13px] bg-[var(--card)] border border-[var(--bd)]/75 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] active:scale-95 cursor-pointer transition-all"
-                  >
-                    {ctx.dark ? <Sun className="w-[18px] h-[18px] text-[var(--gold)]" /> : <Moon className="w-[18px] h-[18px]" strokeWidth={1.9} />}
-                  </button>
-                </div>
-              </div>
-            )}
             {children}
           </main>
       </div>
@@ -634,14 +706,14 @@ export function ShellLayout({
       {!isFullscreenSales && (
         <nav
         aria-label="التنقل السفلي"
-        className="fixed bottom-0 inset-x-0 z-40 max-w-[460px] mx-auto bg-[var(--card)] rounded-t-[24px] border-t border-x border-[var(--bd)]/65 shadow-[var(--shadow-sheet)] flex items-end justify-around px-2.5 pt-2 pb-[max(0.55rem,env(safe-area-inset-bottom))] no-print"
+        className="fixed bottom-0 inset-x-0 z-40 max-w-[460px] mx-auto bg-[var(--card)] rounded-t-[24px] border-t border-x border-[var(--bd)]/80 shadow-[var(--shadow-sheet)] flex items-end justify-around px-2 pt-2 pb-[max(0.6rem,env(safe-area-inset-bottom))] no-print"
       >
         {/* 1. Home */}
         <button
           type="button"
           onClick={() => ctx.go(navSlots.slot1.code)}
-          className={`relative min-h-[48px] min-w-[58px] flex flex-col items-center justify-center gap-0.5 text-[11.5px] cursor-pointer transition-colors ${
-            activeModule.id === navSlots.slot1.modId ? 'text-[var(--pri)] font-bold' : 'text-[var(--mu)] font-medium'
+          className={`relative min-h-[52px] min-w-[62px] flex flex-col items-center justify-center gap-0.5 text-[12px] cursor-pointer transition-colors active:scale-95 ${
+            activeModule.id === navSlots.slot1.modId ? 'text-[var(--pri)] font-bold' : 'text-[var(--mu)] font-semibold'
           }`}
         >
           <span
@@ -649,17 +721,20 @@ export function ShellLayout({
               activeModule.id === navSlots.slot1.modId ? 'bg-[var(--primary-soft)]' : ''
             }`}
           >
-            <navSlots.slot1.icon className="w-[20px] h-[20px]" strokeWidth={activeModule.id === navSlots.slot1.modId ? 2.1 : 1.75} />
+            <navSlots.slot1.icon className="w-[21px] h-[21px]" strokeWidth={activeModule.id === navSlots.slot1.modId ? 2.2 : 1.8} />
           </span>
-          <span>{navSlots.slot1.label}</span>
+          <span className="leading-tight">{navSlots.slot1.label}</span>
+          {activeModule.id === navSlots.slot1.modId && (
+            <span className="absolute -bottom-0.5 w-6 h-[3px] rounded-full bg-[var(--pri)]" aria-hidden="true" />
+          )}
         </button>
 
         {/* 2. Sales / Primary Ops */}
         <button
           type="button"
           onClick={() => ctx.go(navSlots.slot2.code)}
-          className={`relative min-h-[48px] min-w-[58px] flex flex-col items-center justify-center gap-0.5 text-[11.5px] cursor-pointer transition-colors ${
-            activeModule.id === navSlots.slot2.modId ? 'text-[var(--pri)] font-bold' : 'text-[var(--mu)] font-medium'
+          className={`relative min-h-[52px] min-w-[62px] flex flex-col items-center justify-center gap-0.5 text-[12px] cursor-pointer transition-colors active:scale-95 ${
+            activeModule.id === navSlots.slot2.modId ? 'text-[var(--pri)] font-bold' : 'text-[var(--mu)] font-semibold'
           }`}
         >
           <span
@@ -667,9 +742,12 @@ export function ShellLayout({
               activeModule.id === navSlots.slot2.modId ? 'bg-[var(--primary-soft)]' : ''
             }`}
           >
-            <navSlots.slot2.icon className="w-[20px] h-[20px]" strokeWidth={activeModule.id === navSlots.slot2.modId ? 2.1 : 1.75} />
+            <navSlots.slot2.icon className="w-[21px] h-[21px]" strokeWidth={activeModule.id === navSlots.slot2.modId ? 2.2 : 1.8} />
           </span>
-          <span>{navSlots.slot2.label}</span>
+          <span className="leading-tight">{navSlots.slot2.label}</span>
+          {activeModule.id === navSlots.slot2.modId && (
+            <span className="absolute -bottom-0.5 w-6 h-[3px] rounded-full bg-[var(--pri)]" aria-hidden="true" />
+          )}
         </button>
 
         {/* 3. Raised Center Prominent + FAB (New Invoice / Quick Action) */}
@@ -678,19 +756,19 @@ export function ShellLayout({
           data-testid="quick-add-fab"
           aria-label={ctx.can('ORV-013', 'add') ? 'فاتورة جديدة' : 'إضافة سريعة'}
           onClick={handleCenterFab}
-          className="orvex-nav-fab w-[62px] h-[62px] min-h-[62px] min-w-[62px] inline-flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+          className="orvex-nav-fab w-[62px] h-[62px] min-h-[62px] min-w-[62px] inline-flex items-center justify-center cursor-pointer active:scale-90 transition-transform shadow-lg -mt-3.5"
         >
-          <Plus className="w-7 h-7" strokeWidth={2.3} />
+          <Plus className="w-7 h-7" strokeWidth={2.4} />
         </button>
 
         {/* 4. Inventory / Custody / Accounting */}
         <button
           type="button"
           onClick={() => ctx.go(navSlots.slot4.code)}
-          className={`relative min-h-[48px] min-w-[58px] flex flex-col items-center justify-center gap-0.5 text-[11.5px] cursor-pointer transition-colors ${
+          className={`relative min-h-[52px] min-w-[62px] flex flex-col items-center justify-center gap-0.5 text-[12px] cursor-pointer transition-colors active:scale-95 ${
             activeModule.id === navSlots.slot4.modId && (ctx.user.roleKey !== 'platform' || ctx.screen === navSlots.slot4.code)
               ? 'text-[var(--pri)] font-bold'
-              : 'text-[var(--mu)] font-medium'
+              : 'text-[var(--mu)] font-semibold'
           }`}
         >
           <span
@@ -701,88 +779,45 @@ export function ShellLayout({
             }`}
           >
             <navSlots.slot4.icon
-              className="w-[20px] h-[20px]"
-              strokeWidth={activeModule.id === navSlots.slot4.modId && (ctx.user.roleKey !== 'platform' || ctx.screen === navSlots.slot4.code) ? 2.1 : 1.75}
+              className="w-[21px] h-[21px]"
+              strokeWidth={activeModule.id === navSlots.slot4.modId && (ctx.user.roleKey !== 'platform' || ctx.screen === navSlots.slot4.code) ? 2.2 : 1.8}
             />
           </span>
-          <span>{navSlots.slot4.label}</span>
+          <span className="leading-tight">{navSlots.slot4.label}</span>
+          {activeModule.id === navSlots.slot4.modId && (ctx.user.roleKey !== 'platform' || ctx.screen === navSlots.slot4.code) && (
+            <span className="absolute -bottom-0.5 w-6 h-[3px] rounded-full bg-[var(--pri)]" aria-hidden="true" />
+          )}
         </button>
 
-        {/* 5. Sections Grid (Daily Operational Modules Only) */}
+        {/* 5. Smart AI Assistant */}
         <button
           type="button"
-          onClick={() => setSectionsOpen(true)}
-          aria-label="الأقسام التشغيلية اليومية"
-          className={`relative min-h-[48px] min-w-[58px] flex flex-col items-center justify-center gap-0.5 text-[11.5px] cursor-pointer transition-colors ${
-            sectionsOpen ? 'text-[var(--pri)] font-bold' : 'text-[var(--mu)] font-medium active:text-[var(--pri)]'
+          data-testid="bottom-nav-assistant"
+          onClick={() => {
+            if (ctx.user.roleKey === 'platform') {
+              ctx.notify('المساعد الذكي مخصص لحسابات المنشآت فقط.', 'warn');
+              return;
+            }
+            setAssistantOpen(true);
+          }}
+          aria-label="المساعد الذكي"
+          className={`relative min-h-[52px] min-w-[62px] flex flex-col items-center justify-center gap-0.5 text-[12px] cursor-pointer transition-colors active:scale-95 ${
+            assistantOpen ? 'text-[var(--pri)] font-bold' : 'text-[var(--mu)] font-semibold active:text-[var(--pri)]'
           }`}
         >
-          <span className={`inline-flex items-center justify-center rounded-xl px-2.5 py-1 transition-colors ${sectionsOpen ? 'bg-[var(--primary-soft)]' : ''}`}>
-            <LayoutGrid className="w-[20px] h-[20px]" strokeWidth={sectionsOpen ? 2.1 : 1.75} />
+          <span
+            className={`inline-flex items-center justify-center rounded-xl px-2.5 py-1 transition-colors ${
+              assistantOpen ? 'bg-[var(--primary-soft)]' : 'bg-[var(--primary-soft)]/55 text-[var(--pri)]'
+            }`}
+          >
+            <Sparkles className="w-[21px] h-[21px]" strokeWidth={assistantOpen ? 2.2 : 1.9} />
           </span>
-          <span>{ctx.lang === 'ar' ? 'المزيد' : 'More'}</span>
+          <span className="whitespace-nowrap leading-tight">{ctx.lang === 'ar' ? 'المساعد الذكي' : 'Assistant'}</span>
         </button>
       </nav>
       )}
 
-      {/* Daily Operational Sections Grid Sheet */}
-      <BottomSheet
-        open={sectionsOpen}
-        title={ctx.lang === 'ar' ? 'الأقسام' : 'Sections'}
-        subtitle={ctx.lang === 'ar' ? 'العمليات اليومية مرتبة حسب سير العمل' : 'Daily operations'}
-        onClose={() => setSectionsOpen(false)}
-      >
-        <div className="space-y-4">
-          {operationalSections.map(({ sec, modules }) => (
-            <div key={sec.id} className="space-y-2">
-              <div className="text-[11.5px] font-bold text-[var(--mu)] px-0.5">
-                {ctx.lang === 'ar' ? sec.labelAr : sec.labelEn}
-              </div>
-              <div className="grid grid-cols-2 gap-2.5">
-                {modules.map(({ mod, modScreens }) => {
-                  const Icon = mod.icon;
-                  const targetCode = modScreens.some((s) => s.code === mod.defaultScreen)
-                    ? mod.defaultScreen
-                    : modScreens[0].code;
-                  const isActive = activeModule.id === mod.id;
-                  return (
-                    <button
-                      key={mod.id}
-                      type="button"
-                      data-section-tile={mod.id}
-                      onClick={() => {
-                        ctx.go(targetCode);
-                        setSectionsOpen(false);
-                      }}
-                      className={`p-3 rounded-[var(--r-control)] border text-start flex flex-col gap-2 cursor-pointer transition-all active:scale-[0.98] ${
-                        isActive
-                          ? 'bg-[var(--primary-soft)] border-[var(--pri)]/45'
-                          : 'bg-[var(--surface-2)] border-[var(--bd)] active:border-[var(--pri)]'
-                      }`}
-                    >
-                      <span
-                        className={`w-10 h-10 rounded-[12px] inline-flex items-center justify-center shrink-0 ${
-                          isActive ? 'orvex-pri-grad' : 'bg-[var(--card)] border border-[var(--bd)] text-[var(--pri)]'
-                        }`}
-                      >
-                        <Icon className="w-[19px] h-[19px]" />
-                      </span>
-                      <div className="min-w-0">
-                        <div className="text-[13px] font-bold text-[var(--tx)] leading-snug">
-                          {ctx.lang === 'ar' ? mod.nameAr : mod.nameEn}
-                        </div>
-                        <div className="text-[10.5px] text-[var(--mu)] leading-snug line-clamp-2 mt-0.5">
-                          {ctx.lang === 'ar' ? mod.shortDescAr : mod.shortDescEn}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </div>
-      </BottomSheet>
+      <SmartAssistantSheet ctx={ctx} open={assistantOpen} onClose={() => setAssistantOpen(false)} />
 
       <QuickAddSheet ctx={ctx} open={quickAddOpen} onClose={() => setQuickAddOpen(false)} />
 
@@ -848,7 +883,7 @@ export function ShellLayout({
           </div>
         }
       >
-        <div className="space-y-2">
+        <div className="rounded-[var(--r-card)] border border-[var(--bd)] bg-[var(--surface-2)]/40 divide-y divide-[var(--bd)] overflow-hidden">
           {(ctx.ops?.notifications || []).slice(0, 12).map((n) => (
             <button
               key={n.id}
@@ -857,18 +892,20 @@ export function ShellLayout({
                 setNotifOpen(false);
                 ctx.go(n.screen || 'ORV-010');
               }}
-              className="w-full text-start p-3 rounded-[var(--r-control)] border border-[var(--bd)] bg-[var(--surface-2)] active:border-[var(--pri)] cursor-pointer transition-colors"
+              className="w-full text-start px-3.5 py-3 flex items-center justify-between gap-2.5 active:bg-[var(--primary-soft)]/50 cursor-pointer transition-colors"
             >
-              <div className="text-sm font-bold text-[var(--tx)] leading-snug">
+              <div className="text-[14px] font-bold text-[var(--tx)] leading-snug min-w-0 flex-1">
                 {formatNotificationText(n.text)}
               </div>
-              <div dir="ltr" className="text-[11px] text-[var(--mu)] tabular-nums mt-1 text-end">
+              <div dir="ltr" className="text-[12px] font-medium text-[var(--mu)] tabular-nums shrink-0">
                 {formatDateAr(n.at, ctx.lang, true)}
               </div>
             </button>
           ))}
           {(ctx.ops?.notifications || []).length === 0 && (
-            <EmptyState bare text="لا توجد إشعارات جديدة." />
+            <div className="p-4">
+              <EmptyState bare text="لا توجد إشعارات جديدة." />
+            </div>
           )}
         </div>
       </BottomSheet>

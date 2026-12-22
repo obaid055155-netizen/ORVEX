@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
   Barcode,
   Camera,
   CheckCircle2,
+  ChevronDown,
   ClipboardCheck,
   Edit3,
   ExternalLink,
@@ -11,6 +12,8 @@ import {
   FileText,
   MapPin,
   MessageCircle,
+  Minus,
+  MoreHorizontal,
   PackagePlus,
   Phone,
   Plus,
@@ -19,6 +22,7 @@ import {
   Search,
   ShieldAlert,
   UserPlus,
+  X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { AppCtx, PartyRow } from '../lib/appTypes';
@@ -43,7 +47,9 @@ import {
   btnSecondary,
   cardCls,
   inputCls,
+  listGroupCls,
 } from './UiPrimitives';
+import { ModuleInternalNav } from './ModuleInternalNav';
 
 interface StocktakeDraft {
   id: string;
@@ -81,6 +87,11 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
   const [partyStatementOpen, setPartyStatementOpen] = useState(false);
   const [addItemOpen, setAddItemOpen] = useState(false);
   const [itemMovesOpen, setItemMovesOpen] = useState(false);
+  const [partyAdvancedOpen, setPartyAdvancedOpen] = useState(false);
+  const [statementMoreOpen, setStatementMoreOpen] = useState(false);
+  const [itemAdvancedOpen, setItemAdvancedOpen] = useState(false);
+  const [invMoreOpen, setInvMoreOpen] = useState(false);
+  const [stocktakeCreateOpen, setStocktakeCreateOpen] = useState(false);
 
   // Party form & inspector
   const activePartyId = ctx.screenParam?.partyId || '';
@@ -92,18 +103,19 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
     summary?: { totalInvoices: number; totalReturns: number; totalPaid: number; totalVouchers: number; openInvoicesCount: number; overdueInvoicesCount: number };
   } | null>(null);
 
-  const [pType, setPType] = useDraftState<'customer' | 'supplier'>(ctx, 'party_type', sc.startsWith('ORV-03') ? 'supplier' : 'customer');
+  const [, setPType] = useDraftState<'customer' | 'supplier'>(ctx, 'party_type', sc.startsWith('ORV-03') ? 'supplier' : 'customer');
   const [pName, setPName] = useDraftState(ctx, 'party_name', '');
   const [pShop, setPShop] = useDraftState(ctx, 'party_shop', '');
   const [pPhone, setPPhone] = useDraftState(ctx, 'party_phone', '');
   const [pCity, setPCity] = useDraftState(ctx, 'party_city', '');
-  const [pAddress, setPAddress] = useDraftState(ctx, 'party_address', '');
+  const [pAddress] = useDraftState(ctx, 'party_address', '');
   const [pLat, setPLat] = useDraftState(ctx, 'party_lat', '');
   const [pLng, setPLng] = useDraftState(ctx, 'party_lng', '');
   const [pCredit, setPCredit] = useDraftState(ctx, 'party_credit', ctx.settings.defaultCreditLimit ?? 5000);
   const [pGroup, setPGroup] = useDraftState(ctx, 'party_group', 'عام');
   const [pEntityKind, setPEntityKind] = useDraftState<'external' | 'owner_entity'>(ctx, 'party_entity_kind', 'external');
   const [pOpening, setPOpening] = useDraftState(ctx, 'party_opening', 0);
+  const [pRepId, setPRepId] = useDraftState(ctx, 'party_rep_id', '');
 
   // Voucher (ORV-026 / ORV-034 / ORV-029)
   const [vPartyId, setVPartyId] = useDraftState(ctx, 'voucher_party_id', '');
@@ -358,6 +370,7 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
           creditLimit: pCredit,
           groupName: pGroup,
           opening: pOpening,
+          repId: !isSup && pRepId ? pRepId : null,
         }),
       });
       setPName('');
@@ -365,6 +378,7 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
       setPPhone('');
       setPCity('');
       setPOpening(0);
+      setPRepId('');
       await ctx.refreshAll();
       ctx.notify('تم حفظ البيانات بنجاح', 'ok');
       if (closeSheet) {
@@ -533,63 +547,88 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
 
   function renderCustomerFormFields(isSup: boolean) {
     return (
-      <div className="space-y-2.5">
+      <div className="space-y-3">
         <div>
-          <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">{isSup ? 'اسم المورد' : 'اسم العميل'}</label>
+          <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">{isSup ? 'اسم المورد' : 'اسم العميل'}</label>
           <input className={inputCls} value={pName} onChange={(e) => setPName(e.target.value)} placeholder="الاسم الكامل" />
         </div>
         <div className="grid grid-cols-2 gap-2.5">
           <div>
-            <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">اسم المحل / المنشأة</label>
-            <input className={inputCls} value={pShop} onChange={(e) => setPShop(e.target.value)} placeholder="اختياري" />
-          </div>
-          <div>
-            <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+            <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">
               الجوال {ctx.settings.requirePartyPhone ? <span className="text-[var(--expense)]">(إلزامي)</span> : ''}
             </label>
             <input className={`${inputCls} tabular-nums`} value={pPhone} onChange={(e) => setPPhone(e.target.value)} placeholder="05xxxxxxxx" />
           </div>
-        </div>
-        <div className="grid grid-cols-2 gap-2.5">
           <div>
-            <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">المدينة والعنوان</label>
-            <input className={inputCls} value={pCity} onChange={(e) => setPCity(e.target.value)} placeholder="الرياض" />
-          </div>
-          <div>
-            <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">رصيد افتتاحي</label>
-            <input type="number" className={`${inputCls} tabular-nums`} value={pOpening} onChange={(e) => setPOpening(Number(e.target.value))} />
+            <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">اسم المحل / المنشأة</label>
+            <input className={inputCls} value={pShop} onChange={(e) => setPShop(e.target.value)} placeholder="اختياري" />
           </div>
         </div>
-        {!isSup ? (
-          <>
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">الحد الائتماني</label>
-                <input type="number" className={`${inputCls} tabular-nums`} value={pCredit} onChange={(e) => setPCredit(Number(e.target.value))} />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">المجموعة</label>
-                <input className={inputCls} value={pGroup} onChange={(e) => setPGroup(e.target.value)} />
-              </div>
+        <div>
+          <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">رصيد افتتاحي</label>
+          <input type="number" className={`${inputCls} tabular-nums`} value={pOpening} onChange={(e) => setPOpening(Number(e.target.value))} />
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setPartyAdvancedOpen((v) => !v)}
+          className="w-full min-h-[42px] px-3 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)] flex items-center justify-between text-[12px] font-bold text-[var(--text-muted)] cursor-pointer"
+        >
+          <span>خيارات إضافية ({isSup ? 'العنوان ونوع الجهة' : 'الائتمان والموقع والمندوب'})</span>
+          <ChevronDown className={`w-4 h-4 transition-transform ${partyAdvancedOpen ? 'rotate-180' : ''}`} />
+        </button>
+
+        {partyAdvancedOpen && (
+          <div className="space-y-2.5 pt-1">
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">المدينة والعنوان</label>
+              <input className={inputCls} value={pCity} onChange={(e) => setPCity(e.target.value)} placeholder="الرياض" />
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            {!isSup ? (
+              <>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">الحد الائتماني</label>
+                    <input type="number" className={`${inputCls} tabular-nums`} value={pCredit} onChange={(e) => setPCredit(Number(e.target.value))} />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">المجموعة</label>
+                    <input className={inputCls} value={pGroup} onChange={(e) => setPGroup(e.target.value)} />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">خط العرض (Latitude)</label>
+                    <input className={`${inputCls} tabular-nums`} value={pLat} onChange={(e) => setPLat(e.target.value)} placeholder="24.7136" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">خط الطول (Longitude)</label>
+                    <input className={`${inputCls} tabular-nums`} value={pLng} onChange={(e) => setPLng(e.target.value)} placeholder="46.6753" />
+                  </div>
+                </div>
+                {ctx.user.roleKey !== 'sales' && ctx.custodyList.length > 0 && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">المندوب المسؤول (اختياري)</label>
+                    <select className={inputCls} value={pRepId} onChange={(e) => setPRepId(e.target.value)}>
+                      <option value="">عام (متاح للجميع)</option>
+                      {ctx.custodyList.map((c) => (
+                        <option key={c.repId} value={c.repId}>
+                          {c.employee.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </>
+            ) : (
               <div>
-                <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">خط العرض (Latitude)</label>
-                <input className={`${inputCls} tabular-nums`} value={pLat} onChange={(e) => setPLat(e.target.value)} placeholder="24.7136" />
+                <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">نوع الجهة</label>
+                <select className={inputCls} value={pEntityKind} onChange={(e) => setPEntityKind(e.target.value as 'external' | 'owner_entity')}>
+                  <option value="external">مورد خارجي</option>
+                  <option value="owner_entity">جهة مالك / مصنع تابع</option>
+                </select>
               </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">خط الطول (Longitude)</label>
-                <input className={`${inputCls} tabular-nums`} value={pLng} onChange={(e) => setPLng(e.target.value)} placeholder="46.6753" />
-              </div>
-            </div>
-          </>
-        ) : (
-          <div>
-            <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">نوع الجهة</label>
-            <select className={inputCls} value={pEntityKind} onChange={(e) => setPEntityKind(e.target.value as 'external' | 'owner_entity')}>
-              <option value="external">مورد خارجي</option>
-              <option value="owner_entity">جهة مالك / مصنع تابع</option>
-            </select>
+            )}
           </div>
         )}
       </div>
@@ -723,13 +762,23 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
 
   function renderItemFormFields() {
     return (
-      <div className="grid grid-cols-2 gap-2.5">
-        <div className="col-span-2">
-          <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">اسم الصنف أو الخدمة</label>
+      <div className="space-y-3">
+        <div>
+          <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">اسم الصنف أو الخدمة</label>
           <input className={inputCls} value={itName} onChange={(e) => setItName(e.target.value)} placeholder="أدخل اسم الصنف" />
         </div>
-        <div className="col-span-2">
-          <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">الباركود</label>
+        <div className="grid grid-cols-2 gap-2.5">
+          <div>
+            <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">سعر البيع</label>
+            <input type="number" className={`${inputCls} tabular-nums`} value={itPrice} onChange={(e) => setItPrice(Number(e.target.value))} />
+          </div>
+          <div>
+            <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">التكلفة</label>
+            <input type="number" className={`${inputCls} tabular-nums`} value={itCost} onChange={(e) => setItCost(Number(e.target.value))} />
+          </div>
+        </div>
+        <div>
+          <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">الباركود</label>
           <div className="flex gap-2">
             <input className={`${inputCls} tabular-nums flex-1`} value={itBarcode} onChange={(e) => setItBarcode(e.target.value)} placeholder="628..." />
             <button
@@ -751,30 +800,36 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
             </button>
           </div>
         </div>
-        <div>
-          <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">الوحدة الأساسية</label>
-          <input className={inputCls} value={itUnit} onChange={(e) => setItUnit(e.target.value)} />
-        </div>
-        <div>
-          <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">معامل التحويل</label>
-          <input type="number" className={`${inputCls} tabular-nums`} value={itFactor} onChange={(e) => setItFactor(Number(e.target.value))} />
-        </div>
-        <div>
-          <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">سعر البيع</label>
-          <input type="number" className={`${inputCls} tabular-nums`} value={itPrice} onChange={(e) => setItPrice(Number(e.target.value))} />
-        </div>
-        <div>
-          <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">التكلفة</label>
-          <input type="number" className={`${inputCls} tabular-nums`} value={itCost} onChange={(e) => setItCost(Number(e.target.value))} />
-        </div>
-        <div>
-          <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">حد إعادة الطلب</label>
-          <input type="number" className={`${inputCls} tabular-nums`} value={itMin} onChange={(e) => setItMin(Number(e.target.value))} />
-        </div>
-        <div className="col-span-2 pt-1 flex items-center justify-between gap-2 text-xs text-[var(--tx)]">
-          <span>صنف خدمي (بدون كمية مخزنية)</span>
-          <ToggleSwitch checked={itIsService} onChange={setItIsService} ariaLabel="صنف خدمي (بدون كمية مخزنية)" />
-        </div>
+
+        <button
+          type="button"
+          onClick={() => setItemAdvancedOpen((v) => !v)}
+          className="w-full min-h-[42px] px-3 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)] flex items-center justify-between text-[12px] font-bold text-[var(--text-muted)] cursor-pointer"
+        >
+          <span>خيارات إضافية (الوحدة، حد الطلب، خدمة)</span>
+          <ChevronDown className={`w-4 h-4 transition-transform ${itemAdvancedOpen ? 'rotate-180' : ''}`} />
+        </button>
+
+        {itemAdvancedOpen && (
+          <div className="grid grid-cols-2 gap-2.5 pt-1">
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">الوحدة الأساسية</label>
+              <input className={inputCls} value={itUnit} onChange={(e) => setItUnit(e.target.value)} />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">معامل التحويل</label>
+              <input type="number" className={`${inputCls} tabular-nums`} value={itFactor} onChange={(e) => setItFactor(Number(e.target.value))} />
+            </div>
+            <div className="col-span-2">
+              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">حد إعادة الطلب</label>
+              <input type="number" className={`${inputCls} tabular-nums`} value={itMin} onChange={(e) => setItMin(Number(e.target.value))} />
+            </div>
+            <div className="col-span-2 pt-1 flex items-center justify-between gap-2 text-xs text-[var(--tx)]">
+              <span>صنف خدمي (بدون كمية مخزنية)</span>
+              <ToggleSwitch checked={itIsService} onChange={setItIsService} ariaLabel="صنف خدمي (بدون كمية مخزنية)" />
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -899,40 +954,58 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
           }
         />
 
-        <SectionTabs tabs={isSup ? supplierPurchaseTabs : customerTabs} activeId={sc} onSelect={(id) => ctx.go(id)} />
+        <ModuleInternalNav
+          ctx={ctx}
+          moduleId={isSup ? 'suppliers' : 'customers'}
+          activeScreen={sc}
+          mode="inline"
+          metaByCode={{
+            [sc]: `${rawParties.length}`,
+          }}
+        />
 
-        {/* Summary KPI Strip */}
-        <div className="grid grid-cols-3 gap-2">
-          <div className={`${cardCls} p-2.5`}>
-            <div className="text-[10.5px] font-semibold text-[var(--text-muted)]">{isSup ? 'عدد الموردين' : 'عدد العملاء'}</div>
-            <div className="text-[16px] font-bold tabular-nums text-[var(--text)] mt-0.5">{rawParties.length}</div>
+        {/* Unified KPI Summary Bar */}
+        <div className={`${cardCls} grid grid-cols-3 divide-x divide-[var(--border)] text-center py-3 px-1`}>
+          <div className="px-1.5">
+            <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">{isSup ? 'الموردون' : 'العملاء'}</div>
+            <div className="text-[16.5px] font-extrabold tabular-nums text-[var(--text)] mt-0.5">{rawParties.length}</div>
           </div>
-          <div className={`${cardCls} p-2.5`}>
-            <div className="text-[10.5px] font-semibold text-[var(--text-muted)]">{isSup ? 'إجمالي المستحق' : 'إجمالي الذمم'}</div>
-            <div className={`text-[13.5px] font-bold tabular-nums mt-0.5 amt ${totalBalance > 0 ? 'text-[var(--brand)]' : 'text-[var(--income)]'}`}>
+          <div className="px-1.5">
+            <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">{isSup ? 'المستحق' : 'الذمم'}</div>
+            <div className={`text-[15px] font-extrabold tabular-nums mt-0.5 truncate amt ${totalBalance > 0 ? 'text-[var(--brand)]' : 'text-[var(--income)]'}`}>
               {formatMoney(totalBalance, curr, ctx.lang)}
             </div>
           </div>
-          <div className={`${cardCls} p-2.5`}>
-            <div className="text-[10.5px] font-semibold text-[var(--text-muted)]">{isSup ? 'فواتير متأخرة' : 'تجاوز الائتمان'}</div>
-            <div className={`text-[16px] font-bold tabular-nums mt-0.5 ${overLimitCount > 0 ? 'text-[var(--expense)]' : 'text-[var(--income)]'}`}>
+          <div className="px-1.5">
+            <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">{isSup ? 'فواتير متأخرة' : 'تجاوز الحد'}</div>
+            <div className={`text-[16.5px] font-extrabold tabular-nums mt-0.5 ${overLimitCount > 0 ? 'text-[var(--expense)]' : 'text-[var(--income)]'}`}>
               {overLimitCount}
             </div>
           </div>
         </div>
 
         {/* Compact Mobile Filter Toolbar */}
-        <div className={`${cardCls} p-2 flex flex-col gap-2`}>
+        <div className={`${cardCls} p-2.5 flex flex-col gap-2`}>
           <div className="relative flex-1 min-w-0">
             <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={isSup ? 'بحث باسم المورد أو المحل أو الجوال...' : 'بحث بالاسم أو المحل أو الجوال...'}
-              className={`${inputCls} min-h-[40px] py-1.5 ps-9 text-[13px]`}
+              className={`${inputCls} min-h-[42px] py-1.5 ps-9 pe-9 text-[14px]`}
             />
+            {search && (
+              <button
+                type="button"
+                aria-label="مسح البحث"
+                onClick={() => setSearch('')}
+                className="w-8 h-8 inline-flex items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--surface-2)] absolute top-1/2 -translate-y-1/2 end-1.5 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
             {(isSup
               ? [
                   { k: 'all', l: 'الكل' },
@@ -951,8 +1024,8 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
                   key={f.k}
                   type="button"
                   onClick={() => (isSup ? setSupplierFilter(f.k as typeof supplierFilter) : setCustomerFilter(f.k as typeof customerFilter))}
-                  className={`min-h-[32px] px-3 rounded-[var(--r-sm)] text-[11.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
-                    active ? 'orvex-pri-grad font-bold' : 'bg-[var(--surface-2)] text-[var(--text-muted)]'
+                  className={`min-h-[40px] px-3.5 rounded-[12px] text-[13px] font-bold cursor-pointer transition-colors whitespace-nowrap shadow-[var(--shadow-sm)] ${
+                    active ? 'orvex-pri-grad text-[var(--onpri)] font-extrabold' : 'bg-[var(--surface-2)] text-[var(--text-muted)] hover:border-[var(--pri)]/40'
                   }`}
                 >
                   {f.l}
@@ -962,68 +1035,64 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
           </div>
         </div>
 
-        {/* Mobile-First Party Cards */}
-        <div className="space-y-2.5">
-          {list.map((p) => {
-            const overLimit = !isSup && p.credit_limit > 0 && p.balance > p.credit_limit;
-            const supStats = isSup ? supStatsByParty(p) : null;
-            const partyDocs = ctx.docs.filter((d) => d.party_id === p.id && d.status === 'posted');
-            const totalInvoiced = isSup
-              ? supStats!.totalPurchases
-              : partyDocs.filter((d) => d.kind === 'sale' || d.kind === 'pos').reduce((s, d) => s + Number(d.total || 0), 0);
-            const totalCollected = isSup
-              ? supStats!.totalPaid
-              : partyDocs.filter((d) => d.kind === 'sale' || d.kind === 'pos').reduce((s, d) => s + Number(d.paid || 0), 0) +
-                partyDocs.filter((d) => (d.kind === 'receipt' || d.kind === 'installment_payment') && !d.orig_doc_id).reduce((s, d) => s + Number(d.total || 0), 0);
+        {/* Compact Horizontal Inset Grouped Party List */}
+        {list.length > 0 ? (
+          <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
+            {list.map((p) => {
+              const overLimit = !isSup && p.credit_limit > 0 && p.balance > p.credit_limit;
+              const supStats = isSup ? supStatsByParty(p) : null;
+              const partyDocs = ctx.docs.filter((d) => d.party_id === p.id && d.status === 'posted');
+              const totalInvoiced = isSup
+                ? supStats!.totalPurchases
+                : partyDocs.filter((d) => d.kind === 'sale' || d.kind === 'pos').reduce((s, d) => s + Number(d.total || 0), 0);
+              const totalCollected = isSup
+                ? supStats!.totalPaid
+                : partyDocs.filter((d) => d.kind === 'sale' || d.kind === 'pos').reduce((s, d) => s + Number(d.paid || 0), 0) +
+                  partyDocs.filter((d) => (d.kind === 'receipt' || d.kind === 'installment_payment') && !d.orig_doc_id).reduce((s, d) => s + Number(d.total || 0), 0);
 
-            return (
-              <div key={p.id} className={`${cardCls} p-3.5 space-y-2.5 flex flex-col justify-between`}>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="font-bold text-[14px] text-[var(--text)] leading-snug truncate">{p.shop_name || p.name}</div>
-                    <div className="text-[11px] text-[var(--text-muted)] mt-0.5 leading-snug flex flex-wrap items-center gap-1.5">
-                      <span>{p.name}</span>
-                      <span>·</span>
-                      {p.phone ? (
-                        <a href={`tel:${p.phone}`} className="inline-flex items-center gap-1 text-[var(--brand)] font-semibold tabular-nums">
-                          <Phone className="w-3 h-3" />
-                          <span>{p.phone}</span>
-                        </a>
-                      ) : (
-                        <span>بدون جوال</span>
-                      )}
-                      {p.city ? <span>· {p.city}</span> : null}
+              const statusText =
+                isSup && supStats && supStats.overdueBills.length > 0
+                  ? `متأخر (${supStats.overdueBills.length})`
+                  : overLimit
+                    ? 'تجاوز الحد'
+                    : p.balance > 0.01
+                      ? isSup
+                        ? 'مستحق'
+                        : 'مديون'
+                      : 'خالص';
+              const statusTone =
+                overLimit || (isSup && supStats && supStats.overdueBills.length > 0)
+                  ? 'text-[var(--expense)]'
+                  : p.balance > 0.01
+                    ? 'text-[var(--warning)]'
+                    : 'text-[var(--income)]';
+
+              return (
+                <div key={p.id} className="px-3.5 py-3 space-y-1.5 transition-colors hover:bg-[var(--surface-2)]/35">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      setSelectedPartyId(p.id);
+                      if (!isSup) setPartyStatementOpen(true);
+                      else ctx.go('ORV-033', { partyId: p.id });
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedPartyId(p.id);
+                        if (!isSup) setPartyStatementOpen(true);
+                        else ctx.go('ORV-033', { partyId: p.id });
+                      }
+                    }}
+                    className="flex items-center justify-between gap-2.5 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                      <span className="font-bold text-[15.5px] text-[var(--text)] leading-snug truncate">{p.shop_name || p.name}</span>
+                      <span className={`text-[12px] font-bold shrink-0 ${statusTone}`}>· {statusText}</span>
                     </div>
-                  </div>
-                  <div className="shrink-0">
-                    {isSup && supStats && supStats.overdueBills.length > 0 ? (
-                      <Chip tone="expense" label={`متأخر (${supStats.overdueBills.length})`} />
-                    ) : overLimit ? (
-                      <Chip tone="expense" label="تجاوز الحد" />
-                    ) : p.balance > 0.01 ? (
-                      <Chip tone="warning" label={isSup ? 'مستحق للمورد' : 'رصيد مستحق'} />
-                    ) : (
-                      <Chip tone="income" label="خالص" />
-                    )}
-                  </div>
-                </div>
-
-                <div className="bg-[var(--surface-2)] rounded-[var(--r-tile)] p-2.5 grid grid-cols-3 gap-1.5 text-center">
-                  <div className="min-w-0">
-                    <div className="text-[10.5px] text-[var(--text-muted)] leading-snug">{isSup ? 'المشتريات' : 'إجمالي الفواتير'}</div>
-                    <div className="tabular-nums font-bold text-[12.5px] text-[var(--text)] mt-0.5">{formatNum(totalInvoiced)}</div>
-                    {isSup && supStats && supStats.totalReturns > 0 && (
-                      <div className="text-[9.5px] text-[var(--text-muted)] tabular-nums">مرتجع: {formatNum(supStats.totalReturns)}</div>
-                    )}
-                  </div>
-                  <div className="min-w-0 border-x border-[var(--border)] px-1">
-                    <div className="text-[10.5px] text-[var(--text-muted)] leading-snug">{isSup ? 'المدفوع' : 'المحصل'}</div>
-                    <div className="tabular-nums font-bold text-[12.5px] text-[var(--income)] mt-0.5">{formatNum(totalCollected)}</div>
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-[10.5px] text-[var(--text-muted)] leading-snug">{isSup ? 'المتبقي المستحق' : 'الرصيد المتبقي'}</div>
                     <div
-                      className={`tabular-nums font-bold text-[12.5px] mt-0.5 ${
+                      className={`tabular-nums font-extrabold text-[15.5px] shrink-0 ${
                         overLimit || (isSup && supStats && supStats.overdueBills.length > 0)
                           ? 'text-[var(--expense)]'
                           : p.balance > 0.01
@@ -1034,79 +1103,81 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
                       {formatMoney(p.balance, curr, ctx.lang)}
                     </div>
                   </div>
-                </div>
 
-                {isSup && supStats && supStats.openBills.length > 0 && (
-                  <div className="flex items-center justify-between gap-2 text-[11px] px-2.5 py-1.5 rounded-[var(--r-sm)] bg-[var(--warning-soft)]/60 border border-[var(--warning)]/20">
-                    <span className="text-[var(--text)] font-semibold">
-                      فواتير مستحقة: <strong className="tabular-nums">{supStats.openBills.length}</strong>
-                      {supStats.overdueBills.length > 0 && (
-                        <span className="text-[var(--expense)] ms-1.5">({supStats.overdueBills.length} متأخرة)</span>
-                      )}
-                    </span>
-                    {supStats.earliestDue && (
-                      <span className="text-[var(--text-muted)] whitespace-nowrap">
-                        استحقاق: <span className="tabular-nums inline-block" dir="ltr">{supStats.earliestDue}</span>
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                  <button
-                    type="button"
-                    disabled={isSup && !ctx.can('ORV-034', 'add')}
-                    onClick={() => {
-                      if (!isSup) {
-                        setVPartyId(p.id);
-                        setQuickReceiptOpen(true);
-                      } else {
-                        openSupplierPaySheet(p.id, supStats?.openBills[0]);
-                      }
-                    }}
-                    className={`${btnEmerald} flex-1 min-h-[42px] px-2.5 py-1 text-[12px] disabled:opacity-45`}
-                  >
-                    <Receipt className="w-3.5 h-3.5" />
-                    <span>{isSup ? 'تسجيل دفعة' : 'سند قبض'}</span>
-                  </button>
-                  {!isSup && p.balance > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => openDebtReminder(p)}
-                      className={`${btnSecondary} min-h-[42px] px-2.5 py-1 text-[12px]`}
-                      title="تذكير مديونية عبر واتساب"
+                  <div className="flex items-center justify-between gap-2">
+                    <div
+                      onClick={() => {
+                        setSelectedPartyId(p.id);
+                        if (!isSup) setPartyStatementOpen(true);
+                        else ctx.go('ORV-033', { partyId: p.id });
+                      }}
+                      className="min-w-0 flex-1 cursor-pointer space-y-0.5"
                     >
-                      <MessageCircle className="w-3.5 h-3.5 text-[var(--income)]" />
-                      <span>تذكير</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedPartyId(p.id);
-                      if (!isSup) setPartyStatementOpen(true);
-                      else ctx.go('ORV-033', { partyId: p.id });
-                    }}
-                    className={`${btnSecondary} min-h-[42px] px-2.5 py-1 text-[12px]`}
-                  >
-                    كشف حساب
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedPartyId(p.id);
-                      ctx.go(isSup ? 'ORV-032' : 'ORV-024', { partyId: p.id });
-                    }}
-                    className={`${btnSecondary} min-h-[42px] px-2.5 py-1 text-[12px]`}
-                  >
-                    الملف
-                  </button>
+                      <div className="text-[12.5px] font-medium text-[var(--text-muted)] leading-snug flex flex-wrap items-center gap-1.5">
+                        {p.shop_name && p.shop_name !== p.name ? <span className="font-semibold text-[var(--text)]/85">{p.name} ·</span> : null}
+                        {p.phone ? (
+                          <a
+                            href={`tel:${p.phone}`}
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1 text-[var(--brand)] font-semibold tabular-nums"
+                          >
+                            <Phone className="w-3.5 h-3.5" />
+                            <span>{p.phone}</span>
+                          </a>
+                        ) : (
+                          <span>بدون جوال</span>
+                        )}
+                        {p.city ? <span>· {p.city}</span> : null}
+                      </div>
+                      <div className="text-[12px] font-medium text-[var(--text-muted)] tabular-nums">
+                        {isSup ? 'مشتريات' : 'فواتير'} {formatNum(totalInvoiced)} / {isSup ? 'مدفوع' : 'محصل'} {formatNum(totalCollected)}
+                        {isSup && supStats && supStats.openBills.length > 0 && (
+                          <span className="text-[var(--warning)] font-semibold ms-1.5">
+                            · فواتير مفتوحة: {supStats.openBills.length}
+                            {supStats.earliestDue ? ` (${supStats.earliestDue})` : ''}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isSup && !ctx.can('ORV-034', 'add')}
+                        onClick={() => {
+                          if (!isSup) {
+                            setVPartyId(p.id);
+                            setQuickReceiptOpen(true);
+                          } else {
+                            openSupplierPaySheet(p.id, supStats?.openBills[0]);
+                          }
+                        }}
+                        aria-label={isSup ? 'تسجيل دفعة' : 'سند قبض'}
+                        title={isSup ? 'تسجيل دفعة' : 'سند قبض'}
+                        className="w-9 h-9 rounded-[var(--r-tile)] bg-[var(--income-soft)] text-[var(--income)] border border-[var(--income)]/20 inline-flex items-center justify-center cursor-pointer active:scale-95 disabled:opacity-45"
+                      >
+                        <Receipt className="w-4 h-4" />
+                      </button>
+                      {!isSup && p.balance > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => openDebtReminder(p)}
+                          className="w-9 h-9 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)] inline-flex items-center justify-center cursor-pointer active:scale-95"
+                          aria-label="تذكير واتساب"
+                          title="تذكير مديونية عبر واتساب"
+                        >
+                          <MessageCircle className="w-4 h-4 text-[var(--income)]" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-          {list.length === 0 && <EmptyState text="لا توجد نتائج مطابقة للبحث أو التصفية." />}
-        </div>
+              );
+            })}
+          </div>
+        ) : (
+          <EmptyState text="لا توجد نتائج مطابقة للبحث أو التصفية." />
+        )}
 
         {/* BottomSheet: Add Supplier (ORV-031) */}
         <BottomSheet
@@ -1218,17 +1289,6 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
                   <span>واتساب</span>
                 </button>
               )}
-              {effectiveParty?.lat && effectiveParty?.lng && (
-                <a
-                  href={`https://www.google.com/maps/dir/?api=1&destination=${effectiveParty.lat},${effectiveParty.lng}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className={btnSecondary}
-                >
-                  <MapPin className="w-4 h-4" />
-                  <span>خرائط Google</span>
-                </a>
-              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1237,7 +1297,7 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
                 }}
                 className={btnPrimary}
               >
-                فتح للطباعة الكاملة
+                كشف كامل وطباعة
               </button>
             </>
           }
@@ -1344,7 +1404,7 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
           code={sc}
           lang={ctx.lang}
           actions={
-            <div className="flex flex-wrap gap-1.5 no-print">
+            <div className="flex items-center gap-1.5 no-print">
               {effectiveParty && isSup && ctx.can('ORV-034', 'add') && (
                 <button
                   type="button"
@@ -1399,39 +1459,16 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
                     <FileText className="w-4 h-4 text-[var(--expense)]" />
                     <span>PDF</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      exportRowsXLSX(
-                        `statement-${effectiveParty.code || effectiveParty.id}`,
-                        'كشف الحساب',
-                        ['التاريخ', 'رقم السند', 'النوع', 'البيان', 'مدين', 'دائن', 'الرصيد'],
-                        filteredRows.map((r) => [
-                          formatDateAr(r.date, ctx.lang),
-                          r.docCode,
-                          labelKind(r.kind, ctx.lang),
-                          r.memo || '',
-                          r.debit,
-                          r.credit,
-                          r.balance,
-                        ]),
-                        [
-                          ctx.settings.commercialName || ctx.settings.name,
-                          `${isSup ? 'كشف حساب مورد' : 'كشف حساب عميل'}: ${effectiveParty.shop_name || effectiveParty.name}`,
-                          `الرصيد الحالي: ${formatMoney(statementData?.balance ?? effectiveParty.balance, curr, ctx.lang)}`,
-                        ],
-                      )
-                    }
-                    className={btnSecondary}
-                  >
-                    <FileSpreadsheet className="w-4 h-4 text-[var(--income)]" />
-                    <span>Excel</span>
-                  </button>
                 </>
               )}
-              <PrintButton />
-              <button type="button" onClick={() => ctx.go(isSup ? 'ORV-030' : 'ORV-022')} className={btnSecondary}>
-                {isSup ? 'الموردون' : 'العملاء'}
+              <button
+                type="button"
+                aria-label="خيارات إضافية"
+                onClick={() => setStatementMoreOpen(true)}
+                className={btnSecondary}
+              >
+                <MoreHorizontal className="w-4 h-4" />
+                <span>المزيد</span>
               </button>
             </div>
           }
@@ -1455,8 +1492,8 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
           <div className={`${cardCls} p-3.5 space-y-3`}>
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
-                <div className="font-bold text-[15px] text-[var(--text)] leading-snug">{effectiveParty.shop_name || effectiveParty.name}</div>
-                <div className="text-[11px] text-[var(--text-muted)] mt-0.5 leading-snug flex flex-wrap items-center gap-1.5">
+                <div className="font-bold text-[16.5px] text-[var(--text)] leading-snug">{effectiveParty.shop_name || effectiveParty.name}</div>
+                <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 leading-snug flex flex-wrap items-center gap-1.5">
                   <span>{effectiveParty.name}</span>
                   <span>·</span>
                   {effectiveParty.phone ? (
@@ -1471,8 +1508,8 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <div className="text-end">
-                  <div className="text-[10.5px] text-[var(--text-muted)]">الرصيد الدفتري</div>
-                  <div className="text-[16px] font-bold tabular-nums text-[var(--brand)]">
+                  <div className="text-[12px] font-semibold text-[var(--text-muted)]">الرصيد الدفتري</div>
+                  <div className="text-[17.5px] font-extrabold tabular-nums text-[var(--brand)]">
                     {formatMoney(statementData?.balance ?? effectiveParty.balance, curr, ctx.lang)}
                   </div>
                 </div>
@@ -1493,16 +1530,16 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
             {stmtSummary && (
               <div className="grid grid-cols-3 gap-1.5 bg-[var(--surface-2)] rounded-[var(--r-tile)] p-2.5 text-center">
                 <div>
-                  <div className="text-[10px] text-[var(--text-muted)]">{isSup ? 'المشتريات' : 'الفواتير'}</div>
-                  <div className="text-[12px] font-bold tabular-nums text-[var(--text)]">{formatNum(stmtSummary.totalInvoices)}</div>
+                  <div className="text-[12px] font-semibold text-[var(--text-muted)]">{isSup ? 'المشتريات' : 'الفواتير'}</div>
+                  <div className="text-[14px] font-bold tabular-nums text-[var(--text)] mt-0.5">{formatNum(stmtSummary.totalInvoices)}</div>
                 </div>
                 <div className="border-x border-[var(--border)] px-1">
-                  <div className="text-[10px] text-[var(--text-muted)]">المرتجعات</div>
-                  <div className="text-[12px] font-bold tabular-nums text-[var(--warning)]">{formatNum(stmtSummary.totalReturns)}</div>
+                  <div className="text-[12px] font-semibold text-[var(--text-muted)]">المرتجعات</div>
+                  <div className="text-[14px] font-bold tabular-nums text-[var(--warning)] mt-0.5">{formatNum(stmtSummary.totalReturns)}</div>
                 </div>
                 <div>
-                  <div className="text-[10px] text-[var(--text-muted)]">{isSup ? 'المدفوع' : 'المحصل'}</div>
-                  <div className="text-[12px] font-bold tabular-nums text-[var(--income)]">{formatNum(stmtSummary.totalPaid)}</div>
+                  <div className="text-[12px] font-semibold text-[var(--text-muted)]">{isSup ? 'المدفوع' : 'المحصل'}</div>
+                  <div className="text-[14px] font-bold tabular-nums text-[var(--income)] mt-0.5">{formatNum(stmtSummary.totalPaid)}</div>
                 </div>
               </div>
             )}
@@ -1511,43 +1548,36 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
 
         {/* Open / Overdue Purchase Invoices (Suppliers) */}
         {isSup && openBills.length > 0 && (
-          <div className={`${cardCls} p-3 space-y-2`}>
-            <div className="flex items-center justify-between">
-              <div className="text-[12.5px] font-bold text-[var(--text)]">الفواتير المستحقة ومواعيد السداد</div>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between px-1">
+              <div className="text-[14.5px] font-extrabold text-[var(--text)]">الفواتير المستحقة ومواعيد السداد</div>
               <Chip
                 tone={openBills.some((b) => b.overdue) ? 'expense' : 'warning'}
                 label={`${openBills.length} فاتورة`}
               />
             </div>
-            <div className="space-y-1.5">
+            <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
               {openBills.map((inv) => (
-                <div key={inv.id} className="rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/70 p-2.5 flex items-center justify-between gap-2">
+                <div key={inv.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2.5">
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <span className="text-[12.5px] font-bold font-mono-num text-[var(--brand)]">{inv.code}</span>
-                      {inv.overdue && <Chip tone="expense" label="متأخرة" />}
+                      <span className="text-[14.5px] font-bold font-mono-num text-[var(--brand)]">{inv.code}</span>
+                      {inv.overdue && <span className="text-[12px] font-bold text-[var(--expense)]">· متأخرة</span>}
                     </div>
-                    <div className="text-[10.5px] text-[var(--text-muted)] mt-0.5 tabular-nums">
-                      تاريخ: <span dir="ltr">{inv.date}</span>
-                      {inv.due_date ? (
-                        <>
-                          {' '}· استحقاق: <span dir="ltr">{inv.due_date}</span>
-                        </>
-                      ) : null}
-                    </div>
-                    <div className="text-[10.5px] text-[var(--text-muted)] tabular-nums">
-                      الإجمالي: {formatNum(inv.total)} · المدفوع: {formatNum(inv.paid)}
+                    <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 tabular-nums truncate">
+                      <span dir="ltr">{inv.date}</span>
+                      {inv.due_date ? ` · استحقاق ${inv.due_date}` : ''} · الإجمالي {formatNum(inv.total)}
                     </div>
                   </div>
-                  <div className="text-end shrink-0 space-y-1">
-                    <div className={`text-[12.5px] font-bold tabular-nums ${inv.overdue ? 'text-[var(--expense)]' : 'text-[var(--warning)]'}`}>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div className={`text-[14.5px] font-extrabold tabular-nums ${inv.overdue ? 'text-[var(--expense)]' : 'text-[var(--warning)]'}`}>
                       {formatMoney(inv.remaining, curr, ctx.lang)}
                     </div>
                     {ctx.can('ORV-034', 'add') && effectiveParty && (
                       <button
                         type="button"
                         onClick={() => openSupplierPaySheet(effectiveParty.id, { id: inv.id, code: inv.code, remaining: inv.remaining })}
-                        className="text-[11px] font-bold px-2.5 py-1 rounded-[var(--r-sm)] bg-[var(--income)] text-white cursor-pointer"
+                        className="min-h-[36px] text-[12.5px] font-bold px-3 rounded-[var(--r-sm)] bg-[var(--income)] text-white cursor-pointer"
                       >
                         سداد
                       </button>
@@ -1571,8 +1601,8 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
               key={f.k}
               type="button"
               onClick={() => setStatementKindFilter(f.k as typeof statementKindFilter)}
-              className={`min-h-[36px] px-3 rounded-[var(--r-sm)] text-[11.5px] font-semibold cursor-pointer whitespace-nowrap ${
-                statementKindFilter === f.k ? 'orvex-pri-grad font-bold' : 'bg-[var(--surface)] border border-[var(--border)] text-[var(--text-muted)]'
+              className={`min-h-[40px] px-3.5 rounded-[12px] text-[13px] font-bold cursor-pointer whitespace-nowrap shadow-[var(--shadow-sm)] ${
+                statementKindFilter === f.k ? 'orvex-pri-grad text-[var(--onpri)] font-extrabold' : 'bg-[var(--surface)] border border-[var(--border)] text-[var(--text-muted)] hover:border-[var(--pri)]/40'
               }`}
             >
               {f.l}
@@ -1580,31 +1610,31 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
           ))}
         </div>
 
-        {/* Mobile-First Statement Cards */}
-        <div className={`${cardCls} divide-y divide-[var(--border)] overflow-hidden`}>
+        {/* Horizontal Inset Statement List */}
+        <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
           {filteredRows.map((r, i) => (
-            <div key={i} className="p-3 flex items-start justify-between gap-2.5">
+            <div key={i} className="px-3.5 py-2.5 flex items-center justify-between gap-2.5">
               <div className="min-w-0">
-                <div className="text-[13px] font-bold text-[var(--text)] leading-snug">
+                <div className="text-[14.5px] font-bold text-[var(--text)] leading-snug truncate">
                   {r.docCode} · {labelKind(r.kind, ctx.lang)}
                 </div>
-                <div className="text-[11px] text-[var(--text-muted)] mt-0.5 leading-snug">
+                <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 leading-snug truncate">
                   <span dir="ltr" className="tabular-nums inline-block">{formatDateAr(r.date, ctx.lang)}</span>
                   {r.memo ? ` · ${r.memo}` : ''}
                 </div>
               </div>
               <div className="text-end shrink-0">
-                <div className={`text-[11.5px] font-semibold tabular-nums ${r.debit > 0 ? 'text-[var(--expense)]' : 'text-[var(--income)]'}`}>
+                <div className={`text-[13px] font-bold tabular-nums ${r.debit > 0 ? 'text-[var(--expense)]' : 'text-[var(--income)]'}`}>
                   {r.debit > 0 ? `مدين +${formatNum(r.debit)}` : `دائن -${formatNum(r.credit)}`}
                 </div>
-                <div className="text-[13px] font-bold tabular-nums text-[var(--brand)] mt-0.5">
+                <div className="text-[14.5px] font-extrabold tabular-nums text-[var(--brand)] mt-0.5">
                   {formatMoney(r.balance, curr, ctx.lang)}
                 </div>
               </div>
             </div>
           ))}
           {filteredRows.length === 0 && (
-            <div className="p-6 text-center text-[12.5px] text-[var(--text-muted)]">لا توجد حركات مالية مطابقة للعرض.</div>
+            <div className="p-6 text-center text-[14px] font-medium text-[var(--text-muted)]">لا توجد حركات مالية مطابقة للعرض.</div>
           )}
         </div>
 
@@ -1639,6 +1669,60 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
             {ctx.settings.voucherFooter || ctx.settings.footer}
           </div>
         )}
+
+        <BottomSheet
+          open={statementMoreOpen}
+          title="خيارات كشف الحساب"
+          subtitle={effectiveParty ? effectiveParty.shop_name || effectiveParty.name : ''}
+          onClose={() => setStatementMoreOpen(false)}
+        >
+          <div className="space-y-2">
+            {effectiveParty && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatementMoreOpen(false);
+                  exportRowsXLSX(
+                    `statement-${effectiveParty.code || effectiveParty.id}`,
+                    'كشف الحساب',
+                    ['التاريخ', 'رقم السند', 'النوع', 'البيان', 'مدين', 'دائن', 'الرصيد'],
+                    filteredRows.map((r) => [
+                      formatDateAr(r.date, ctx.lang),
+                      r.docCode,
+                      labelKind(r.kind, ctx.lang),
+                      r.memo || '',
+                      r.debit,
+                      r.credit,
+                      r.balance,
+                    ]),
+                    [
+                      ctx.settings.commercialName || ctx.settings.name,
+                      `${isSup ? 'كشف حساب مورد' : 'كشف حساب عميل'}: ${effectiveParty.shop_name || effectiveParty.name}`,
+                      `الرصيد الحالي: ${formatMoney(statementData?.balance ?? effectiveParty.balance, curr, ctx.lang)}`,
+                    ],
+                  );
+                }}
+                className={`${btnSecondary} w-full justify-start`}
+              >
+                <FileSpreadsheet className="w-4 h-4 text-[var(--income)]" />
+                <span>تصدير Excel</span>
+              </button>
+            )}
+            <div className="w-full" onClick={() => setStatementMoreOpen(false)}>
+              <PrintButton />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setStatementMoreOpen(false);
+                ctx.go(isSup ? 'ORV-030' : 'ORV-022');
+              }}
+              className={`${btnSecondary} w-full justify-start`}
+            >
+              <span>{isSup ? 'العودة لقائمة الموردين' : 'العودة لقائمة العملاء'}</span>
+            </button>
+          </div>
+        </BottomSheet>
         {sharedSheets}
       </div>
     );
@@ -1763,122 +1847,122 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
         <SectionTabs tabs={isSupAging ? supplierPurchaseTabs : customerTabs} activeId={sc} onSelect={(id) => ctx.go(id)} />
 
         {/* Aging Summary Buckets */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-2 gap-2.5">
           <div className={`${cardCls} p-3`}>
-            <div className="text-[11px] font-semibold text-[var(--text-muted)]">جاري (0-30 يوم)</div>
-            <div className="text-[15px] font-bold tabular-nums text-[var(--brand)] mt-0.5 amt">{formatMoney(agingTotals.b0, curr, ctx.lang)}</div>
+            <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">جاري (0-30 يوم)</div>
+            <div className="text-[16.5px] font-extrabold tabular-nums text-[var(--brand)] mt-0.5 amt">{formatMoney(agingTotals.b0, curr, ctx.lang)}</div>
           </div>
           <div className={`${cardCls} p-3`}>
-            <div className="text-[11px] font-semibold text-[var(--text-muted)]">متأخر (31-60)</div>
-            <div className={`text-[15px] font-bold tabular-nums mt-0.5 amt ${agingTotals.b31 > 0 ? 'text-[var(--warning)]' : 'text-[var(--text)]'}`}>{formatMoney(agingTotals.b31, curr, ctx.lang)}</div>
+            <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">متأخر (31-60)</div>
+            <div className={`text-[16.5px] font-extrabold tabular-nums mt-0.5 amt ${agingTotals.b31 > 0 ? 'text-[var(--warning)]' : 'text-[var(--text)]'}`}>{formatMoney(agingTotals.b31, curr, ctx.lang)}</div>
           </div>
           <div className={`${cardCls} p-3`}>
-            <div className="text-[11px] font-semibold text-[var(--text-muted)]">متأخر (61-90)</div>
-            <div className={`text-[15px] font-bold tabular-nums mt-0.5 amt ${agingTotals.b61 > 0 ? 'text-[var(--warning)]' : 'text-[var(--text)]'}`}>{formatMoney(agingTotals.b61, curr, ctx.lang)}</div>
+            <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">متأخر (61-90)</div>
+            <div className={`text-[16.5px] font-extrabold tabular-nums mt-0.5 amt ${agingTotals.b61 > 0 ? 'text-[var(--warning)]' : 'text-[var(--text)]'}`}>{formatMoney(agingTotals.b61, curr, ctx.lang)}</div>
           </div>
           <div className={`${cardCls} p-3`}>
-            <div className="text-[11px] font-semibold text-[var(--text-muted)]">حرج (+90 يوم)</div>
-            <div className={`text-[15px] font-bold tabular-nums mt-0.5 amt ${agingTotals.b90 > 0 ? 'text-[var(--expense)]' : 'text-[var(--income)]'}`}>{formatMoney(agingTotals.b90, curr, ctx.lang)}</div>
+            <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">حرج (+90 يوم)</div>
+            <div className={`text-[16.5px] font-extrabold tabular-nums mt-0.5 amt ${agingTotals.b90 > 0 ? 'text-[var(--expense)]' : 'text-[var(--income)]'}`}>{formatMoney(agingTotals.b90, curr, ctx.lang)}</div>
           </div>
         </div>
 
-        {/* Responsive Cards Grid for Collections / Aging / Credit Limits */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {targetParties.map((p) => {
-            const ag = agingByParty[p.id];
-            const b0_30 = ag ? ag.current : p.balance;
-            const b31_60 = ag ? ag.d31_60 : 0;
-            const b61_90 = ag ? ag.d61_90 : 0;
-            const b90_plus = ag ? ag.d90_plus : 0;
-            return (
-              <div key={p.id} className={`${cardCls} p-3.5 space-y-2.5 flex flex-col justify-between`}>
-                <div className="flex items-start justify-between gap-2.5">
-                  <div className="min-w-0">
-                    <div className="font-bold text-[14px] leading-snug text-[var(--text)] truncate">{p.shop_name || p.name}</div>
-                    <div className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
-                      المجموعة: {p.group_name || 'عام'} · الحد: {formatNum(p.credit_limit)}
+        {/* Horizontal Inset Grouped Aging List */}
+        {targetParties.length > 0 ? (
+          <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
+            {targetParties.map((p) => {
+              const ag = agingByParty[p.id];
+              const b0_30 = ag ? ag.current : p.balance;
+              const b31_60 = ag ? ag.d31_60 : 0;
+              const b61_90 = ag ? ag.d61_90 : 0;
+              const b90_plus = ag ? ag.d90_plus : 0;
+              const hasActions = (!isSupAging && (ctx.can('ORV-028', 'edit') || p.balance > 0)) || (ctx.can('ORV-029', 'edit') && p.balance > 0);
+              return (
+                <div key={p.id} className="px-3.5 py-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <div className="font-bold text-[15.5px] leading-snug text-[var(--text)] truncate">{p.shop_name || p.name}</div>
+                      <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 tabular-nums">
+                        {p.group_name || 'عام'} · الحد {formatNum(p.credit_limit)}
+                      </div>
+                    </div>
+                    <div className="text-end tabular-nums font-extrabold text-[15.5px] text-[var(--brand)] shrink-0 amt">
+                      {formatMoney(p.balance, curr, ctx.lang)}
                     </div>
                   </div>
-                  <div className="text-end tabular-nums font-bold text-[14.5px] text-[var(--brand)] shrink-0 amt">
-                    {formatMoney(p.balance, curr, ctx.lang)}
+                  <div className="grid grid-cols-4 gap-1.5 text-[12px] tabular-nums bg-[var(--surface-2)] rounded-[var(--r-tile)] px-2 py-1.5 text-center">
+                    <div>
+                      <span className="text-[var(--text-muted)] font-medium block text-[11.5px]">0-30</span>
+                      <span className="font-bold text-[var(--text)]">{formatNum(b0_30)}</span>
+                    </div>
+                    <div>
+                      <span className="text-[var(--text-muted)] font-medium block text-[11.5px]">31-60</span>
+                      <span className={`font-bold ${b31_60 > 0 ? 'text-[var(--warning)]' : 'text-[var(--text-muted)]'}`}>{formatNum(b31_60)}</span>
+                    </div>
+                    <div>
+                      <span className="text-[var(--text-muted)] font-medium block text-[11.5px]">61-90</span>
+                      <span className={`font-bold ${b61_90 > 0 ? 'text-[var(--warning)]' : 'text-[var(--text-muted)]'}`}>{formatNum(b61_90)}</span>
+                    </div>
+                    <div>
+                      <span className="text-[var(--text-muted)] font-medium block text-[11.5px]">+90</span>
+                      <span className={`font-bold ${b90_plus > 0 ? 'text-[var(--expense)]' : 'text-[var(--text-muted)]'}`}>{formatNum(b90_plus)}</span>
+                    </div>
                   </div>
-                </div>
-                <div className="grid grid-cols-4 gap-1.5 text-[10.5px] tabular-nums pt-2 border-t border-[var(--border)]">
-                  <div className="p-1.5 rounded-[var(--r-sm)] bg-[var(--surface-2)] text-center">
-                    <div className="text-[var(--text-muted)]">0-30</div>
-                    <div className="font-bold text-[var(--text)] mt-0.5">{formatNum(b0_30)}</div>
-                  </div>
-                  <div className="p-1.5 rounded-[var(--r-sm)] bg-[var(--surface-2)] text-center">
-                    <div className="text-[var(--text-muted)]">31-60</div>
-                    <div className={`font-bold mt-0.5 ${b31_60 > 0 ? 'text-[var(--warning)]' : 'text-[var(--text-muted)]'}`}>{formatNum(b31_60)}</div>
-                  </div>
-                  <div className="p-1.5 rounded-[var(--r-sm)] bg-[var(--surface-2)] text-center">
-                    <div className="text-[var(--text-muted)]">61-90</div>
-                    <div className={`font-bold mt-0.5 ${b61_90 > 0 ? 'text-[var(--warning)]' : 'text-[var(--text-muted)]'}`}>{formatNum(b61_90)}</div>
-                  </div>
-                  <div className="p-1.5 rounded-[var(--r-sm)] bg-[var(--surface-2)] text-center">
-                    <div className="text-[var(--text-muted)]">+90</div>
-                    <div className={`font-bold mt-0.5 ${b90_plus > 0 ? 'text-[var(--expense)]' : 'text-[var(--text-muted)]'}`}>{formatNum(b90_plus)}</div>
-                  </div>
-                </div>
-                {((!isSupAging && (ctx.can('ORV-028', 'edit') || p.balance > 0)) || (ctx.can('ORV-029', 'edit') && p.balance > 0)) && (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    {!isSupAging && p.balance > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => openDebtReminder(p)}
-                        className={`${btnSecondary} min-h-[42px] px-2.5 py-1 text-[12px]`}
-                      >
-                        <MessageCircle className="w-3.5 h-3.5 text-[var(--income)]" />
-                        <span>تذكير واتساب</span>
-                      </button>
-                    )}
-                    {!isSupAging && ctx.can('ORV-028', 'edit') && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setEditingCreditParty({
-                            id: p.id,
-                            name: p.shop_name || p.name,
-                            group: p.group_name || 'عام',
-                            creditLimit: p.credit_limit,
-                          })
-                        }
-                        className={`${btnSecondary} flex-1 min-h-[42px] px-2.5 py-1 text-[12px]`}
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        <span>تعديل الائتمان</span>
-                      </button>
-                    )}
-                    {ctx.can('ORV-029', 'edit') && p.balance > 0 && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            const res = await apiFetch<{ allocatedCount: number }>(`/api/parties/${p.id}/auto-allocate`, { method: 'POST' });
-                            await ctx.refreshAll();
-                            ctx.notify(`تمت تسوية ${res.allocatedCount} فاتورة بنظام FIFO`, 'ok');
-                          } catch (err) {
-                            ctx.notify(err instanceof Error ? err.message : 'تعذر التخصيص', 'err');
+                  {hasActions && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      {!isSupAging && p.balance > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => openDebtReminder(p)}
+                          className={`${btnSecondary} min-h-[40px] px-3 py-1 text-[13px]`}
+                        >
+                          <MessageCircle className="w-4 h-4 text-[var(--income)]" />
+                          <span>واتساب</span>
+                        </button>
+                      )}
+                      {!isSupAging && ctx.can('ORV-028', 'edit') && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingCreditParty({
+                              id: p.id,
+                              name: p.shop_name || p.name,
+                              group: p.group_name || 'عام',
+                              creditLimit: p.credit_limit,
+                            })
                           }
-                        }}
-                        className={`${btnEmerald} flex-1 min-h-[42px] px-2.5 py-1 text-[12px]`}
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>تسوية FIFO</span>
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-          {targetParties.length === 0 && (
-            <div className="md:col-span-2">
-              <EmptyState text="لا توجد أطراف مسجلة." />
-            </div>
-          )}
-        </div>
+                          className={`${btnSecondary} flex-1 min-h-[40px] px-3 py-1 text-[13px]`}
+                        >
+                          <Edit3 className="w-4 h-4" />
+                          <span>الائتمان</span>
+                        </button>
+                      )}
+                      {ctx.can('ORV-029', 'edit') && p.balance > 0 && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const res = await apiFetch<{ allocatedCount: number }>(`/api/parties/${p.id}/auto-allocate`, { method: 'POST' });
+                              await ctx.refreshAll();
+                              ctx.notify(`تمت تسوية ${res.allocatedCount} فاتورة بنظام FIFO`, 'ok');
+                            } catch (err) {
+                              ctx.notify(err instanceof Error ? err.message : 'تعذر التخصيص', 'err');
+                            }
+                          }}
+                          className={`${btnEmerald} flex-1 min-h-[40px] px-3 py-1 text-[13px]`}
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>تسوية FIFO</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <EmptyState text="لا توجد أطراف مسجلة." />
+        )}
 
         {/* Edit Customer Credit Group Sheet */}
         <BottomSheet
@@ -1982,6 +2066,13 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
       }
       return true;
     });
+    const canSeeCost =
+      ctx.user.roleKey === 'owner' ||
+      ctx.can('ORV-036', 'view') ||
+      ctx.can('ORV-046', 'view') ||
+      ctx.can('ORV-051', 'view') ||
+      ctx.can('ORV-093', 'view') ||
+      ctx.can('ORV-043', 'edit');
     const totalStockValue = ctx.items.reduce((s, i) => s + Number(i.stockValue || 0), 0);
 
     return (
@@ -1989,9 +2080,13 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
         <ScreenHeader
           code={sc}
           lang={ctx.lang}
-          subtitle={`${ctx.items.length} صنف · التقييم ${formatMoney(totalStockValue, curr, ctx.lang)} · نقص: ${lowStockCount}`}
+          subtitle={
+            canSeeCost
+              ? `${ctx.items.length} صنف · التقييم ${formatMoney(totalStockValue, curr, ctx.lang)} · نقص: ${lowStockCount}`
+              : `${ctx.items.length} صنف · نقص: ${lowStockCount}`
+          }
           actions={
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex items-center gap-1.5">
               {ctx.can('ORV-043', 'add') && (
                 <button
                   type="button"
@@ -2007,50 +2102,28 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
               )}
               <button
                 type="button"
-                onClick={() =>
-                  exportRowsXLSX(
-                    'orvex-inventory',
-                    'المخزون والأصناف',
-                    ['الاسم', 'الباركود', 'المتاح', 'التالف المعزول', 'التكلفة', 'القيمة'],
-                    items.map((i) => [i.name, i.barcode, i.stockQty, i.damagedQty, i.cost, i.stockValue]),
-                    [ctx.settings.commercialName || ctx.settings.name, `قائمة المخزون (${items.length} صنف)`],
-                  )
-                }
+                onClick={() => setInvMoreOpen(true)}
                 className={btnSecondary}
+                aria-label="خيارات التصدير"
               >
-                <FileSpreadsheet className="w-4 h-4 text-[var(--income)]" />
-                <span>Excel</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  exportReportTablePDF({
-                    filename: 'orvex-inventory',
-                    title: 'تقرير المخزون والأصناف',
-                    companyName: ctx.settings.commercialName || ctx.settings.name,
-                    taxNo: ctx.settings.taxNo,
-                    headers: ['الصنف', 'الباركود', 'المتاح', 'التكلفة', 'القيمة'],
-                    rows: items.map((i) => [
-                      i.name,
-                      i.barcode || '—',
-                      i.is_service ? 'خدمة' : formatNum(i.stockQty),
-                      formatNum(i.cost),
-                      formatMoney(i.stockValue, curr, ctx.lang),
-                    ]),
-                    summaryPairs: [{ label: 'إجمالي التقييم', value: formatMoney(totalStockValue, curr, ctx.lang) }],
-                    lang: ctx.lang,
-                  }).catch((e) => ctx.notify(e instanceof Error ? e.message : 'تعذر التصدير', 'err'))
-                }
-                className={btnSecondary}
-              >
-                <FileText className="w-4 h-4 text-[var(--expense)]" />
-                <span>PDF</span>
+                <MoreHorizontal className="w-4 h-4" />
+                <span>تصدير</span>
               </button>
             </div>
           }
         />
 
-        <SectionTabs tabs={inventoryModuleTabs} activeId={sc} onSelect={(id) => ctx.go(id)} />
+        <ModuleInternalNav
+          ctx={ctx}
+          moduleId="inventory"
+          activeScreen={sc}
+          mode={sc === 'ORV-042' ? 'inline' : 'strip'}
+          metaByCode={{
+            'ORV-042': `${ctx.items.length} صنف`,
+            'ORV-046': `${ctx.warehouses?.length || 0} مخزن`,
+            'ORV-049': `${lowStockCount} تنبيه`,
+          }}
+        />
 
         {sc === 'ORV-050' && (
           <div className={`${cardCls} p-3.5 space-y-2.5`}>
@@ -2089,28 +2162,30 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
           </div>
         )}
 
-        {/* Inventory Summary Strip */}
-        <div className="grid grid-cols-3 gap-2.5">
-          <div className={`${cardCls} p-3`}>
-            <div className="text-[11px] font-semibold text-[var(--text-muted)]">إجمالي الأصناف</div>
-            <div className="text-[16px] sm:text-[18px] font-bold tabular-nums text-[var(--text)] mt-0.5">{ctx.items.length}</div>
+        {/* Unified Inventory KPI Bar */}
+        <div className={`${cardCls} grid ${canSeeCost ? 'grid-cols-3' : 'grid-cols-2'} divide-x divide-[var(--border)] text-center py-3 px-1`}>
+          <div className="px-1.5">
+            <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">الأصناف</div>
+            <div className="text-[16.5px] font-extrabold tabular-nums text-[var(--text)] mt-0.5">{ctx.items.length}</div>
           </div>
-          <div className={`${cardCls} p-2.5`}>
-            <div className="text-[10.5px] font-semibold text-[var(--text-muted)]">تقييم المخزون</div>
-            <div className="text-[13.5px] sm:text-[15px] font-bold tabular-nums text-[var(--brand)] mt-0.5 amt">
-              {formatMoney(totalStockValue, curr, ctx.lang)}
+          {canSeeCost && (
+            <div className="px-1.5">
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">التقييم</div>
+              <div className="text-[15px] font-extrabold tabular-nums text-[var(--brand)] mt-0.5 truncate amt">
+                {formatMoney(totalStockValue, curr, ctx.lang)}
+              </div>
             </div>
-          </div>
-          <div className={`${cardCls} p-2.5`}>
-            <div className="text-[10.5px] font-semibold text-[var(--text-muted)]">نواقص وحد الطلب</div>
-            <div className={`text-[14px] sm:text-[16px] font-bold tabular-nums mt-0.5 ${lowStockCount > 0 ? 'text-[var(--expense)]' : 'text-[var(--income)]'}`}>
+          )}
+          <div className="px-1.5">
+            <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">نواقص</div>
+            <div className={`text-[16.5px] font-extrabold tabular-nums mt-0.5 ${lowStockCount > 0 ? 'text-[var(--expense)]' : 'text-[var(--income)]'}`}>
               {lowStockCount}
             </div>
           </div>
         </div>
 
         {/* Compact Filter Toolbar */}
-        <div className={`${cardCls} p-2 flex flex-col gap-2`}>
+        <div className={`${cardCls} p-2.5 flex flex-col gap-2`}>
           <div className="flex items-center gap-1.5 flex-1 min-w-0">
             <div className="relative flex-1 min-w-0">
               <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
@@ -2118,20 +2193,30 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="بحث باسم الصنف أو الباركود..."
-                className={`${inputCls} min-h-[40px] py-1.5 ps-9 text-[13px]`}
+                className={`${inputCls} min-h-[42px] py-1.5 ps-9 pe-9 text-[14px]`}
               />
+              {search && (
+                <button
+                  type="button"
+                  aria-label="مسح البحث"
+                  onClick={() => setSearch('')}
+                  className="w-8 h-8 inline-flex items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--surface-2)] absolute top-1/2 -translate-y-1/2 end-1.5 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
             <button
               type="button"
               onClick={() => setScanMode('inventory_search')}
               title="مسح باركود للبحث"
-              className={`${btnSecondary} shrink-0 min-h-[40px] px-2.5`}
+              className={`${btnSecondary} shrink-0 min-h-[42px] px-3`}
             >
               <ScanBarcode className="w-4 h-4 text-[var(--brand)]" />
             </button>
           </div>
           {sc === 'ORV-042' && (
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
               {[
                 { k: 'all', l: 'الكل' },
                 { k: 'low', l: 'حد الطلب' },
@@ -2142,10 +2227,10 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
                   key={f.k}
                   type="button"
                   onClick={() => setInventoryFilter(f.k as typeof inventoryFilter)}
-                  className={`min-h-[32px] px-3 rounded-[var(--r-sm)] text-[11.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                  className={`min-h-[40px] px-3.5 rounded-[12px] text-[13px] font-bold cursor-pointer transition-colors whitespace-nowrap shadow-[var(--shadow-sm)] ${
                     inventoryFilter === f.k
-                      ? 'orvex-pri-grad font-bold'
-                      : 'bg-[var(--surface-2)] text-[var(--text-muted)] active:text-[var(--text)]'
+                      ? 'orvex-pri-grad text-[var(--onpri)] font-extrabold'
+                      : 'bg-[var(--surface-2)] text-[var(--text-muted)] active:text-[var(--text)] hover:border-[var(--pri)]/40'
                   }`}
                 >
                   {f.l}
@@ -2155,53 +2240,52 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
           )}
         </div>
 
-        {/* Responsive Inventory Cards Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {items.map((it) => {
-            const isLow = !it.is_service && it.stockQty <= it.min_stock;
-            return (
-              <div key={it.id} className={`${cardCls} p-3.5 space-y-2.5 hover:border-[var(--primary)]/40 transition-colors flex flex-col justify-between`}>
-                <div className="flex items-start justify-between gap-2.5">
+        {/* Horizontal Inset Grouped Inventory List */}
+        {items.length > 0 ? (
+          <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
+            {items.map((it) => {
+              const isLow = !it.is_service && it.stockQty <= it.min_stock;
+              return (
+                <div
+                  key={it.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    setSelectedItemId(it.id);
+                    setItemMovesOpen(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedItemId(it.id);
+                      setItemMovesOpen(true);
+                    }
+                  }}
+                  className="px-3.5 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer active:bg-[var(--surface-2)]/70 hover:bg-[var(--surface-2)]/35 transition-colors"
+                >
                   <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-bold text-[14px] text-[var(--text)] leading-snug">{it.name}</span>
-                      {isLow && <Chip tone="expense" label="نقص مخزون" />}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-bold text-[15.5px] text-[var(--text)] leading-snug truncate">{it.name}</span>
+                      {isLow && <span className="text-[12px] font-bold text-[var(--expense)] shrink-0">· نقص</span>}
                     </div>
-                    <div className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
+                    <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 tabular-nums truncate">
                       {it.barcode || 'بدون باركود'} · {it.is_service ? 'خدمة' : it.unit_name}
+                      {it.damagedQty > 0 ? ` · تالف ${it.damagedQty}` : ''}
                     </div>
                   </div>
                   <div className="text-end shrink-0">
-                    <div className={`text-[14px] font-bold tabular-nums ${isLow ? 'text-[var(--expense)]' : 'text-[var(--income)]'}`}>
+                    <div className={`text-[15px] font-extrabold tabular-nums ${isLow ? 'text-[var(--expense)]' : 'text-[var(--income)]'}`}>
                       {it.is_service ? 'خدمي' : `${formatNum(it.stockQty)} متاح`}
                     </div>
-                    <div className="text-[12px] tabular-nums font-semibold text-[var(--brand)]">{formatMoney(it.price, curr, ctx.lang)}</div>
+                    <div className="text-[13px] tabular-nums font-bold text-[var(--brand)] mt-0.5">{formatMoney(it.price, curr, ctx.lang)}</div>
                   </div>
                 </div>
-                <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-[var(--border)] text-[11.5px]">
-                  <span className="text-[var(--text-muted)] tabular-nums">
-                    القيمة: <strong className="text-[var(--text)]">{formatMoney(it.stockValue, curr, ctx.lang)}</strong> {it.damagedQty > 0 ? `· تالف ${it.damagedQty}` : ''}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedItemId(it.id);
-                      setItemMovesOpen(true);
-                    }}
-                    className={`${btnSecondary} min-h-[38px] px-3 py-1 text-[12px]`}
-                  >
-                    حركة الصنف
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-          {items.length === 0 && (
-            <div className="md:col-span-2">
-              <EmptyState text="لا توجد أصناف مطابقة." />
-            </div>
-          )}
-        </div>
+              );
+            })}
+          </div>
+        ) : (
+          <EmptyState text="لا توجد أصناف مطابقة." />
+        )}
 
         {/* BottomSheet: Add Item (ORV-043) */}
         <BottomSheet
@@ -2231,21 +2315,93 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
           onClose={() => setItemMovesOpen(false)}
           wide
         >
-          <div className="space-y-2">
+          <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
             {itemMoves.map((m, i) => (
-              <div key={i} className="p-3 rounded-[var(--r-tile)] border border-[var(--border)] flex items-center justify-between gap-3 text-sm">
+              <div key={i} className="px-3.5 py-2.5 flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="font-semibold text-[var(--text)]">{m.type}</div>
-                  <div className="text-xs text-[var(--text-muted)] font-mono-num">
+                  <div className="text-[14.5px] font-bold text-[var(--text)] truncate">{m.type}</div>
+                  <div className="text-[12.5px] font-medium text-[var(--text-muted)] font-mono-num">
                     <span dir="ltr" className="inline-block">{formatDateAr(m.date, ctx.lang)}</span> · {m.loc}
                   </div>
                 </div>
-                <div className={`font-mono-num font-bold ${m.qty >= 0 ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`}>
+                <div className={`font-mono-num text-[15px] font-extrabold shrink-0 ${m.qty >= 0 ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`}>
                   {m.qty >= 0 ? `+${m.qty}` : m.qty}
                 </div>
               </div>
             ))}
-            {itemMoves.length === 0 && <div className="py-6 text-center text-sm text-[var(--text-muted)]">لا توجد حركات مسجلة لهذا الصنف.</div>}
+            {itemMoves.length === 0 && <div className="py-6 text-center text-[14px] font-medium text-[var(--text-muted)]">لا توجد حركات مسجلة لهذا الصنف.</div>}
+          </div>
+        </BottomSheet>
+        {/* BottomSheet: Export Inventory */}
+        <BottomSheet
+          open={invMoreOpen}
+          title="تصدير قائمة المخزون"
+          subtitle={`${items.length} صنف`}
+          onClose={() => setInvMoreOpen(false)}
+        >
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => {
+                setInvMoreOpen(false);
+                exportReportTablePDF({
+                  filename: 'orvex-inventory',
+                  title: 'تقرير المخزون والأصناف',
+                  companyName: ctx.settings.commercialName || ctx.settings.name,
+                  taxNo: ctx.settings.taxNo,
+                  headers: canSeeCost
+                    ? ['الصنف', 'الباركود', 'المتاح', 'التكلفة', 'القيمة']
+                    : ['الصنف', 'الباركود', 'المتاح', 'سعر البيع'],
+                  rows: items.map((i) =>
+                    canSeeCost
+                      ? [
+                          i.name,
+                          i.barcode || '—',
+                          i.is_service ? 'خدمة' : formatNum(i.stockQty),
+                          formatNum(i.cost),
+                          formatMoney(i.stockValue, curr, ctx.lang),
+                        ]
+                      : [
+                          i.name,
+                          i.barcode || '—',
+                          i.is_service ? 'خدمة' : formatNum(i.stockQty),
+                          formatMoney(i.price, curr, ctx.lang),
+                        ],
+                  ),
+                  summaryPairs: canSeeCost
+                    ? [{ label: 'إجمالي التقييم', value: formatMoney(totalStockValue, curr, ctx.lang) }]
+                    : [{ label: 'عدد الأصناف', value: String(items.length) }],
+                  lang: ctx.lang,
+                }).catch((e) => ctx.notify(e instanceof Error ? e.message : 'تعذر التصدير', 'err'));
+              }}
+              className={`${btnSecondary} w-full justify-start`}
+            >
+              <FileText className="w-4 h-4 text-[var(--expense)]" />
+              <span>تصدير تقرير PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setInvMoreOpen(false);
+                exportRowsXLSX(
+                  'orvex-inventory',
+                  'المخزون والأصناف',
+                  canSeeCost
+                    ? ['الاسم', 'الباركود', 'المتاح', 'التالف المعزول', 'التكلفة', 'القيمة']
+                    : ['الاسم', 'الباركود', 'المتاح', 'سعر البيع', 'التالف المعزول'],
+                  items.map((i) =>
+                    canSeeCost
+                      ? [i.name, i.barcode, i.stockQty, i.damagedQty, i.cost, i.stockValue]
+                      : [i.name, i.barcode, i.stockQty, i.price, i.damagedQty],
+                  ),
+                  [ctx.settings.commercialName || ctx.settings.name, `قائمة المخزون (${items.length} صنف)`],
+                );
+              }}
+              className={`${btnSecondary} w-full justify-start`}
+            >
+              <FileSpreadsheet className="w-4 h-4 text-[var(--income)]" />
+              <span>تصدير جدول Excel</span>
+            </button>
           </div>
         </BottomSheet>
         {sharedSheets}
@@ -2265,7 +2421,7 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
             </button>
           }
         />
-        <SectionTabs tabs={inventoryModuleTabs} activeId="ORV-042" onSelect={(id) => ctx.go(id)} />
+        <ModuleInternalNav ctx={ctx} moduleId="inventory" activeScreen="ORV-042" mode="strip" />
         <div className={`${cardCls} p-3.5 space-y-3.5`}>
           {renderItemFormFields()}
           <button type="button" onClick={() => saveNewItem()} className={`${btnPrimary} w-full`}>
@@ -2310,12 +2466,12 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
             </div>
           }
         />
-        <SectionTabs tabs={inventoryModuleTabs} activeId="ORV-047" onSelect={(id) => ctx.go(id)} />
+        <ModuleInternalNav ctx={ctx} moduleId="inventory" activeScreen="ORV-047" mode="strip" />
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
-          <div className={`${cardCls} p-3.5 space-y-3 no-print lg:col-span-6`}>
+        <div className="space-y-3">
+          <div className={`${cardCls} p-3.5 space-y-3 no-print`}>
             <div>
-              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">قراءة / بحث بالباركود أو SKU</label>
+              <label className="block text-[12.5px] font-semibold text-[var(--text-muted)] mb-1">قراءة / بحث بالباركود أو SKU</label>
               <div className="relative">
                 <Barcode className="w-4 h-4 text-[var(--text-muted)] absolute top-3 start-3.5 pointer-events-none" />
                 <input
@@ -2334,7 +2490,7 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
             </div>
 
             <div>
-              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">أو اختر صنفاً لطباعة ملصق الباركود</label>
+              <label className="block text-[12.5px] font-semibold text-[var(--text-muted)] mb-1">أو اختر صنفاً لطباعة ملصق الباركود</label>
               <select
                 className={inputCls}
                 value={labelItem?.id || ''}
@@ -2352,30 +2508,30 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
             </div>
 
             {labelItem && (
-              <div className="grid grid-cols-3 gap-2 text-[11px] pt-1">
+              <div className="grid grid-cols-3 gap-2 text-[12.5px] pt-1">
                 <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                  <div className="text-[var(--text-muted)]">سعر البيع</div>
-                  <div className="tabular-nums font-bold text-[13px] text-[var(--income)] mt-0.5">{formatMoney(labelItem.price, curr, ctx.lang)}</div>
+                  <div className="font-semibold text-[var(--text-muted)]">سعر البيع</div>
+                  <div className="tabular-nums font-extrabold text-[14px] text-[var(--income)] mt-0.5">{formatMoney(labelItem.price, curr, ctx.lang)}</div>
                 </div>
                 <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                  <div className="text-[var(--text-muted)]">المتاح</div>
-                  <div className="tabular-nums font-bold text-[13px] text-[var(--text)] mt-0.5">{labelItem.is_service ? 'خدمة' : formatNum(labelItem.stockQty)}</div>
+                  <div className="font-semibold text-[var(--text-muted)]">المتاح</div>
+                  <div className="tabular-nums font-extrabold text-[14px] text-[var(--text)] mt-0.5">{labelItem.is_service ? 'خدمة' : formatNum(labelItem.stockQty)}</div>
                 </div>
                 <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-                  <div className="text-[var(--text-muted)]">الوحدة</div>
-                  <div className="font-bold text-[13px] text-[var(--text)] mt-0.5">{labelItem.unit_name}</div>
+                  <div className="font-semibold text-[var(--text-muted)]">الوحدة</div>
+                  <div className="font-bold text-[14px] text-[var(--text)] mt-0.5">{labelItem.unit_name}</div>
                 </div>
               </div>
             )}
           </div>
 
           {/* Printable Barcode Label Preview */}
-          <div className={`${cardCls} p-4 flex flex-col items-center justify-center text-center space-y-2.5 lg:col-span-6`}>
-            <div className="text-[11px] text-[var(--text-muted)] no-print">معاينة ملصق الباركود الحراري</div>
+          <div className={`${cardCls} p-4 flex flex-col items-center justify-center text-center space-y-2.5`}>
+            <div className="text-[12.5px] font-semibold text-[var(--text-muted)] no-print">معاينة ملصق الباركود الحراري</div>
             {labelItem ? (
               <div className="bg-[var(--paper-bg)] text-[var(--paper-ink)] rounded-[var(--r-tile)] p-4 border border-[var(--paper-border)] w-full max-w-[280px] space-y-1.5 shadow-[var(--shadow-sm)]">
-                <div className="text-[10.5px] font-bold text-[var(--paper-muted)]">{ctx.settings.name}</div>
-                <div className="font-semibold text-[14px]">{labelItem.name}</div>
+                <div className="text-[12px] font-bold text-[var(--paper-muted)]">{ctx.settings.name}</div>
+                <div className="font-bold text-[15px]">{labelItem.name}</div>
                 <svg viewBox={`0 0 ${barWidths.reduce((a, b) => a + b, 0) + 12} 46`} className="w-full h-11 mx-auto" role="img" aria-label={barcodeCode}>
                   {(() => {
                     let x = 6;
@@ -2386,8 +2542,8 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
                     });
                   })()}
                 </svg>
-                <div className="tabular-nums text-[11.5px] tracking-widest font-semibold">{barcodeCode}</div>
-                <div className="tabular-nums font-bold text-[15px] text-[var(--primary)] pt-1 border-t border-[var(--paper-border)]">
+                <div className="tabular-nums text-[12px] tracking-widest font-bold">{barcodeCode}</div>
+                <div className="tabular-nums font-extrabold text-[15.5px] text-[var(--primary)] pt-1 border-t border-[var(--paper-border)]">
                   {formatMoney(labelItem.price, curr, ctx.lang)}
                 </div>
               </div>
@@ -2410,7 +2566,7 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
     return (
       <div className="space-y-3">
         <ScreenHeader code="ORV-044" lang={ctx.lang} />
-        <SectionTabs tabs={inventoryModuleTabs} activeId="ORV-044" onSelect={(id) => ctx.go(id)} />
+        <ModuleInternalNav ctx={ctx} moduleId="inventory" activeScreen="ORV-044" mode="strip" />
         <div className={`${cardCls} p-3`}>
           <select value={selectedItemId} onChange={(e) => setSelectedItemId(e.target.value)} className={inputCls} aria-label="اختر الصنف">
             {ctx.items.map((it) => (
@@ -2418,57 +2574,25 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
             ))}
           </select>
         </div>
-        <div className="hidden md:block orvex-table-wrap">
-          <table className="orvex-table">
-            <thead>
-              <tr>
-                <th>التاريخ</th>
-                <th>نوع الحركة</th>
-                <th>الموقع / المخزن</th>
-                <th className="text-end">الكمية</th>
-                <th className="text-end">الرصيد المتراكم</th>
-              </tr>
-            </thead>
-            <tbody>
-              {movesWithRunning.map((m, i) => (
-                <tr key={i}>
-                  <td className="font-mono-num text-[12px]">{formatDateAr(m.date, ctx.lang)}</td>
-                  <td className="font-semibold text-[var(--text)]">{m.type}</td>
-                  <td className="text-[var(--text-muted)]">{m.loc}</td>
-                  <td className={`text-end font-mono-num font-bold ${m.qty >= 0 ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`}>
-                    {m.qty >= 0 ? `+${m.qty}` : m.qty}
-                  </td>
-                  <td className="text-end font-mono-num font-bold text-[var(--brand)]">{m.runQty}</td>
-                </tr>
-              ))}
-              {movesWithRunning.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="text-center py-6 text-[var(--text-muted)]">لا توجد حركات مسجلة لهذا الصنف.</td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        <div className={`md:hidden ${cardCls} divide-y divide-[var(--border)] overflow-hidden`}>
+        <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
           {movesWithRunning.map((m, i) => (
-            <div key={i} className="p-3 flex items-center justify-between gap-2.5 text-[12.5px]">
+            <div key={i} className="px-3.5 py-2.5 flex items-center justify-between gap-2.5">
               <div className="min-w-0">
-                <div className="font-bold text-[var(--text)] leading-snug">{m.type}</div>
-                <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
+                <div className="text-[14.5px] font-bold text-[var(--text)] leading-snug truncate">{m.type}</div>
+                <div className="text-[12.5px] font-medium text-[var(--text-muted)] tabular-nums mt-0.5 truncate">
                   <span dir="ltr" className="inline-block">{formatDateAr(m.date, ctx.lang)}</span> · {m.loc}
                 </div>
               </div>
               <div className="text-end shrink-0">
-                <div className={`tabular-nums font-bold ${m.qty >= 0 ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`}>
+                <div className={`text-[15px] tabular-nums font-extrabold ${m.qty >= 0 ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`}>
                   {m.qty >= 0 ? `+${m.qty}` : m.qty}
                 </div>
-                <div className="text-[11px] tabular-nums text-[var(--text-muted)]">الرصيد: {m.runQty}</div>
+                <div className="text-[12.5px] font-semibold tabular-nums text-[var(--text-muted)]">الرصيد: {m.runQty}</div>
               </div>
             </div>
           ))}
           {movesWithRunning.length === 0 && (
-            <div className="p-6 text-center text-[12.5px] text-[var(--text-muted)]">لا توجد حركات مسجلة لهذا الصنف.</div>
+            <div className="p-6 text-center text-[14px] font-medium text-[var(--text-muted)]">لا توجد حركات مسجلة لهذا الصنف.</div>
           )}
         </div>
       </div>
@@ -2497,10 +2621,20 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
             </div>
           }
         />
-        <SectionTabs tabs={inventoryModuleTabs} activeId={sc} onSelect={(id) => ctx.go(id)} />
+        <ModuleInternalNav
+          ctx={ctx}
+          moduleId="inventory"
+          activeScreen={sc}
+          mode={sc === 'ORV-046' ? 'inline' : 'strip'}
+          metaByCode={{
+            'ORV-042': `${ctx.items.length} صنف`,
+            'ORV-046': `${ctx.warehouses?.length || 0} مخزن`,
+            'ORV-049': `${lowStockCount} تنبيه`,
+          }}
+        />
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
-          <div className={`${cardCls} p-3.5 space-y-2.5 lg:col-span-5`}>
+        <div className="space-y-3">
+          <div className={`${cardCls} p-3.5 space-y-2.5`}>
             <div>
               <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">{isWh ? 'اسم المخزن الجديد' : 'اسم الوحدة / التصنيف'}</label>
               <input className={inputCls} value={metaName} onChange={(e) => setMetaName(e.target.value)} />
@@ -2533,23 +2667,23 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
             </button>
           </div>
 
-          <div className="lg:col-span-7 grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div className={`${cardCls} p-3.5 ${isWh ? 'md:col-span-2' : ''}`}>
-              <h3 className="font-bold text-[13.5px] text-[var(--text)] mb-2">{isWh ? 'المخازن والمستودعات' : 'التصنيفات'}</h3>
-              <ul className="divide-y divide-[var(--border)] text-[13px] text-[var(--text)]">
+          <div className="grid grid-cols-1 gap-3">
+            <div className={`${listGroupCls} p-3.5`}>
+              <h3 className="font-extrabold text-[15.5px] text-[var(--text)] mb-2">{isWh ? 'المخازن والمستودعات' : 'التصنيفات'}</h3>
+              <ul className="divide-y divide-[var(--border)] text-[14.5px] font-semibold text-[var(--text)]">
                 {(isWh ? ctx.warehouses : ctx.categories).map((x) => (
-                  <li key={x.id} className="py-2">{x.name}</li>
+                  <li key={x.id} className="py-2.5">{x.name}</li>
                 ))}
               </ul>
             </div>
             {!isWh && (
-              <div className={`${cardCls} p-3.5`}>
-                <h3 className="font-bold text-[13.5px] text-[var(--text)] mb-2">الوحدات ومعاملات التحويل</h3>
-                <ul className="divide-y divide-[var(--border)] text-[13px] text-[var(--text)]">
+              <div className={`${listGroupCls} p-3.5`}>
+                <h3 className="font-extrabold text-[15.5px] text-[var(--text)] mb-2">الوحدات ومعاملات التحويل</h3>
+                <ul className="divide-y divide-[var(--border)] text-[14.5px] font-semibold text-[var(--text)]">
                   {ctx.units.map((u) => (
-                    <li key={u.id} className="py-2 flex justify-between">
+                    <li key={u.id} className="py-2.5 flex justify-between items-center">
                       <span>{u.name}</span>
-                      <span className="tabular-nums text-[12px] text-[var(--text-muted)]">×{u.factor}</span>
+                      <span className="tabular-nums text-[13.5px] font-bold text-[var(--brand)]">×{u.factor}</span>
                     </li>
                   ))}
                 </ul>
@@ -2565,7 +2699,7 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
     return (
       <div className="space-y-3">
         <ScreenHeader code="ORV-048" lang={ctx.lang} />
-        <SectionTabs tabs={inventoryModuleTabs} activeId="ORV-048" onSelect={(id) => ctx.go(id)} />
+        <ModuleInternalNav ctx={ctx} moduleId="inventory" activeScreen="ORV-048" mode="strip" />
         <div className={`${cardCls} p-3.5 space-y-3`}>
           <div>
             <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">الصنف</label>
@@ -2649,47 +2783,31 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
           code={sc}
           lang={ctx.lang}
           actions={
-            <div className="flex flex-wrap gap-1.5">
-              <button type="button" onClick={createNewStocktake} className={btnPrimary}>
+            <div className="flex items-center gap-1.5">
+              <button type="button" onClick={() => setStocktakeCreateOpen(true)} className={btnPrimary}>
                 <ClipboardCheck className="w-4 h-4" />
                 <span>جرد جديد</span>
               </button>
               {ctx.can('ORV-056', 'approve') && (
-                <button type="button" onClick={() => ctx.go('ORV-056')} className={btnSecondary}>اعتماد التسوية</button>
+                <button type="button" onClick={() => ctx.go('ORV-056')} className={btnSecondary}>اعتماد</button>
               )}
             </div>
           }
         />
 
-        {isStocktakeScreen && <SectionTabs tabs={stocktakeTabs} activeId={sc} onSelect={(id) => ctx.go(id)} />}
-
-        {/* Scope Selector for Starting Stocktake */}
-        <div className={`${cardCls} p-3.5 space-y-2.5`}>
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">المستودع المستهدف</label>
-              <select className={inputCls} value={selectedStkWhId} onChange={(e) => setSelectedStkWhId(e.target.value)}>
-                <option value="ALL">المستودع الافتراضي</option>
-                {ctx.warehouses.map((w) => (
-                  <option key={w.id} value={w.id}>{w.name}</option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">تصنيف الأصناف</label>
-              <select className={inputCls} value={selectedStkCatId} onChange={(e) => setSelectedStkCatId(e.target.value)}>
-                <option value="ALL">جميع التصنيفات</option>
-                {ctx.categories.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-          <button type="button" onClick={createNewStocktake} className={`${btnEmerald} w-full`}>
-            <ClipboardCheck className="w-4 h-4" />
-            <span>فتح محضر وفق النطاق المختار</span>
-          </button>
-        </div>
+        {isStocktakeScreen && (
+          <ModuleInternalNav
+            ctx={ctx}
+            moduleId="inventory"
+            activeScreen={sc}
+            mode={sc === 'ORV-052' ? 'inline' : 'strip'}
+            metaByCode={{
+              'ORV-042': `${ctx.items.length} صنف`,
+              'ORV-046': `${ctx.warehouses?.length || 0} مخزن`,
+              'ORV-049': `${lowStockCount} تنبيه`,
+            }}
+          />
+        )}
 
         {activeStk ? (
           <div className={`${cardCls} p-3.5 space-y-3`}>
@@ -2719,50 +2837,92 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
               </button>
             )}
 
-            {/* Responsive Touch Counting Cards Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {/* Horizontal Inset Grouped Counting Rows with One-Tap Steppers */}
+            <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
               {activeStk.lines.map((ln, idx) => {
                 const diff = Math.round((ln.countedQty - ln.systemQty) * 100) / 100;
                 return (
-                  <div key={ln.itemId} className="p-3 rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/40 space-y-2">
+                  <div key={ln.itemId} className="px-3.5 py-2.5 space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-[13px] text-[var(--text)]">{ln.itemName}</span>
-                      <span className={`tabular-nums text-[12px] font-bold ${diff < 0 ? 'text-[var(--expense)]' : diff > 0 ? 'text-[var(--income)]' : 'text-[var(--text-muted)]'}`}>
-                        الفرق: {diff}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 items-center">
-                      <div className="text-[11.5px] text-[var(--text-muted)] tabular-nums">رصيد النظام: {ln.systemQty}</div>
-                      <input
-                        type="number"
-                        disabled={activeStk.status === 'approved'}
-                        className={`${inputCls} text-end tabular-nums`}
-                        value={ln.countedQty}
-                        onChange={(e) => {
-                          const val = Number(e.target.value);
-                          const next = stocktakes.map((s) =>
-                            s.id === activeStk.id
-                              ? { ...s, lines: s.lines.map((r, rIdx) => (rIdx === idx ? { ...r, countedQty: val } : r)) }
-                              : s,
-                          );
-                          setStocktakes(next);
-                        }}
-                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold text-[14.5px] text-[var(--text)] truncate">{ln.itemName}</div>
+                        <div className="text-[12.5px] font-medium text-[var(--text-muted)] tabular-nums mt-0.5">
+                          النظام: {ln.systemQty} ·{' '}
+                          <span className={`font-bold ${diff < 0 ? 'text-[var(--expense)]' : diff > 0 ? 'text-[var(--income)]' : 'text-[var(--text-muted)]'}`}>
+                            الفرق: {diff}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={activeStk.status === 'approved'}
+                          aria-label="إنقاص"
+                          onClick={() => {
+                            const val = Math.max(0, Math.round((ln.countedQty - 1) * 100) / 100);
+                            setStocktakes((prev) =>
+                              prev.map((s) =>
+                                s.id === activeStk.id
+                                  ? { ...s, lines: s.lines.map((r, rIdx) => (rIdx === idx ? { ...r, countedQty: val } : r)) }
+                                  : s,
+                              ),
+                            );
+                          }}
+                          className="w-10 h-10 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)] inline-flex items-center justify-center cursor-pointer disabled:opacity-45"
+                        >
+                          <Minus className="w-4 h-4" />
+                        </button>
+                        <input
+                          type="number"
+                          disabled={activeStk.status === 'approved'}
+                          className={`${inputCls} w-16 min-h-[40px] py-1 text-center text-[15px] font-extrabold tabular-nums`}
+                          value={ln.countedQty}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            setStocktakes((prev) =>
+                              prev.map((s) =>
+                                s.id === activeStk.id
+                                  ? { ...s, lines: s.lines.map((r, rIdx) => (rIdx === idx ? { ...r, countedQty: val } : r)) }
+                                  : s,
+                              ),
+                            );
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={activeStk.status === 'approved'}
+                          aria-label="زيادة"
+                          onClick={() => {
+                            const val = Math.round((ln.countedQty + 1) * 100) / 100;
+                            setStocktakes((prev) =>
+                              prev.map((s) =>
+                                s.id === activeStk.id
+                                  ? { ...s, lines: s.lines.map((r, rIdx) => (rIdx === idx ? { ...r, countedQty: val } : r)) }
+                                  : s,
+                              ),
+                            );
+                          }}
+                          className="w-10 h-10 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)] inline-flex items-center justify-center cursor-pointer disabled:opacity-45"
+                        >
+                          <Plus className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
                     {diff !== 0 && (
                       <input
                         disabled={activeStk.status === 'approved'}
-                        className={`${inputCls} text-xs`}
+                        className={`${inputCls} text-[13.5px]`}
                         value={ln.reason}
                         placeholder="سبب الفرق (إلزامي)..."
                         onChange={(e) => {
                           const val = e.target.value;
-                          const next = stocktakes.map((s) =>
-                            s.id === activeStk.id
-                              ? { ...s, lines: s.lines.map((r, rIdx) => (rIdx === idx ? { ...r, reason: val } : r)) }
-                              : s,
+                          setStocktakes((prev) =>
+                            prev.map((s) =>
+                              s.id === activeStk.id
+                                ? { ...s, lines: s.lines.map((r, rIdx) => (rIdx === idx ? { ...r, reason: val } : r)) }
+                                : s,
+                            ),
                           );
-                          setStocktakes(next);
                         }}
                       />
                     )}
@@ -2797,9 +2957,9 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
                         ctx.notify(err instanceof Error ? err.message : 'تعذر الاعتماد', 'err');
                       }
                     }}
-                    className={btnEmerald}
+                    className={`${btnEmerald} flex-1`}
                   >
-                    اعتماد التسوية وترحيل الفروقات
+                    اعتماد وترحيل الفروقات
                   </button>
                 )}
               </div>
@@ -2809,12 +2969,56 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
           <EmptyState
             text="لا توجد محاضر جرد مفتوحة حالياً."
             action={
-              <button type="button" onClick={createNewStocktake} className={btnPrimary}>
+              <button type="button" onClick={() => setStocktakeCreateOpen(true)} className={btnPrimary}>
                 بدء أول محضر جرد
               </button>
             }
           />
         )}
+
+        <BottomSheet
+          open={stocktakeCreateOpen}
+          title="فتح محضر جرد جديد"
+          subtitle="اختر المستودع والتصنيف المطلوب جرده"
+          onClose={() => setStocktakeCreateOpen(false)}
+          footer={
+            <>
+              <button type="button" onClick={() => setStocktakeCreateOpen(false)} className={btnSecondary}>إلغاء</button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await createNewStocktake();
+                  setStocktakeCreateOpen(false);
+                }}
+                className={btnEmerald}
+              >
+                <ClipboardCheck className="w-4 h-4" />
+                <span>فتح المحضر</span>
+              </button>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">المستودع المستهدف</label>
+              <select className={inputCls} value={selectedStkWhId} onChange={(e) => setSelectedStkWhId(e.target.value)}>
+                <option value="ALL">المستودع الافتراضي</option>
+                {ctx.warehouses.map((w) => (
+                  <option key={w.id} value={w.id}>{w.name}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">تصنيف الأصناف</label>
+              <select className={inputCls} value={selectedStkCatId} onChange={(e) => setSelectedStkCatId(e.target.value)}>
+                <option value="ALL">جميع التصنيفات</option>
+                {ctx.categories.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </BottomSheet>
         {sharedSheets}
       </div>
     );

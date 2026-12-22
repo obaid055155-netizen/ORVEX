@@ -228,9 +228,10 @@ export function QuickAddSheet({
       }
     >
       <div className="grid grid-cols-2 gap-3">
-        {displayList.map((item) => {
+        {displayList.map((item, idx) => {
           const Icon = item.icon;
           const isPinned = pinnedIds.includes(item.id);
+          const isOddLast = displayList.length % 2 === 1 && idx === displayList.length - 1;
           return (
             <button
               key={item.id}
@@ -243,32 +244,44 @@ export function QuickAddSheet({
                   ctx.go(item.screen);
                 }
               }}
-              className={`relative min-h-[86px] p-3.5 rounded-[var(--r-control)] border text-start flex flex-col justify-between gap-2.5 cursor-pointer transition-all hover:border-[var(--pri)] active:scale-[0.97] shadow-[var(--shadow-sm)] ${
+              className={`relative p-3 rounded-[14px] border text-start cursor-pointer transition-all hover:border-[var(--pri)] active:scale-[0.97] shadow-[var(--shadow-sm)] min-w-0 ${
+                isOddLast
+                  ? 'col-span-2 flex items-center justify-between gap-2.5 min-h-[64px]'
+                  : 'flex flex-col justify-between gap-2 min-h-[92px]'
+              } ${
                 customizing && isPinned
                   ? 'border-[var(--pri)] bg-[var(--primary-soft)]/50'
                   : 'border-[var(--bd)] bg-[var(--card)] active:border-[var(--pri)]'
               }`}
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className={`flex items-center gap-2 min-w-0 ${isOddLast ? 'flex-1' : 'justify-between'}`}>
                 <span className={`w-10 h-10 rounded-[12px] inline-flex items-center justify-center shrink-0 ${toneCls(item.tone)}`}>
                   <Icon className="w-5 h-5" />
                 </span>
+                {isOddLast && (
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[14.5px] font-bold text-[var(--tx)] leading-snug truncate">{item.label}</div>
+                    <div className="text-[12px] font-medium text-[var(--mu)] leading-snug mt-0.5 truncate">{item.sub}</div>
+                  </div>
+                )}
                 {customizing && (
                   <span
-                    className={`w-5 h-5 rounded-full inline-flex items-center justify-center text-[10px] font-bold ${
+                    className={`w-6 h-6 rounded-full inline-flex items-center justify-center text-[11px] font-bold shrink-0 ${
                       isPinned
-                        ? 'orvex-pri-grad'
+                        ? 'orvex-pri-grad text-white'
                         : 'border border-[var(--border-strong)] bg-[var(--card)]'
                     }`}
                   >
-                    {isPinned ? <Check className="w-3 h-3" /> : ''}
+                    {isPinned ? <Check className="w-3.5 h-3.5" /> : ''}
                   </span>
                 )}
               </div>
-              <div>
-                <div className="text-[13px] font-bold text-[var(--tx)] leading-snug">{item.label}</div>
-                <div className="text-[11px] text-[var(--mu)] leading-snug mt-0.5">{item.sub}</div>
-              </div>
+              {!isOddLast && (
+                <div>
+                  <div className="text-[14.5px] font-bold text-[var(--tx)] leading-snug">{item.label}</div>
+                  <div className="text-[12.5px] font-medium text-[var(--mu)] leading-snug mt-0.5">{item.sub}</div>
+                </div>
+              )}
             </button>
           );
         })}

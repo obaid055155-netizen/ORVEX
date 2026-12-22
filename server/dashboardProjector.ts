@@ -10,6 +10,7 @@ import {
   canAccessBranchRow,
   canAccessWarehouseLoc,
   getBranchWarehouseIds,
+  getUserWarehouseScopeIds,
   isBranchScopedRole,
   isFieldRepUser,
 } from './authPolicy.js';
@@ -294,9 +295,15 @@ export function buildDashboardPayloadForRole(
 
   const partyNamesMap = new Map<string, string>();
   const partyBf = branchFilterSql('branch_id', u);
+  let partySql = `SELECT id, type, name, shop_name FROM parties WHERE tenant_id = ?${partyBf.clause}`;
+  const partyParams: unknown[] = [tId, ...partyBf.params];
+  if (isRep && u.repId) {
+    partySql += ' AND (rep_id IS NULL OR rep_id = ?)';
+    partyParams.push(u.repId);
+  }
   const partiesRows = db
-    .prepare(`SELECT id, type, name, shop_name FROM parties WHERE tenant_id = ?${partyBf.clause}`)
-    .all(tId, ...partyBf.params) as Array<{
+    .prepare(partySql)
+    .all(...partyParams) as Array<{
     id: string;
     type: 'customer' | 'supplier';
     name: string;
@@ -325,18 +332,21 @@ export function buildDashboardPayloadForRole(
     is_service: number;
   }>;
   const whBf = branchFilterSql('branch_id', u);
-  const warehousesRows = db
+  const whScopeIds = getUserWarehouseScopeIds(u);
+  const allWhRows = db
     .prepare(`SELECT id FROM warehouses WHERE tenant_id = ?${whBf.clause}`)
     .all(tId, ...whBf.params) as Array<{ id: string }>;
+  const warehousesRows = whScopeIds ? allWhRows.filter((w) => whScopeIds.has(w.id)) : allWhRows;
   const warehousesCount = warehousesRows.length;
-  const branchWhIds = branchScoped ? getBranchWarehouseIds(tId, u.branchId!) : [];
+  const scopedWhIds = whScopeIds ? Array.from(whScopeIds) : branchScoped ? getBranchWarehouseIds(tId, u.branchId!) : [];
+  const hasExplicitWarehouseScope = branchScoped || whScopeIds !== null;
 
   let inventoryValue = 0;
   let lowStockCount = 0;
   let damagedQtyTotal = 0;
   for (const it of items) {
     if (it.is_service) continue;
-    if (!branchScoped) {
+    if (!hasExplicitWarehouseScope) {
       const st = getStockOf(tId, it.id, null);
       const dmg = getStockOf(tId, it.id, `${tId}:wh-damaged`);
       const dmgMain = getStockOf(tId, it.id, `damaged:${tId}:wh-main`);
@@ -347,7 +357,7 @@ export function buildDashboardPayloadForRole(
       let qtySum = 0;
       let valSum = 0;
       let dmgSum = 0;
-      for (const whId of branchWhIds) {
+      for (const whId of scopedWhIds) {
         const st = getStockOf(tId, it.id, `wh:${whId}`);
         qtySum = r2(qtySum + st.qty);
         valSum = r2(valSum + st.value);

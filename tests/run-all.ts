@@ -1465,6 +1465,193 @@ async function main() {
       assert.equal((await api('/api/notifications/scan', { method: 'POST', token: platToken })).status, 403);
     });
 
+    // 17. Runtime warehouse scoping, cost masking, rep customer isolation, rep_id preservation & solo mode
+    await test('17. Warehouse scope enforcement, inventory cost masking, party rep isolation & solo registration', async () => {
+      // 17a. Create second warehouse on Tenant A and check restricted user created in test #13 sees ONLY whIdA
+      const whList1 = await api('/api/inventory/items', { token: tenantAToken });
+      assert.equal(whList1.status, 200);
+      const whIdA = (whList1.data.warehouses?.[0]?.id as string) || '';
+      assert.ok(whIdA);
+
+      const whBCreate = await api('/api/inventory/meta', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { kind: 'warehouse', name: 'مستودع فرعي معزول' },
+      });
+      assert.equal(whBCreate.status, 200);
+      const whIdB = whBCreate.data.id as string;
+      assert.ok(whIdB);
+
+      // Re-use or create a warehouse-restricted stock user on Tenant A
+      const bundleA = await api('/api/operations/bundle', { token: tenantAToken });
+      const stockRole = (bundleA.data.roles || []).find((r: { role_key: string }) => r.role_key === 'stock');
+      const salesRole = (bundleA.data.roles || []).find((r: { role_key: string }) => r.role_key === 'sales');
+      assert.ok(stockRole && salesRole);
+
+      const whUserEmail = `wh-only-${Date.now()}@orvex.test`;
+      const createWhUser = await api('/api/hr/users', {
+        method: 'POST',
+        token: tenantAToken,
+        body: {
+          name: 'أمين مستودع أ فقط',
+          email: whUserEmail,
+          password: 'WhUser@1234',
+          roleId: stockRole.id,
+          allowedWarehouses: [whIdA],
+        },
+      });
+      assert.equal(createWhUser.status, 200);
+
+      const whLogin = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: whUserEmail, password: 'WhUser@1234' },
+      });
+      assert.equal(whLogin.status, 200);
+      const whToken = whLogin.data.token as string;
+      assert.deepEqual(whLogin.data.user.allowedWarehouses, [whIdA], 'Session must hydrate allowedWarehouses from DB');
+
+      const whInv = await api('/api/inventory/items', { token: whToken });
+      assert.equal(whInv.status, 200);
+      const visibleWhIds = (whInv.data.warehouses || []).map((w: { id: string }) => w.id);
+      assert.equal(visibleWhIds.includes(whIdA), true);
+      assert.equal(visibleWhIds.includes(whIdB), false, 'Warehouse-restricted user must not see whIdB');
+
+      const anyItem = whInv.data.items?.[0];
+      assert.ok(anyItem);
+      const forbiddenTransfer = await api('/api/docs/post', {
+        method: 'POST',
+        token: whToken,
+        body: {
+          kind: 'transfer',
+          fromLoc: `wh:${whIdB}`,
+          toLoc: `wh:${whIdA}`,
+          lines: [{ itemId: anyItem.id, qty: 1 }],
+        },
+      });
+      assert.equal(forbiddenTransfer.status, 403, 'Warehouse-restricted user must be blocked from accessing whIdB');
+
+      // 17b. Create two sales reps (Rep A & Rep B), verify cost masking & customer rep_id isolation
+      const repAEmail = `repA-${Date.now()}@orvex.test`;
+      const repBEmail = `repB-${Date.now()}@orvex.test`;
+      const repACreate = await api('/api/hr/users', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { name: 'مندوب أ', email: repAEmail, password: 'RepPass@123', roleId: salesRole.id, isRep: true },
+      });
+      const repBCreate = await api('/api/hr/users', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { name: 'مندوب ب', email: repBEmail, password: 'RepPass@123', roleId: salesRole.id, isRep: true },
+      });
+      assert.equal(repACreate.status, 200);
+      assert.equal(repBCreate.status, 200);
+      const repAUserId = repACreate.data.id as string;
+
+      const repALogin = await api('/api/auth/login', { method: 'POST', body: { email: repAEmail, password: 'RepPass@123' } });
+      const repBLogin = await api('/api/auth/login', { method: 'POST', body: { email: repBEmail, password: 'RepPass@123' } });
+      assert.equal(repALogin.status, 200);
+      assert.equal(repBLogin.status, 200);
+      const repAToken = repALogin.data.token as string;
+      const repBToken = repBLogin.data.token as string;
+      const repARepId = repALogin.data.user.repId as string;
+      assert.ok(repARepId);
+
+      // Ensure showCostOnSale/preventBelowCost are off so cost masking triggers cleanly
+      await api('/api/settings', {
+        method: 'PUT',
+        token: tenantAToken,
+        body: { showCostOnSale: false, preventBelowCost: false },
+      });
+
+      const repInv = await api('/api/inventory/items', { token: repAToken });
+      assert.equal(repInv.status, 200);
+      for (const it of repInv.data.items || []) {
+        assert.equal(Number(it.cost), 0, 'Sales rep without cost permission must receive masked cost 0');
+        assert.equal(Number(it.stockValue), 0, 'Sales rep without valuation permission must receive masked stockValue 0');
+      }
+
+      // Owner assigns a customer specifically to Rep A
+      const custForRepA = await api('/api/parties', {
+        method: 'POST',
+        token: tenantAToken,
+        body: { type: 'customer', name: 'عميل مخصص للمندوب أ', phone: '0554443322', repId: repARepId },
+      });
+      assert.equal(custForRepA.status, 200);
+      const custRepAId = custForRepA.data.party.id as string;
+      assert.equal(custForRepA.data.party.rep_id, repARepId);
+
+      // Rep A sees it; Rep B does not see it and cannot view statement or edit it
+      const repAParties = await api('/api/parties?type=customer', { token: repAToken });
+      const repBParties = await api('/api/parties?type=customer', { token: repBToken });
+      assert.equal((repAParties.data.parties || []).some((p: { id: string }) => p.id === custRepAId), true);
+      assert.equal((repBParties.data.parties || []).some((p: { id: string }) => p.id === custRepAId), false);
+      assert.equal((await api(`/api/parties/${custRepAId}/statement`, { token: repBToken })).status, 403);
+      assert.equal(
+        (
+          await api('/api/parties', {
+            method: 'POST',
+            token: repBToken,
+            body: { id: custRepAId, type: 'customer', name: 'محاولة تعديل', phone: '0554443322' },
+          })
+        ).status,
+        403,
+      );
+
+      // Rep A creates a customer -> auto-assigned to repARepId
+      const selfCust = await api('/api/parties', {
+        method: 'POST',
+        token: repAToken,
+        body: { type: 'customer', name: 'عميل سجله المندوب أ', phone: '0558887766' },
+      });
+      assert.equal(selfCust.status, 200);
+      assert.equal(selfCust.data.party.rep_id, repARepId);
+
+      // 17c. Rep A posts a sale/receipt doc, then owner toggles custody off -> rep_id must be preserved
+      const repSale = await api('/api/docs/post', {
+        method: 'POST',
+        token: repAToken,
+        body: {
+          kind: 'sale',
+          partyId: custRepAId,
+          payMethod: 'cash',
+          taxKind: 'zero',
+          lines: [{ itemId: anyItem.id, qty: 1, price: Number(anyItem.price || 10), discount: 0 }],
+        },
+      });
+      assert.equal(repSale.status, 200);
+
+      const toggleCustodyOff = await api(`/api/hr/users/${repAUserId}/permissions`, {
+        method: 'PUT',
+        token: tenantAToken,
+        body: { perms: { 'ORV-007': ['view'], 'ORV-013': ['view', 'add', 'post'] }, isRep: false },
+      });
+      assert.equal(toggleCustodyOff.status, 200);
+      const repRowAfter = db.prepare('SELECT rep_id FROM users WHERE id = ?').get(repAUserId) as { rep_id: string | null };
+      assert.equal(repRowAfter.rep_id, repARepId, 'Disabling custody flag must preserve rep_id when rep has history');
+
+      // 17d. Registering with accountType: 'independent' sets settings.operationMode === 'solo' and roleKey === 'owner'
+      const soloEmail = `solo-${Date.now()}@orvex.test`;
+      const soloReg = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'متجر فردي مستقل',
+          email: soloEmail,
+          phone: '0557776655',
+          password: 'SoloPass@123',
+          accountType: 'independent',
+          activityTemplate: 'retail',
+          country: 'SA',
+          currency: 'SAR',
+          taxEnabled: true,
+          taxRate: 15,
+          openingCash: 1000,
+        },
+      });
+      assert.equal(soloReg.status, 201);
+      assert.equal(soloReg.data.user.roleKey, 'owner');
+      assert.equal(soloReg.data.settings.operationMode, 'solo');
+    });
+
     console.log(`\nALL TESTS PASSED (${passed}/${passed})`);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
