@@ -22,7 +22,7 @@ import {
   Users,
 } from 'lucide-react';
 import type { AppCtx, DocRow } from '../lib/appTypes';
-import { formatInt, formatMoney, formatNum } from '../lib/i18n';
+import { formatInt, formatMoney, formatNum, getLocalToday } from '../lib/i18n';
 import { Chip, EmptyState, FormattedMoneyValue, SectionTabs, cardCls, inputCls, listGroupCls } from './UiPrimitives';
 
 type ComparePreset = 'day' | 'week' | 'month' | 'custom';
@@ -177,7 +177,7 @@ export function SmartAnalyticsPanel({
   ctx: AppCtx;
   compact?: boolean;
 }) {
-  const today = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const today = useMemo(() => getLocalToday(), []);
   const overdueCutoff = useMemo(() => shiftIsoDate(today, -30), [today]);
   const [preset, setPreset] = useState<ComparePreset>('month');
   const [customFromA, setCustomFromA] = useState(() => shiftIsoDate(today, -6));

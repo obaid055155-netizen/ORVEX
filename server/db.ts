@@ -31,7 +31,7 @@ export function nowIso(): string {
 }
 
 export function todayIso(): string {
-  return nowIso().slice(0, 10);
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Riyadh' }).format(new Date());
 }
 
 export function r2(n: number | string | null | undefined): number {
@@ -864,6 +864,22 @@ export function runMigrations(): void {
       name: 'add_party_rep_id',
       run: () => {
         ensureColumn('parties', 'rep_id', 'TEXT');
+      },
+    },
+    {
+      version: 13,
+      name: 'add_docs_supplier_invoice_no',
+      run: () => {
+        ensureColumn('docs', 'supplier_invoice_no', "TEXT DEFAULT ''");
+      },
+    },
+    {
+      version: 14,
+      name: 'add_docs_invoice_discount',
+      run: () => {
+        ensureColumn('docs', 'discount_type', "TEXT DEFAULT 'amount'");
+        ensureColumn('docs', 'discount_value', 'REAL DEFAULT 0');
+        ensureColumn('docs', 'discount_amount', 'REAL DEFAULT 0');
       },
     },
   ];

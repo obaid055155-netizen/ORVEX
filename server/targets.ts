@@ -143,6 +143,7 @@ export function evaluateTargetRecord(
   }
 
   const docs = db.prepare(sql).all(...params) as Array<{
+    id: string;
     kind: string;
     party_id: string | null;
     sub_total: number;
@@ -178,13 +179,27 @@ export function evaluateTargetRecord(
     returnsDeducted = deductReturns ? r2(returnsAmt) : 0;
     achievedValue = r2(Math.max(0, grossSales - returnsDeducted));
   } else if (row.metric_type === 'collection_amount') {
-    // Strictly cash/bank collections: receipts + installment payments + paid portion of posted sales/POS
+    // Strictly cash/bank collections without double-counting receipts already linked into sale.paid
+    const saleDocs = docs.filter((d) => d.kind === 'sale' || d.kind === 'pos');
+    const linkedBySale = new Map<string, number>();
+    if (saleDocs.length > 0) {
+      const saleIds = saleDocs.map((d) => d.id);
+      const placeholders = saleIds.map(() => '?').join(',');
+      const linkedRows = db
+        .prepare(
+          `SELECT orig_doc_id, COALESCE(SUM(base_total), 0) as sum_base FROM docs WHERE tenant_id = ? AND status = 'posted' AND kind = 'receipt' AND orig_doc_id IN (${placeholders}) GROUP BY orig_doc_id`,
+        )
+        .all(tenantId, ...saleIds) as Array<{ orig_doc_id: string; sum_base: number }>;
+      for (const lr of linkedRows) linkedBySale.set(lr.orig_doc_id, r2(lr.sum_base));
+    }
     const receiptsSum = docs
       .filter((d) => d.kind === 'receipt' || d.kind === 'installment_payment')
       .reduce((s, d) => s + r2(d.base_total || d.total / (d.exchange_rate || 1)), 0);
-    const cashSalesSum = docs
-      .filter((d) => d.kind === 'sale' || d.kind === 'pos')
-      .reduce((s, d) => s + r2((d.paid || 0) / (d.exchange_rate || 1)), 0);
+    const cashSalesSum = saleDocs.reduce((s, d) => {
+      const paidBase = r2((d.paid || 0) / (d.exchange_rate || 1));
+      const linkedBase = linkedBySale.get(d.id) || 0;
+      return s + Math.max(0, r2(paidBase - linkedBase));
+    }, 0);
     const cashReturnRefunds = deductReturns
       ? docs.filter((d) => d.kind === 'sale_return').reduce((s, d) => s + r2((d.paid || 0) / (d.exchange_rate || 1)), 0)
       : 0;

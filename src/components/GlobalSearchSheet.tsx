@@ -68,7 +68,7 @@ export function GlobalSearchSheet({
   const canSuppliers = ctx.can('ORV-030', 'view');
   const canItems = ctx.can('ORV-042', 'view') || ctx.can('ORV-142', 'view');
   const canSalesDocs = ctx.can('ORV-012', 'view') || ctx.can('ORV-016', 'view');
-  const canPurchDocs = ctx.can('ORV-036', 'view') || ctx.can('ORV-038', 'view');
+  const canPurchDocs = ctx.can('ORV-036', 'view') || ctx.can('ORV-037', 'view') || ctx.can('ORV-038', 'view');
 
   const q = query.trim().toLowerCase();
 
@@ -109,7 +109,7 @@ export function GlobalSearchSheet({
     });
     if (!q) return allowed.slice(0, 6);
     return allowed
-      .filter((d) => `${d.code} ${d.party_name || ''} ${d.memo || ''}`.toLowerCase().includes(q))
+      .filter((d) => `${d.code} ${d.supplier_invoice_no || ''} ${d.party_name || ''} ${d.memo || ''}`.toLowerCase().includes(q))
       .slice(0, 12);
   }, [ctx.docs, ctx.user.roleKey, canPurchDocs, canSalesDocs, q]);
 

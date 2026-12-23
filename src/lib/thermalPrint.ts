@@ -1,6 +1,6 @@
 import QRCode from 'qrcode';
 import type { DocRow, PartyRow } from './appTypes';
-import { formatDateAr, formatMoney, formatNum, labelKind, type Lang } from './i18n';
+import { formatDateAr, formatMoney, formatNum, getLocalToday, labelKind, labelPayMethod, type Lang } from './i18n';
 import type { PrinterSettingsConfig, TenantSettings } from '../shared/types';
 import { generateZatcaTlv } from '../shared/zatca';
 
@@ -218,9 +218,14 @@ async function renderReceiptCanvas(options: {
   code: string;
   dateStr: string;
   partyName: string;
+  partyLabel?: string;
+  payMethodLabel?: string;
+  supplierInvoiceNo?: string;
   settings: TenantSettings;
   lines: Array<{ name: string; itemName?: string; itemId?: string; note?: string; qty: number; price: number; total?: number }>;
   subTotal: number;
+  discountAmount?: number;
+  discountLabel?: string;
   taxAmount: number;
   total: number;
   paid: number;
@@ -238,7 +243,8 @@ async function renderReceiptCanvas(options: {
   const qrImg = qrUrl ? await loadImg(qrUrl) : null;
 
   const extraNoteH = options.lines.filter((l) => Boolean(l.note && l.note.trim())).length * 22;
-  const estimatedH = 340 + options.lines.length * 46 + extraNoteH + (qrImg ? 180 : 0);
+  const extraHeaderH = (options.discountAmount && options.discountAmount > 0 ? 52 : 0) + (options.payMethodLabel ? 24 : 0) + (options.supplierInvoiceNo ? 24 : 0);
+  const estimatedH = 340 + extraHeaderH + options.lines.length * 46 + extraNoteH + (qrImg ? 180 : 0);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = estimatedH;
@@ -289,8 +295,17 @@ async function renderReceiptCanvas(options: {
   ctx.font = `500 ${big ? 17 : 14}px "IBM Plex Sans Arabic", sans-serif`;
   ctx.fillText(`التاريخ: ${options.dateStr}`, width - pad, y);
   y += 22;
-  ctx.fillText(`العميل: ${options.partyName}`, width - pad, y);
-  y += 24;
+  ctx.fillText(`${options.partyLabel || 'العميل'}: ${options.partyName}`, width - pad, y);
+  y += 22;
+  if (options.supplierInvoiceNo) {
+    ctx.fillText(`فاتورة المورد: ${options.supplierInvoiceNo}`, width - pad, y);
+    y += 22;
+  }
+  if (options.payMethodLabel) {
+    ctx.fillText(`طريقة الدفع: ${options.payMethodLabel}`, width - pad, y);
+    y += 22;
+  }
+  y += 2;
 
   drawDash();
 
@@ -332,7 +347,14 @@ async function renderReceiptCanvas(options: {
     y += bold ? 28 : 22;
   };
 
-  drawPair('المجموع الفرعي:', formatMoney(options.subTotal, options.currency, options.lang || 'ar'));
+  const discAmt = Number(options.discountAmount || 0);
+  if (discAmt > 0) {
+    drawPair('المجموع قبل الخصم:', formatMoney(options.subTotal + discAmt, options.currency, options.lang || 'ar'));
+    drawPair(options.discountLabel || 'الخصم:', `-${formatMoney(discAmt, options.currency, options.lang || 'ar')}`);
+    drawPair('الصافي بعد الخصم:', formatMoney(options.subTotal, options.currency, options.lang || 'ar'));
+  } else {
+    drawPair('المجموع الفرعي:', formatMoney(options.subTotal, options.currency, options.lang || 'ar'));
+  }
   if (options.taxAmount > 0) {
     drawPair('الضريبة:', formatMoney(options.taxAmount, options.currency, options.lang || 'ar'));
   }
@@ -420,15 +442,27 @@ export async function printThermalReceipt(options: {
         )
       : undefined;
 
+  const isPurchaseDoc = ['purchase', 'purchase_return', 'order'].includes(doc.kind);
+  const invDisc = Number(doc.discount_amount || 0);
+  const discLabel =
+    doc.discount_type === 'percent' && Number(doc.discount_value || 0) > 0
+      ? `الخصم (${formatNum(doc.discount_value || 0, 2)}%):`
+      : 'الخصم:';
+
   const canvas = await renderReceiptCanvas({
     paperWidth,
     title: labelKind(doc.kind, lang),
     code: doc.code,
     dateStr: formatDateAr(doc.date, lang),
-    partyName: party?.name || doc.party_name || 'عميل نقدي',
+    partyName: party?.name || doc.party_name || (isPurchaseDoc ? 'مورد نقدي' : 'عميل نقدي'),
+    partyLabel: isPurchaseDoc ? 'المورد' : 'العميل',
+    payMethodLabel: labelPayMethod(doc.pay_method),
+    supplierInvoiceNo: isPurchaseDoc ? doc.supplier_invoice_no || undefined : undefined,
     settings,
     lines: lines.length > 0 ? lines : [{ name: doc.memo || labelKind(doc.kind, lang), qty: 1, price: doc.total, total: doc.total }],
     subTotal: Number(doc.sub_total || doc.total || 0),
+    discountAmount: invDisc,
+    discountLabel: discLabel,
     taxAmount: Number(doc.tax_amount || 0),
     total: Number(doc.total || 0),
     paid: Number(doc.paid || 0),
@@ -464,7 +498,7 @@ export async function printThermalTestReceipt(options: {
     paperWidth,
     title: 'إيصال اختبار بلوتوث',
     code: `TEST-${paperWidth}`,
-    dateStr: formatDateAr(new Date().toISOString().slice(0, 10), lang),
+    dateStr: formatDateAr(getLocalToday(), lang),
     partyName: 'عميل تجريبي',
     settings,
     lines: [{ name: 'صنف اختبار قياسي', qty: 1, price: 100, total: 100 }],

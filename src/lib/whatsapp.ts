@@ -1,5 +1,5 @@
 import type { DocRow, PartyRow } from './appTypes';
-import { formatDateAr, formatMoney, formatNum, labelKind, type Lang } from './i18n';
+import { formatDateAr, formatMoney, formatNum, getLocalToday, labelKind, type Lang } from './i18n';
 import type { TenantSettings } from '../shared/types';
 
 export function normalizeWhatsAppPhone(phone?: string | null, defaultCountryDial = '966'): string {
@@ -134,7 +134,7 @@ export function buildStatementWhatsAppText(
   return [
     `${settings.commercialName || settings.name}`,
     `${kindWord}: ${party.name}${party.shop_name ? ` (${party.shop_name})` : ''}`,
-    `التاريخ: ${formatDateAr(new Date().toISOString().slice(0, 10), lang)}`,
+    `التاريخ: ${formatDateAr(getLocalToday(), lang)}`,
     balLabel,
     lines.length > 0 ? `\nآخر الحركات:\n${lines.join('\n')}` : '',
     settings.phone ? `\nللاستفسار: ${settings.phone}` : '',

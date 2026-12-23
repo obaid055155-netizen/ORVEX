@@ -49,7 +49,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, getAuthToken, resolveApiUrl } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
-import { downloadFile, formatDateAr, formatInt, formatMoney, formatNum, labelKind } from '../lib/i18n';
+import { downloadFile, formatDateAr, formatInt, formatMoney, formatNum, getLocalToday, labelKind } from '../lib/i18n';
 import { removeOutboxItem, updateOutboxItem } from '../lib/offline';
 import { usePWAInstall } from '../lib/pwa';
 import {
@@ -215,6 +215,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [editEmpAllowance, setEditEmpAllowance] = useState(0);
   const [editEmpBranchId, setEditEmpBranchId] = useState('');
   const [empSaving, setEmpSaving] = useState(false);
+  const [addEmpOpen, setAddEmpOpen] = useState(false);
 
   const [uName, setUName] = useState('');
   const [uEmail, setUEmail] = useState('');
@@ -260,7 +261,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [vTime, setVTime] = useState('10:00');
   const [visitNotesDraft, setVisitNotesDraft] = useState<Record<string, string>>({});
   const [tTitle, setTTitle] = useState('');
-  const [tDate, setTDate] = useState(new Date().toISOString().slice(0, 10));
+  const [tDate, setTDate] = useState(getLocalToday());
   const [tFilter, setTFilter] = useState<'all' | 'pending' | 'done'>('all');
   const [goalVal, setGoalVal] = useState(ctx.settings.monthlyGoal || 50000);
   const [commRate, setCommRate] = useState(ctx.settings.commissionRate || 2.5);
@@ -2526,7 +2527,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     if (sc === 'ORV-083') {
       const employeesList = ctx.ops?.employees || [];
       const attendanceList = ctx.ops?.attendance || [];
-      const todayKey = new Date().toISOString().slice(0, 10);
+      const todayKey = getLocalToday();
       const todayAtt = attendanceList.filter((a) => a.date === todayKey);
       const presentCount = todayAtt.length;
       const checkedOutCount = todayAtt.filter((a) => Boolean(a.check_out)).length;
@@ -2804,7 +2805,23 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
 
     return (
       <div className="space-y-3">
-        <ScreenHeader code={sc} lang={ctx.lang} />
+        <ScreenHeader
+          code={sc}
+          lang={ctx.lang}
+          subtitle={`${ctx.ops?.employees?.length || 0} موظف · ${(ctx.ops?.employees || []).filter((e) => e.active).length} نشط`}
+          actions={
+            ctx.can('ORV-079', 'add') && (
+              <button
+                type="button"
+                onClick={() => setAddEmpOpen(true)}
+                className={btnPrimary}
+              >
+                <Plus className="w-4 h-4" />
+                <span>إضافة موظف</span>
+              </button>
+            )
+          }
+        />
         <ModuleInternalNav
           ctx={ctx}
           moduleId="employees"
@@ -2814,66 +2831,23 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             'ORV-079': `${ctx.ops?.employees?.length || 0} موظف`,
           }}
         />
-        {sc === 'ORV-079' && ctx.can('ORV-079', 'add') && (
-          <div className={`${cardCls} p-3.5 grid grid-cols-2 gap-2`}>
-            <input className={inputCls} value={empName} onChange={(e) => setEmpName(e.target.value)} placeholder="اسم الموظف" />
-            <input className={inputCls} value={empPhone} onChange={(e) => setEmpPhone(e.target.value)} placeholder="رقم الجوال" />
-            <input className={inputCls} value={empJob} onChange={(e) => setEmpJob(e.target.value)} placeholder="المسمى الوظيفي" />
-            <select className={inputCls} value={empBranchId} onChange={(e) => setEmpBranchId(e.target.value)} aria-label="فرع الموظف">
-              {branchesList.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-            <div>
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">الراتب الأساسي</label>
-              <input type="number" className={`${inputCls} tabular-nums`} value={empSalary} onChange={(e) => setEmpSalary(Number(e.target.value))} />
-            </div>
-            <div>
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">البدلات الشهرية</label>
-              <input type="number" className={`${inputCls} tabular-nums`} value={empAllowance} onChange={(e) => setEmpAllowance(Number(e.target.value))} />
-            </div>
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  await apiFetch('/api/hr/employees', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                      name: empName,
-                      job: empJob,
-                      phone: empPhone,
-                      salary: empSalary,
-                      allowance: empAllowance,
-                      branchId: empBranchId,
-                    }),
-                  });
-                  setEmpName('');
-                  setEmpJob('');
-                  setEmpPhone('');
-                  setEmpAllowance(0);
-                  await ctx.refreshAll();
-                  ctx.notify('تمت إضافة الموظف', 'ok');
-                } catch (err) {
-                  ctx.notify(err instanceof Error ? err.message : 'تعذر إضافة الموظف', 'err');
-                }
-              }}
-              className={`${btnPrimary} col-span-2`}
-            >
-              إضافة موظف
-            </button>
-          </div>
-        )}
 
-        <div className={`${cardCls} p-3 grid grid-cols-2 gap-2`}>
-          <input
-            className={inputCls}
-            value={empSearch}
-            onChange={(e) => setEmpSearch(e.target.value)}
-            placeholder="بحث بالاسم أو الوظيفة..."
-          />
-          <select className={inputCls} value={empBranchFilter} onChange={(e) => setEmpBranchFilter(e.target.value)} aria-label="تصفية بالفرع">
+        <div className={`${cardCls} p-2.5 flex items-center gap-2`}>
+          <div className="relative flex-[1.45] min-w-0">
+            <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+            <input
+              className={`${inputCls} min-h-[40px] py-1.5 ps-9 text-[13px]`}
+              value={empSearch}
+              onChange={(e) => setEmpSearch(e.target.value)}
+              placeholder="بحث بالاسم أو الجوال..."
+            />
+          </div>
+          <select
+            className={`${inputCls} flex-1 min-w-0 min-h-[40px] py-1.5 text-[12.5px] font-bold`}
+            value={empBranchFilter}
+            onChange={(e) => setEmpBranchFilter(e.target.value)}
+            aria-label="تصفية بالفرع"
+          >
             <option value="">كل الفروع</option>
             {branchesList.map((b) => (
               <option key={b.id} value={b.id}>
@@ -2882,6 +2856,82 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             ))}
           </select>
         </div>
+
+        <BottomSheet
+          open={addEmpOpen}
+          onClose={() => setAddEmpOpen(false)}
+          title="إضافة موظف جديد"
+          footer={
+            <div className="w-full flex items-center justify-end gap-2">
+              <button type="button" onClick={() => setAddEmpOpen(false)} className={btnSecondary}>
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await apiFetch('/api/hr/employees', {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        name: empName,
+                        job: empJob,
+                        phone: empPhone,
+                        salary: empSalary,
+                        allowance: empAllowance,
+                        branchId: empBranchId,
+                      }),
+                    });
+                    setEmpName('');
+                    setEmpJob('');
+                    setEmpPhone('');
+                    setEmpAllowance(0);
+                    setAddEmpOpen(false);
+                    await ctx.refreshAll();
+                    ctx.notify('تمت إضافة الموظف', 'ok');
+                  } catch (err) {
+                    ctx.notify(err instanceof Error ? err.message : 'تعذر إضافة الموظف', 'err');
+                  }
+                }}
+                className={btnPrimary}
+              >
+                حفظ الموظف
+              </button>
+            </div>
+          }
+        >
+          <div className="grid grid-cols-2 gap-2.5 text-xs">
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">اسم الموظف</label>
+              <input className={inputCls} value={empName} onChange={(e) => setEmpName(e.target.value)} placeholder="الاسم الكامل" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">رقم الجوال</label>
+              <input className={inputCls} value={empPhone} onChange={(e) => setEmpPhone(e.target.value)} placeholder="05xxxxxxxx" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">المسمى الوظيفي</label>
+              <input className={inputCls} value={empJob} onChange={(e) => setEmpJob(e.target.value)} placeholder="مندوب / محاسب" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">الفرع</label>
+              <select className={inputCls} value={empBranchId} onChange={(e) => setEmpBranchId(e.target.value)} aria-label="فرع الموظف">
+                {branchesList.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">الراتب الأساسي</label>
+              <input type="number" className={`${inputCls} tabular-nums`} value={empSalary} onChange={(e) => setEmpSalary(Number(e.target.value))} />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">البدلات الشهرية</label>
+              <input type="number" className={`${inputCls} tabular-nums`} value={empAllowance} onChange={(e) => setEmpAllowance(Number(e.target.value))} />
+            </div>
+          </div>
+        </BottomSheet>
 
         <div className={listGroupCls}>
           {filteredEmployees.map((e) => {
@@ -3533,7 +3583,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 <div className="py-2 space-y-1 border-b border-[var(--border)] font-mono-num">
                   <div className="flex justify-between">
                     <span>فاتورة مبيعات #INV-101</span>
-                    <span>{formatDateAr(new Date().toISOString().slice(0, 10), ctx.lang)}</span>
+                    <span>{formatDateAr(getLocalToday(), ctx.lang)}</span>
                   </div>
                   <div className="flex justify-between text-[var(--text-muted)]">
                     <span>صنف تجريبي × 2 {sPrintShowDiscount ? '(خصم 0)' : ''}</span>
@@ -3866,7 +3916,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 onClick={async () => {
                   try {
                     const snap = await apiFetch('/api/backup/export');
-                    downloadFile(`orvex-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(snap, null, 2), 'application/json');
+                    downloadFile(`orvex-backup-${getLocalToday()}.json`, JSON.stringify(snap, null, 2), 'application/json');
                     ctx.notify('تم تنزيل النسخة الاحتياطية الكاملة', 'ok');
                   } catch (err) {
                     ctx.notify(err instanceof Error ? err.message : 'تعذر تصدير النسخة الاحتياطية', 'err');
@@ -4637,7 +4687,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   >
                     <option value="distribution">توزيع ومندوبون وسلاسل إمداد</option>
                     <option value="retail">تجارة التجزئة</option>
-                    <option value="services">خدمات ومشاريع وتقسيط</option>
+                    <option value="services">خدمات ومشاريع</option>
                     <option value="enterprise">مؤسسة شاملة</option>
                   </select>
                 </div>
@@ -5472,7 +5522,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   onClick={async () => {
                     try {
                       const snap = await apiFetch('/api/backup/export');
-                      downloadFile(`orvex-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(snap, null, 2), 'application/json');
+                      downloadFile(`orvex-backup-${getLocalToday()}.json`, JSON.stringify(snap, null, 2), 'application/json');
                       ctx.notify('تم تنزيل النسخة الاحتياطية الكاملة بنجاح', 'ok');
                     } catch (err) {
                       ctx.notify(err instanceof Error ? err.message : 'تعذر التصدير', 'err');

@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
-import { formatDateAr, formatInt, formatMoney } from '../lib/i18n';
+import { formatDateAr, formatInt, formatMoney, getLocalToday } from '../lib/i18n';
 import type { RecurringFrequency, RecurringTemplateKind, RecurringTemplateRow } from '../shared/types';
 import {
   BottomSheet,
@@ -58,7 +58,7 @@ export function RecurringTransactionsView({ ctx }: { ctx: AppCtx }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<RecurringTemplateRow | null>(null);
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getLocalToday();
   const currency = ctx.settings.currency || 'SAR';
   const canAdd = ctx.can('ORV-147', 'add');
   const canEdit = ctx.can('ORV-147', 'edit');

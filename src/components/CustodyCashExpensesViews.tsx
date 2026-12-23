@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronDown, FileSpreadsheet, MoreHorizontal, Package, Plus, Repeat, Search, ShieldCheck, Wallet, X, XCircle } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
-import { EXPENSE_SOURCE_LABELS, exportRowsCSV, formatDateAr, formatMoney, formatNum, labelKind } from '../lib/i18n';
+import { EXPENSE_SOURCE_LABELS, exportRowsCSV, formatDateAr, formatMoney, formatNum, getLocalToday, labelKind } from '../lib/i18n';
 import { useDraftState } from '../lib/navContext';
 import {
   BottomSheet,
@@ -131,13 +131,13 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
   const [stmtFromDate, setStmtFromDate] = useDraftState(ctx, 'cash_stmt_from', '');
   const [stmtToDate, setStmtToDate] = useDraftState(ctx, 'cash_stmt_to', '');
   const [bankStmtBal, setBankStmtBal] = useDraftState(ctx, 'bank_stmt_bal', 0);
-  const [bankStmtDate, setBankStmtDate] = useDraftState(ctx, 'bank_stmt_date', new Date().toISOString().slice(0, 10));
+  const [bankStmtDate, setBankStmtDate] = useDraftState(ctx, 'bank_stmt_date', getLocalToday());
   const [reconcileNote, setReconcileNote] = useDraftState(ctx, 'bank_reconcile_note', '');
   const [dailyActualCash, setDailyActualCash] = useDraftState(ctx, 'custody_daily_actual', 0);
   const [settleCashActual, setSettleCashActual] = useDraftState(ctx, 'custody_settle_cash_actual', 0);
   const [settleGoodsActual, setSettleGoodsActual] = useDraftState(ctx, 'custody_settle_goods_actual', 0);
-  const [settlePeriodStart, setSettlePeriodStart] = useDraftState(ctx, 'custody_settle_start', new Date().toISOString().slice(0, 10));
-  const [settlePeriodEnd, setSettlePeriodEnd] = useDraftState(ctx, 'custody_settle_end', new Date().toISOString().slice(0, 10));
+  const [settlePeriodStart, setSettlePeriodStart] = useDraftState(ctx, 'custody_settle_start', getLocalToday());
+  const [settlePeriodEnd, setSettlePeriodEnd] = useDraftState(ctx, 'custody_settle_end', getLocalToday());
   const [settleNotes, setSettleNotes] = useDraftState(ctx, 'custody_settle_notes', '');
   const [deliverToCashier, setDeliverToCashier] = useState(false);
   const [dailyCloseNotes, setDailyCloseNotes] = useDraftState(ctx, 'daily_close_notes', '');
@@ -634,7 +634,7 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                           method: 'POST',
                           body: JSON.stringify({
                             repId: effectiveRepId || undefined,
-                            date: new Date().toISOString().slice(0, 10),
+                            date: getLocalToday(),
                             cashActual: dailyActualCash,
                             notes: dailyCloseNotes,
                           }),

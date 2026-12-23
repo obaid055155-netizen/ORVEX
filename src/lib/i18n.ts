@@ -145,6 +145,40 @@ export const EXPENSE_SOURCE_LABELS: Record<string, { ar: string; en: string }> =
   rep_paid: { ar: 'دفعه المندوب من جيبه (مستحق له)', en: 'Paid by Rep (Reimbursable)' },
 };
 
+export function getLocalToday(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function getLocalDateOffset(daysOffset: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + daysOffset);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function labelPayMethod(method?: string | null): string {
+  switch (method) {
+    case 'cash':
+      return 'نقدي';
+    case 'bank':
+      return 'تحويل';
+    case 'card':
+      return 'بطاقة';
+    case 'credit':
+      return 'آجل';
+    case 'partial':
+      return 'دفع جزئي';
+    default:
+      return method || 'نقدي';
+  }
+}
+
 export function downloadFile(filename: string, content: string, mime = 'text/plain;charset=utf-8'): void {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);

@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, getAuthToken, resolveApiUrl } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
-import { downloadFile, formatInt, formatMoney, formatNum } from '../lib/i18n';
+import { downloadFile, formatInt, formatMoney, formatNum, getLocalToday } from '../lib/i18n';
 import { useDraftState } from '../lib/navContext';
 import {
   connectBluetoothPrinter,
@@ -1227,7 +1227,7 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
         });
         if (!res.ok) throw new Error('تعذر تصدير حزمة الربط');
         const text = await res.text();
-        downloadFile(`orvex-sync-${new Date().toISOString().slice(0, 10)}.json`, text, 'application/json;charset=utf-8');
+        downloadFile(`orvex-sync-${getLocalToday()}.json`, text, 'application/json;charset=utf-8');
         ctx.notify('تم تنزيل حزمة البيانات الكاملة لنقلها إلى هاتف آخر', 'ok');
       } catch (err) {
         ctx.notify(err instanceof Error ? err.message : 'فشل التصدير', 'err');

@@ -917,9 +917,12 @@ app.post('/api/parties', requireAuth, forbidPlatformFinancial, requireActiveSubs
   const resolvedCreditLimit =
     body.creditLimit !== undefined && body.creditLimit !== null && body.creditLimit !== ''
       ? Number(body.creditLimit)
-      : type === 'customer' && !existing
-        ? Number(tenantSettings.defaultCreditLimit ?? 0)
-        : 0;
+      : existing
+        ? Number(existing.credit_limit ?? 0)
+        : type === 'customer'
+          ? Number(tenantSettings.defaultCreditLimit ?? 0)
+          : 0;
+  const resolvedOpening = existing ? Number(existing.opening || 0) : Number(body.opening || 0);
 
   db.prepare(
     `INSERT OR REPLACE INTO parties (id, tenant_id, type, entity_kind, name, shop_name, phone, alt_phone, email, address, city, lat, lng, credit_limit, group_name, opening, branch_id, rep_id, active, created_at)
@@ -940,14 +943,14 @@ app.post('/api/parties', requireAuth, forbidPlatformFinancial, requireActiveSubs
     body.lng != null && body.lng !== '' ? Number(body.lng) : null,
     resolvedCreditLimit,
     String(body.groupName || ''),
-    Number(body.opening || 0),
+    resolvedOpening,
     branchId,
     partyRepId,
     body.active === false ? 0 : 1,
     existing ? String(existing.created_at || nowIso()) : nowIso(),
   );
 
-  if (!existing && Number(body.opening || 0) > 0) {
+  if (!existing && Number(body.opening || 0) !== 0) {
     postDocumentTx(u.tenantId, u, {
       kind: 'opening',
       accountId: `${u.tenantId}-${type === 'customer' ? '1100' : '2000'}`,
@@ -1050,9 +1053,10 @@ app.get(
         ...d,
         overdue: Number(d.remaining || 0) > 0.01 && Boolean(d.due_date ? d.due_date < todayStr : d.date < new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10)),
       }));
+    const openingBalance = r2(Number(party.opening || 0));
     const totalInvoices = r2(invoices.reduce((s, d) => s + Number(d.total || 0), 0));
     const totalReturns = r2(filteredDocs.filter((d) => retKindMatch(d.kind)).reduce((s, d) => s + Number(d.total || 0), 0));
-    const totalPaidOnInvoices = r2(invoices.reduce((s, d) => s + Number(d.paid || 0), 0));
+    const totalPaidNet = r2(openingBalance + totalInvoices - totalReturns - running);
     const totalVouchers = r2(filteredDocs.filter((d) => payKindMatch(d.kind)).reduce((s, d) => s + Number(d.total || 0), 0));
     const openInvoicesCount = invoices.filter((d) => Number(d.remaining || 0) > 0.01).length;
     const overdueInvoicesCount = invoices.filter((d) => d.overdue).length;
@@ -1062,9 +1066,10 @@ app.get(
       balance: running,
       invoices,
       summary: {
+        opening: openingBalance,
         totalInvoices,
         totalReturns,
-        totalPaid: r2(totalPaidOnInvoices),
+        totalPaid: totalPaidNet,
         totalVouchers,
         openInvoicesCount,
         overdueInvoicesCount,
@@ -1282,15 +1287,15 @@ app.get(
   (req: AuthRequest, res: Response) => {
     const u = req.sessionUser!;
     const kind = req.query.kind as string | undefined;
-    let sql = 'SELECT d.*, p.name as party_name FROM docs d LEFT JOIN parties p ON d.party_id = p.id WHERE d.tenant_id = ?';
+    let sql = 'SELECT d.*, p.name as party_name, p.shop_name as party_shop_name FROM docs d LEFT JOIN parties p ON d.party_id = p.id WHERE d.tenant_id = ?';
     const params: unknown[] = [u.tenantId];
     if (kind) {
       sql += ' AND d.kind = ?';
       params.push(kind);
     }
     if (isFieldRepUser(u) && u.repId) {
-      sql += ' AND d.rep_id = ?';
-      params.push(u.repId);
+      sql += ' AND ((d.party_id IS NOT NULL AND p.rep_id = ?) OR (d.rep_id = ? AND (d.party_id IS NULL OR p.rep_id IS NULL OR p.rep_id = ?)))';
+      params.push(u.repId, u.repId, u.repId);
     }
     const brFilter = branchFilterSql('d.branch_id', u);
     sql += brFilter.clause;

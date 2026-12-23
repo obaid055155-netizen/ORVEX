@@ -45,6 +45,10 @@ export interface PostDocInput {
   orderStatus?: string;
   quoteStatus?: string;
   expiresAt?: string | null;
+  supplierInvoiceNo?: string | null;
+  discountType?: 'amount' | 'percent';
+  discountValue?: number;
+  discountAmount?: number;
 }
 
 export function getTenantSettings(tenantId: string): TenantSettings {
@@ -85,12 +89,30 @@ export function getAccountBalance(tenantId: string, accountCode: string, partyId
 
 export function computeTotals(input: PostDocInput, settings: TenantSettings) {
   const lines = input.lines || [];
-  let sub = 0;
+  let grossSub = 0;
   if (lines.length > 0) {
-    sub = r2(lines.reduce((acc, l) => acc + r2((l.qty || 0) * (l.price || 0) - (l.discount || 0)), 0));
+    grossSub = r2(lines.reduce((acc, l) => acc + r2((l.qty || 0) * (l.price || 0) - (l.discount || 0)), 0));
   } else {
-    sub = r2(input.amount || 0);
+    grossSub = r2(input.amount || 0);
   }
+  const discountType: 'amount' | 'percent' = input.discountType === 'percent' ? 'percent' : 'amount';
+  const rawDiscVal = Math.max(0, Number(input.discountValue ?? input.discountAmount ?? 0));
+  let discountAmount = 0;
+  let discountValue = rawDiscVal;
+  if (grossSub > 0 && rawDiscVal > 0 && ['sale', 'pos', 'purchase', 'sale_return', 'purchase_return', 'quote', 'order'].includes(input.kind)) {
+    if (discountType === 'percent') {
+      const pct = Math.min(100, rawDiscVal);
+      discountValue = r2(pct);
+      discountAmount = r2((grossSub * pct) / 100);
+    } else {
+      discountAmount = r2(Math.min(rawDiscVal, grossSub));
+      discountValue = discountAmount;
+    }
+  } else {
+    discountValue = 0;
+    discountAmount = 0;
+  }
+  const sub = r2(Math.max(0, grossSub - discountAmount));
   const baseRate = input.taxRate ?? settings.taxRate ?? 15;
   const extraRate = input.taxRate === undefined && settings.extraTaxEnabled ? Number(settings.extraTaxRate || 0) : 0;
   const rate = r2(baseRate + extraRate);
@@ -112,7 +134,7 @@ export function computeTotals(input: PostDocInput, settings: TenantSettings) {
 
   let paid = r2(input.paid ?? 0);
   if (['sale', 'pos', 'purchase', 'sale_return', 'purchase_return'].includes(input.kind)) {
-    if (input.payMethod === 'cash' || input.payMethod === 'bank') paid = total;
+    if (['cash', 'bank', 'card'].includes(input.payMethod || '')) paid = total;
     else if (input.payMethod === 'credit') paid = 0;
     else paid = r2(Math.min(Math.max(paid, 0), total));
   }
@@ -120,7 +142,21 @@ export function computeTotals(input: PostDocInput, settings: TenantSettings) {
   const exchangeRate = Number(input.exchangeRate || 1);
   const baseTotal = r2(total / (exchangeRate || 1));
 
-  return { sub, tax, total, baseTotal, paid, remaining: r2(total - paid), rate, mode, exchangeRate };
+  return {
+    grossSub,
+    discountType,
+    discountValue,
+    discountAmount,
+    sub,
+    tax,
+    total,
+    baseTotal,
+    paid,
+    remaining: r2(total - paid),
+    rate,
+    mode,
+    exchangeRate,
+  };
 }
 
 function resolveTenantAccount(tenantId: string, ref: string | null | undefined): { id: string; code: string } | null {
@@ -300,7 +336,7 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
 
   // Quotes and Purchase Orders are non-financial
   if (input.kind === 'quote' || input.kind === 'order') {
-    const expDate = input.expiresAt || new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+    const expDate = input.expiresAt || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Riyadh' }).format(new Date(Date.now() + 14 * 86400000));
     db.prepare(
       `INSERT OR REPLACE INTO docs (id, tenant_id, kind, code, date, party_id, rep_id, branch_id, cost_center_id, pay_method, currency, exchange_rate, tax_mode, tax_rate, tax_kind, sub_total, tax_amount, total, base_total, paid, remaining, memo, lines_json, status, order_status, quote_status, expires_at, created_by, created_at, posted_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'posted', ?, ?, ?, ?, ?, ?)`,
@@ -341,7 +377,9 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
   }
 
   const defaultCashCode = resolveTenantAccount(tenantId, settings.defaultCashAccountCode)?.code || '1000';
-  const cashAcc = input.accountId || accId(tenantId, input.payMethod === 'bank' ? '1010' : defaultCashCode);
+  const cashAcc =
+    input.accountId ||
+    accId(tenantId, input.payMethod === 'bank' || input.payMethod === 'card' ? '1010' : defaultCashCode);
   const isCustody = Boolean(input.repId && (input.custodyCash ?? true));
   const cashTarget = isCustody ? accId(tenantId, '1005') : cashAcc;
   const defaultWh =
@@ -352,7 +390,7 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
 
   const jLines: Array<{ acc: string; debit?: number; credit?: number; partyId?: string | null; repId?: string | null }> = [];
   let cogsBase = 0;
-  let linkedPurchaseUpdate: { id: string; paid: number; remaining: number } | null = null;
+  let linkedInvoiceUpdate: { id: string; paid: number; remaining: number } | null = null;
 
   if (input.kind === 'sale' || input.kind === 'pos') {
     const maxDiscPct = settings.maxDiscountPct !== undefined ? Number(settings.maxDiscountPct) : 100;
@@ -468,6 +506,9 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       return toBase(exTaxLine);
     });
     const rawLineSum = r2(lineValues.reduce((s, v) => s + v, 0));
+    // Proportionally distribute invoice-level discount across item stock values so avg cost matches netBase exactly
+    const scaleRatio = rawLineSum > 0 ? netBase / rawLineSum : 1;
+    const scaledLineValues = lineValues.map((v) => r2(v * scaleRatio));
     const autoCost = settings.autoUpdateCostOnPurchase !== false;
 
     (input.lines || []).forEach((l, idx) => {
@@ -478,7 +519,10 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       if (item.is_service) return;
       const factor = Number(l.unitFactor || 1);
       const qtyBase = r2(Number(l.qty || 0) * factor);
-      const exactLineVal = idx === lineValues.length - 1 ? r2(netBase - lineValues.slice(0, idx).reduce((s, v) => s + v, 0)) : lineValues[idx];
+      const exactLineVal =
+        idx === scaledLineValues.length - 1
+          ? r2(netBase - scaledLineValues.slice(0, idx).reduce((s, v) => s + v, 0))
+          : scaledLineValues[idx];
       const moveVal = rawLineSum > 0 ? exactLineVal : r2(qtyBase * toBase(l.price || 0));
       const unitCostBase = qtyBase > 0 ? r2(moveVal / qtyBase) : 0;
       addStockMove(tenantId, l.itemId, l.loc || `wh:${defaultWh}`, qtyBase, unitCostBase, docId, 'purchase', docDate, moveVal, autoCost);
@@ -515,6 +559,39 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
         if (toBase(amt) > r2(owed + 0.01)) {
           throw new Error(`المبلغ المقبوض (${toBase(amt)}) يتجاوز المديونية المستحقة على العميل (${owed}).`);
         }
+      }
+      if (input.origDocId) {
+        const linked = db
+          .prepare('SELECT id, code, kind, status, party_id, currency, exchange_rate, total, paid, remaining FROM docs WHERE id = ? AND tenant_id = ?')
+          .get(input.origDocId, tenantId) as
+          | {
+              id: string;
+              code: string;
+              kind: string;
+              status: string;
+              party_id: string | null;
+              currency: string;
+              exchange_rate: number;
+              total: number;
+              paid: number;
+              remaining: number;
+            }
+          | undefined;
+        if (!linked || linked.status !== 'posted' || !['sale', 'pos'].includes(linked.kind)) {
+          throw new Error('فاتورة المبيعات المرتبطة غير موجودة أو غير مرحلة.');
+        }
+        if (linked.party_id !== input.partyId) {
+          throw new Error('فاتورة المبيعات المحددة لا تتبع لهذا العميل.');
+        }
+        const appliedAmt = currency === linked.currency ? amt : r2(toBase(amt) * (linked.exchange_rate || 1));
+        if (appliedAmt > r2(Number(linked.remaining || 0) + 0.01)) {
+          throw new Error(`المبلغ (${appliedAmt}) يتجاوز المتبقي على الفاتورة ${linked.code} (${r2(linked.remaining)}).`);
+        }
+        linkedInvoiceUpdate = {
+          id: linked.id,
+          paid: r2(Math.min(Number(linked.total || 0), Number(linked.paid || 0) + appliedAmt)),
+          remaining: r2(Math.max(0, Number(linked.remaining || 0) - appliedAmt)),
+        };
       }
       jLines.push({ acc: cashTarget, debit: toBase(amt), repId: input.repId || null });
       jLines.push({ acc: accId(tenantId, '1100'), credit: toBase(amt), partyId: input.partyId });
@@ -564,7 +641,7 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
         if (appliedAmt > r2(Number(linked.remaining || 0) + 0.01)) {
           throw new Error(`المبلغ (${appliedAmt}) يتجاوز المتبقي على الفاتورة ${linked.code} (${r2(linked.remaining)}).`);
         }
-        linkedPurchaseUpdate = {
+        linkedInvoiceUpdate = {
           id: linked.id,
           paid: r2(Math.min(Number(linked.total || 0), Number(linked.paid || 0) + appliedAmt)),
           remaining: r2(Math.max(0, Number(linked.remaining || 0) - appliedAmt)),
@@ -815,8 +892,22 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
   } else if (input.kind === 'opening') {
     const amt = r2(input.amount || 0);
     if (amt > 0 && input.accountId) {
-      jLines.push({ acc: input.accountId, debit: amt, partyId: input.partyId || null });
-      jLines.push({ acc: accId(tenantId, '3000'), credit: amt });
+      if (input.accountId.endsWith('-2000')) {
+        jLines.push({ acc: accId(tenantId, '3000'), debit: amt });
+        jLines.push({ acc: input.accountId, credit: amt, partyId: input.partyId || null });
+      } else {
+        jLines.push({ acc: input.accountId, debit: amt, partyId: input.partyId || null });
+        jLines.push({ acc: accId(tenantId, '3000'), credit: amt });
+      }
+    } else if (amt < 0 && input.accountId) {
+      const absAmt = r2(-amt);
+      if (input.accountId.endsWith('-2000')) {
+        jLines.push({ acc: input.accountId, debit: absAmt, partyId: input.partyId || null });
+        jLines.push({ acc: accId(tenantId, '3000'), credit: absAmt });
+      } else {
+        jLines.push({ acc: accId(tenantId, '3000'), debit: absAmt });
+        jLines.push({ acc: input.accountId, credit: absAmt, partyId: input.partyId || null });
+      }
     }
   } else if (input.kind === 'manual_journal') {
     for (const l of input.journalLines || []) {
@@ -862,8 +953,9 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       id, tenant_id, kind, code, date, due_date, party_id, rep_id, branch_id, cost_center_id, orig_doc_id, shift_id,
       account_id, to_account_id, custody_cash, pay_method, currency, exchange_rate, tax_mode, tax_rate, tax_kind,
       sub_total, tax_amount, total, base_total, paid, remaining, cogs, source, expense_item, reason, memo,
-      lines_json, status, journal_id, created_by, approved_by, created_at, posted_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?, ?, ?, ?, ?)`,
+      lines_json, status, journal_id, supplier_invoice_no, discount_type, discount_value, discount_amount,
+      created_by, approved_by, created_at, posted_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     docId,
     tenantId,
@@ -899,17 +991,21 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
     input.memo || '',
     JSON.stringify(input.lines || []),
     journalId,
+    String(input.supplierInvoiceNo || '').trim(),
+    T.discountType,
+    T.discountValue,
+    T.discountAmount,
     user.id,
     user.id,
     nowIso(),
     nowIso(),
   );
 
-  if (linkedPurchaseUpdate) {
+  if (linkedInvoiceUpdate) {
     db.prepare('UPDATE docs SET paid = ?, remaining = ? WHERE id = ? AND tenant_id = ?').run(
-      linkedPurchaseUpdate.paid,
-      linkedPurchaseUpdate.remaining,
-      linkedPurchaseUpdate.id,
+      linkedInvoiceUpdate.paid,
+      linkedInvoiceUpdate.remaining,
+      linkedInvoiceUpdate.id,
       tenantId,
     );
   }
@@ -1027,8 +1123,9 @@ export const saveDraftTx = db.transaction((tenantId: string, user: { id: string;
       id, tenant_id, kind, code, date, party_id, rep_id, branch_id, cost_center_id, orig_doc_id, shift_id,
       account_id, to_account_id, custody_cash, pay_method, currency, exchange_rate, tax_mode, tax_rate, tax_kind,
       sub_total, tax_amount, total, base_total, paid, remaining, cogs, source, expense_item, reason, memo,
-      lines_json, status, journal_id, created_by, approved_by, created_at, posted_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'draft', NULL, ?, NULL, ?, NULL)`,
+      lines_json, status, journal_id, supplier_invoice_no, discount_type, discount_value, discount_amount,
+      created_by, approved_by, created_at, posted_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'draft', NULL, ?, ?, ?, ?, ?, NULL, ?, NULL)`,
   ).run(
     docId,
     tenantId,
@@ -1061,6 +1158,10 @@ export const saveDraftTx = db.transaction((tenantId: string, user: { id: string;
     input.reason || null,
     input.memo || '',
     JSON.stringify(input.lines || []),
+    String(input.supplierInvoiceNo || '').trim(),
+    T.discountType,
+    T.discountValue,
+    T.discountAmount,
     user.id,
     existing?.created_at || nowIso(),
   );

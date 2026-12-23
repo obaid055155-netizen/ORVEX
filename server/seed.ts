@@ -92,13 +92,13 @@ export function ensureDemoSeed(): void {
   const sup1 = `${demoTenant}:p-s1`;
   db.prepare(
     'INSERT OR IGNORE INTO parties (id, tenant_id, type, entity_kind, name, shop_name, phone, address, city, lat, lng, credit_limit, group_name, opening, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-  ).run(cust1, demoTenant, 'customer', 'external', 'فهد السبيعي', 'أسواق الروضة المركزي', '0501234561', 'حي الروضة', 'الرياض', 24.745, 46.772, 25000, 'جملة', 0, nowIso());
+  ).run(cust1, demoTenant, 'customer', 'external', 'فهد السبيعي', 'أسواق الروضة المركزي', '0501234561', 'حي الروضة', 'الرياض', 24.745, 46.772, 25000, 'جملة', 500, nowIso());
   db.prepare(
     'INSERT OR IGNORE INTO parties (id, tenant_id, type, entity_kind, name, shop_name, phone, address, city, lat, lng, credit_limit, group_name, opening, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(cust2, demoTenant, 'customer', 'external', 'ماجد الشمري', 'تموينات الأمل', '0501234562', 'حي الياسمين', 'الرياض', 24.819, 46.647, 10000, 'تجزئة', 0, nowIso());
   db.prepare(
     'INSERT OR IGNORE INTO parties (id, tenant_id, type, entity_kind, name, shop_name, phone, address, city, credit_limit, group_name, opening, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-  ).run(sup1, demoTenant, 'supplier', 'external', 'مؤسسة الإمداد الوطنية', 'مستودعات الإمداد', '0114008800', 'المدينة الصناعية', 'الرياض', 0, 'موردون رئيسيون', 0, nowIso());
+  ).run(sup1, demoTenant, 'supplier', 'external', 'مؤسسة الإمداد الوطنية', 'مستودعات الإمداد', '0114008800', 'المدينة الصناعية', 'الرياض', 0, 'موردون رئيسيون', 1200, nowIso());
 
   const adminActor = { id: `${demoTenant}:u-owner`, name: 'مسؤول المنشأة' };
 
@@ -110,7 +110,23 @@ export function ensureDemoSeed(): void {
     memo: 'رصيد افتتاحي للنقدية ورأس المال',
   });
 
-  // Purchase stock
+  // Opening balances for cust1 (+500 receivable) and sup1 (+1200 payable)
+  postDocumentTx(demoTenant, adminActor, {
+    kind: 'opening',
+    accountId: `${demoTenant}-1100`,
+    partyId: cust1,
+    amount: 500,
+    memo: 'رصيد سابق مستحق على أسواق الروضة المركزي',
+  });
+  postDocumentTx(demoTenant, adminActor, {
+    kind: 'opening',
+    accountId: `${demoTenant}-2000`,
+    partyId: sup1,
+    amount: 1200,
+    memo: 'رصيد سابق مستحق لمؤسسة الإمداد الوطنية',
+  });
+
+  // Purchase stock (credit) + Purchase return (credit) + Bank payment
   postDocumentTx(demoTenant, adminActor, {
     kind: 'purchase',
     partyId: sup1,
@@ -122,6 +138,20 @@ export function ensureDemoSeed(): void {
       { itemId: `${demoTenant}:it-4`, qty: 80, price: 31, loc: `wh:${wh}` },
     ],
     memo: 'توريد بضاعة أول المدة',
+  });
+  postDocumentTx(demoTenant, adminActor, {
+    kind: 'purchase_return',
+    partyId: sup1,
+    payMethod: 'credit',
+    lines: [{ itemId: `${demoTenant}:it-1`, qty: 2, price: 62, loc: `wh:${wh}` }],
+    memo: 'مرتجع توريد تالف العبوة',
+  });
+  postDocumentTx(demoTenant, adminActor, {
+    kind: 'payment',
+    partyId: sup1,
+    payMethod: 'bank',
+    amount: 3000,
+    memo: 'دفعة بنكية أولى للمورد',
   });
 
   // Load custody goods for rep
@@ -143,7 +173,7 @@ export function ensureDemoSeed(): void {
     memo: 'عهدة تشغيلية افتتاحية للمندوب',
   });
 
-  // Credit sale + partial sale
+  // Partial sale + credit sale return + receipt voucher for cust1
   postDocumentTx(demoTenant, adminActor, {
     kind: 'sale',
     partyId: cust1,
@@ -157,8 +187,25 @@ export function ensureDemoSeed(): void {
     ],
     memo: 'فاتورة بيع جزئي — عهدة المندوب',
   });
+  postDocumentTx(demoTenant, adminActor, {
+    kind: 'sale_return',
+    partyId: cust1,
+    repId: empRepId,
+    payMethod: 'credit',
+    lines: [{ itemId: `${demoTenant}:it-4`, qty: 2, price: 48 }],
+    memo: 'مرتجع مبيعات من العميل',
+  });
+  postDocumentTx(demoTenant, adminActor, {
+    kind: 'receipt',
+    partyId: cust1,
+    repId: empRepId,
+    custodyCash: true,
+    payMethod: 'cash',
+    amount: 200,
+    memo: 'سند قبض دفعة من الحساب',
+  });
 
-  // Cash sale from main warehouse
+  // Cash sale from main warehouse for cust2
   postDocumentTx(demoTenant, adminActor, {
     kind: 'sale',
     partyId: cust2,

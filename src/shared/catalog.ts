@@ -77,7 +77,7 @@ export const ACTIVITY_RECOMMENDED_GROUPS: Record<'retail' | 'distribution' | 'se
   retail: ['g2', 'g3', 'g4', 'g5', 'g6', 'g7', 'g8', 'g10', 'g11', 'g14', 'g15', 'g17', 'g20', 'g22'],
   distribution: ['g2', 'g3', 'g4', 'g5', 'g6', 'g7', 'g8', 'g9', 'g10', 'g11', 'g13', 'g14', 'g15', 'g16', 'g17', 'g22'],
   services: ['g2', 'g3', 'g4', 'g10', 'g11', 'g13', 'g14', 'g15', 'g16', 'g17', 'g21', 'g22'],
-  enterprise: ['g2', 'g3', 'g4', 'g5', 'g6', 'g7', 'g8', 'g9', 'g10', 'g11', 'g12', 'g13', 'g14', 'g15', 'g16', 'g17', 'g18', 'g19', 'g20', 'g21', 'g22'],
+  enterprise: ['g2', 'g3', 'g4', 'g5', 'g6', 'g7', 'g8', 'g9', 'g10', 'g11', 'g12', 'g13', 'g14', 'g15', 'g16', 'g17', 'g19', 'g20', 'g21', 'g22'],
 };
 
 export const STANDARD_ACCOUNTS: Array<{ code: string; nameAr: string; nameEn: string; type: string }> = [
@@ -123,7 +123,6 @@ export const SCREEN_GROUPS: GroupMeta[] = [
   { id: 'g15', letter: 'س', nameAr: 'التقارير', nameEn: 'Reports', descAr: 'مركز التقارير التحليلية والتصدير' },
   { id: 'g16', letter: 'ع', nameAr: 'الزيارات والأهداف', nameEn: 'Visits & Targets', descAr: 'خطط السير، اتجاهات، أهداف وعمولات' },
   { id: 'g17', letter: 'ف', nameAr: 'الإعدادات والإدارة', nameEn: 'Settings & Admin', descAr: 'ضرائب، عملات، ترقيم، اشتراك، نسخ، مزامنة' },
-  { id: 'g18', letter: 'ص', nameAr: 'التقسيط', nameEn: 'Installments', descAr: 'جدولة أقساط، سداد، أعمار أقساط' },
   { id: 'g19', letter: 'ق', nameAr: 'الأصول الثابتة', nameEn: 'Fixed Assets', descAr: 'أصول، إهلاك دوري، تخارج' },
   { id: 'g20', letter: 'ر', nameAr: 'نقطة البيع POS', nameEn: 'POS & Shifts', descAr: 'بيع سريع، وردية صندوق، تقارير الورديات' },
   { id: 'g21', letter: 'ش', nameAr: 'التكاملات والقنوات', nameEn: 'Integrations', descAr: 'مفاتيح API، مشاركة واتساب وبريد' },
@@ -251,12 +250,7 @@ const RAW_120 = `1|ORV-001|التأسيس — شاشة الترحيب|auth|نق�
 119|ORV-119|العمل دون اتصال والمزامنة|settings|حالة الاتصال وطابور المزامنة وحل التعارضات|حالة الاتصال؛ طابور العمليات؛ التعارضات|مزامنة الآن؛ حل تعارض|حسب الصلاحية
 120|ORV-120|الحساب والخصوصية واللغة|settings|إدارة بيانات المستخدم وأمانه واللغة والثيم|تغيير كلمة المرور؛ اللغة عربي/إنجليزي؛ الثيم فاتح/داكن؛ خروج|تحديث؛ خروج|صاحب الحساب`;
 
-const RAW_20 = `121|ORV-121|جدولة الأقساط|form|تحويل فاتورة آجلة إلى خطة أقساط مجدولة|الفاتورة؛ الدفعة الأولى؛ عدد الأقساط؛ الدورية|إنشاء الجدول|المسؤول والمحاسب والمبيعات
-122|ORV-122|سداد قسط|form|تحصيل قسط مستحق وربطه بسند قبض|الخطة؛ القسط؛ المبلغ؛ الحساب|قبض القسط|المحاسب والمندوب والمبيعات
-123|ORV-123|أعمار الأقساط|list|متابعة الأقساط المستحقة والمتأخرة|العميل؛ الاستحقاق؛ المتبقي؛ أيام التأخر|تصفية؛ قبض|المحاسب والمشرف
-124|ORV-124|سياسة التقسيط|settings|ضبط حد الدفعة الأولى وأقصى عدد أقساط|أدنى دفعة %؛ أقصى عدد؛ أيام سماح|حفظ السياسة|المسؤول والمحاسب
-125|ORV-125|تقرير التقسيط|chart|ملخص المجدول والمحصل والمتبقي|المجدول؛ المحصل؛ المتبقي|طباعة؛ تصدير|المحاسب والمسؤول
-126|ORV-126|سجل الأصول الثابتة|list|تسجيل الأصول وقيمتها الدفترية ومجمع الإهلاك|الأصل؛ التكلفة؛ العمر؛ مجمع الإهلاك؛ الدفترية|إضافة أصل|المحاسب والمسؤول
+const RAW_20 = `126|ORV-126|سجل الأصول الثابتة|list|تسجيل الأصول وقيمتها الدفترية ومجمع الإهلاك|الأصل؛ التكلفة؛ العمر؛ مجمع الإهلاك؛ الدفترية|إضافة أصل|المحاسب والمسؤول
 127|ORV-127|قيد الإهلاك الدوري|form|احتساب وترحيل الإهلاك الشهري|الأصل؛ القسط الشهري؛ الطريقة|ترحيل الإهلاك|المحاسب والمسؤول
 128|ORV-128|بيع أو إعدام أصل|form|تخارج أصل مع احتساب الربح أو الخسارة|الأصل؛ سعر البيع؛ السبب|اعتماد التخارج|المحاسب والمسؤول
 129|ORV-129|تقرير الأصول|chart|تقرير الأصول ومجمع الإهلاك وصافي الدفترية|إجمالي التكلفة؛ المجمع؛ الصافي|طباعة؛ تصدير|المحاسب والمسؤول
@@ -277,7 +271,8 @@ const RAW_20 = `121|ORV-121|جدولة الأقساط|form|تحويل فاتور
 144|ORV-144|إعدادات الطابعة والاختبار|settings|ضبط الطابعة الحرارية أو الشبكية أو A4 مع معاينة وطباعة إيصال تجريبي|نوع الاتصال؛ مقاس الورق؛ النسخ؛ الفتح الآلي|حفظ؛ طباعة إيصال تجريبي|المسؤول والمحاسب والمشرف والمبيعات
 145|ORV-145|نقل البيانات ومشاركة الجلسة|settings|مشاركة جلسة العمل وتبادل حزمة البيانات بين الهواتف عبر رمز QR أو ملف JSON|رابط الجلسة؛ رمز QR؛ تصدير واستيراد الحزمة|نسخ الرابط؛ تصدير؛ استيراد|المسؤول والمحاسب والمستقل
 146|ORV-146|المساعدة والخصوصية وعن التطبيق|hub|دليل الاستخدام السريع، سياسة الخصوصية، الوكلاء، ومشاركة وتحديث التطبيق|المساعدة؛ سياسة الخصوصية؛ الوكلاء؛ التحديث|مشاركة التطبيق؛ فحص التحديث|جميع الأدوار
-147|ORV-147|الفواتير والمصروفات المتكررة|form|جدولة وتشغيل فواتير البيع والشراء والمصروفات المتكررة تلقائياً|العنوان؛ النوع؛ الدورية؛ تاريخ التشغيل التالي؛ المبلغ|إنشاء قالب؛ تشغيل الآن؛ معالجة المستحق|المسؤول والمحاسب والمشرف`;
+147|ORV-147|الفواتير والمصروفات المتكررة|form|جدولة وتشغيل فواتير البيع والشراء والمصروفات المتكررة تلقائياً|العنوان؛ النوع؛ الدورية؛ تاريخ التشغيل التالي؛ المبلغ|إنشاء قالب؛ تشغيل الآن؛ معالجة المستحق|المسؤول والمحاسب والمشرف
+148|ORV-148|قسم الاستعلامات|hub|استعلام فوري عن أرصدة العملاء والموردين والأسعار والمخزون والفواتير والصناديق|العملاء؛ الموردون؛ الأصناف؛ الفواتير؛ الصناديق؛ العهد|بحث؛ مسح باركود؛ كشف؛ واتساب|جميع الأدوار`;
 
 const SCREEN_EN_NAMES: Record<string, string> = {
   'ORV-001': 'Welcome',
@@ -400,11 +395,6 @@ const SCREEN_EN_NAMES: Record<string, string> = {
   'ORV-118': 'Import & Export',
   'ORV-119': 'Offline & Sync',
   'ORV-120': 'Account, Language & Theme',
-  'ORV-121': 'Installment Schedule',
-  'ORV-122': 'Pay Installment',
-  'ORV-123': 'Installments Aging',
-  'ORV-124': 'Installment Policy',
-  'ORV-125': 'Installments Report',
   'ORV-126': 'Fixed Assets',
   'ORV-127': 'Depreciation Entry',
   'ORV-128': 'Asset Disposal',
@@ -427,6 +417,7 @@ const SCREEN_EN_NAMES: Record<string, string> = {
   'ORV-145': 'Mobile Data Transfer & QR Share',
   'ORV-146': 'Help, Privacy & About',
   'ORV-147': 'Recurring Invoices & Expenses',
+  'ORV-148': 'Inquiries Center',
 };
 
 export const SCREENS: ScreenMeta[] = [
@@ -493,7 +484,7 @@ export const SCREEN_MAP: Record<string, ScreenMeta> = Object.fromEntries(
   SCREENS.map((s) => [s.code, s]),
 );
 
-const allCompanyOpsScreens = SCREENS.filter((s) => s.id >= 7 && s.id <= 147).map((s) => s.code);
+const allCompanyOpsScreens = SCREENS.filter((s) => s.id >= 7 && s.id <= 148).map((s) => s.code);
 const FULL_ACTIONS: PermissionAction[] = ['view', 'add', 'edit', 'delete', 'approve', 'post', 'void', 'export'];
 
 function buildMap(codes: string[], actions: PermissionAction[]): PermissionMap {
@@ -505,13 +496,13 @@ export const PERMISSION_MODULES: PermissionModuleGroup[] = [
     id: 'dash',
     nameAr: 'لوحة التحكم والتنبيهات',
     nameEn: 'Dashboard & Alerts',
-    screens: ['ORV-007', 'ORV-010'],
+    screens: ['ORV-007', 'ORV-010', 'ORV-148'],
   },
   {
     id: 'sales',
-    nameAr: 'المبيعات ونقطة البيع والأقساط',
-    nameEn: 'Sales, POS & Installments',
-    screens: ['ORV-012', 'ORV-013', 'ORV-014', 'ORV-015', 'ORV-016', 'ORV-017', 'ORV-018', 'ORV-019', 'ORV-020', 'ORV-021', 'ORV-130', 'ORV-131', 'ORV-132', 'ORV-142', 'ORV-121', 'ORV-122', 'ORV-123', 'ORV-124', 'ORV-125'],
+    nameAr: 'المبيعات والفواتير',
+    nameEn: 'Sales & Invoicing',
+    screens: ['ORV-012', 'ORV-013', 'ORV-014', 'ORV-015', 'ORV-016', 'ORV-017', 'ORV-018', 'ORV-019', 'ORV-020', 'ORV-021', 'ORV-142'],
   },
   {
     id: 'customers',
@@ -618,10 +609,10 @@ export const DEFAULT_ROLE_PERMS: Record<RoleKey, { nameAr: string; nameEn: strin
       'ORV-077': ['view'], 'ORV-083': ['view', 'add', 'edit'], 'ORV-085': ['view', 'approve'], 'ORV-086': ['view', 'export'],
       'ORV-098': ['view'], 'ORV-099': ['view', 'export'], 'ORV-100': ['view', 'export'], 'ORV-101': ['view', 'export'], 'ORV-102': ['view', 'export'], 'ORV-103': ['view', 'export'],
       'ORV-106': ['view', 'add', 'edit'], 'ORV-107': ['view', 'add', 'edit'], 'ORV-108': ['view'], 'ORV-109': ['view', 'add', 'edit'],
-      'ORV-121': ['view', 'add'], 'ORV-122': ['view', 'add', 'post'], 'ORV-123': ['view'],
       'ORV-130': ['view', 'add', 'post'], 'ORV-131': ['view', 'add', 'post'], 'ORV-132': ['view', 'export'],
       'ORV-142': ['view'],
       'ORV-147': ['view', 'add'],
+      'ORV-148': ['view'],
     }),
   },
   accountant: {
@@ -646,8 +637,7 @@ export const DEFAULT_ROLE_PERMS: Record<RoleKey, { nameAr: string; nameEn: strin
       'ORV-067': ['view'], 'ORV-068': ['view', 'add', 'post'],
       'ORV-083': ['view', 'add'], 'ORV-085': ['view'],
       'ORV-106': ['view', 'add', 'edit'], 'ORV-107': ['view', 'add', 'edit'], 'ORV-108': ['view'], 'ORV-109': ['view'],
-      'ORV-121': ['view', 'add'], 'ORV-122': ['view', 'add', 'post'], 'ORV-123': ['view'],
-      'ORV-130': ['view', 'add', 'post'], 'ORV-131': ['view', 'add', 'post'], 'ORV-142': ['view'],
+      'ORV-130': ['view', 'add', 'post'], 'ORV-131': ['view', 'add', 'post'], 'ORV-142': ['view'], 'ORV-148': ['view'],
     }),
   },
   stock: {
@@ -659,7 +649,7 @@ export const DEFAULT_ROLE_PERMS: Record<RoleKey, { nameAr: string; nameEn: strin
       'ORV-044': ['view'], 'ORV-045': ['view', 'add'], 'ORV-046': ['view'], 'ORV-047': ['view', 'add'],
       'ORV-048': ['view', 'add', 'post'], 'ORV-049': ['view'], 'ORV-050': ['view', 'add', 'post'],
       'ORV-052': ['view', 'add'], 'ORV-053': ['view', 'add'], 'ORV-054': ['view', 'add'], 'ORV-055': ['view', 'add'],
-      'ORV-062': ['view', 'add', 'post'], 'ORV-102': ['view', 'export'], 'ORV-142': ['view'],
+      'ORV-062': ['view', 'add', 'post'], 'ORV-102': ['view', 'export'], 'ORV-142': ['view'], 'ORV-148': ['view'],
     }),
   },
   platform: {
@@ -743,12 +733,12 @@ export const ROLE_CATALOG: Record<RoleKey, RoleCatalogMeta> = {
     order: 4,
     nameAr: 'موظف المبيعات',
     nameEn: 'Sales Staff',
-    taglineAr: 'المبيعات والعملاء والتحصيل ونقطة البيع والعهدة',
-    descAr: 'يشمل موظف المبيعات ومندوب الشركة والكاشير والمندوب المستقل: تسجيل المبيعات والمرتجعات والطلبات، التحصيل، متابعة أهدافه وعهده.',
+    taglineAr: 'المبيعات والعملاء والتحصيل والعهدة',
+    descAr: 'يشمل موظف المبيعات ومندوب الشركة: تسجيل فواتير المبيعات والمرتجعات وعروض الأسعار، التحصيل، متابعة أهدافه وعهده.',
     tone: 'indigo',
     isCore: true,
     allowedAr: [
-      'تسجيل فواتير المبيعات والمرتجعات وعروض الأسعار ونقطة البيع POS',
+      'تسجيل فواتير المبيعات والمرتجعات وعروض الأسعار',
       'إدارة العملاء والطلبات وسندات القبض والتحصيل وزيارات المندوب',
       'الاطلاع على أهدافه ومبيعاته وعهده الخاصة ضمن نطاقه',
     ],
@@ -772,7 +762,7 @@ export const ROLE_CATALOG: Record<RoleKey, RoleCatalogMeta> = {
       'متابعة الكميات وتقارير المخزون وطلبات التوريد حسب الصلاحية',
     ],
     restrictedAr: [
-      'ممنوع من فواتير المبيعات ونقطة البيع والتحصيل والعملاء',
+      'ممنوع من فواتير المبيعات والتحصيل والعملاء',
       'ممنوع من الحسابات المالية والصناديق والبنوك وإدارة المستخدمين',
     ],
   },
@@ -831,13 +821,12 @@ export const PERMISSION_CAPABILITIES: PermissionCapabilityMeta[] = [
     id: 'collections',
     nameAr: 'صلاحية التحصيل وسندات القبض',
     nameEn: 'Collections & Receipts',
-    descAr: 'إنشاء سندات القبض، متابعة التحصيلات والمتأخرات، وتحصيل الأقساط المستحقة.',
+    descAr: 'إنشاء سندات القبض ومتابعة التحصيلات والمتأخرات.',
     isFeatured: true,
     grants: {
       'ORV-026': ['view', 'add', 'post'],
       'ORV-027': ['view', 'export'],
       'ORV-029': ['view', 'edit'],
-      'ORV-122': ['view', 'add', 'post'],
     },
   },
   {
@@ -936,7 +925,7 @@ export const PERMISSION_CAPABILITIES: PermissionCapabilityMeta[] = [
     id: 'sales_ops',
     nameAr: 'صلاحية المبيعات والفواتير',
     nameEn: 'Sales & Invoicing',
-    descAr: 'إصدار فواتير المبيعات وعروض الأسعار ومرتجعات المبيعات وجدولة الأقساط.',
+    descAr: 'إصدار فواتير المبيعات وعروض الأسعار ومرتجعات المبيعات.',
     grants: {
       'ORV-012': ['view', 'export'],
       'ORV-013': ['view', 'add', 'post'],
@@ -947,15 +936,13 @@ export const PERMISSION_CAPABILITIES: PermissionCapabilityMeta[] = [
       'ORV-019': ['view', 'add', 'edit'],
       'ORV-020': ['view', 'add', 'post'],
       'ORV-021': ['view', 'add', 'post'],
-      'ORV-121': ['view', 'add'],
-      'ORV-123': ['view'],
     },
   },
   {
     id: 'edit_prices',
     nameAr: 'تعديل الأسعار أثناء البيع',
     nameEn: 'Edit Sale Prices',
-    descAr: 'السماح للعامل بتعديل سعر الوحدة داخل فاتورة المبيعات أو نقطة البيع POS.',
+    descAr: 'السماح للعامل بتعديل سعر الوحدة داخل فاتورة المبيعات.',
     isFeatured: true,
     grants: {
       'ORV-013': ['edit'],
@@ -1119,7 +1106,7 @@ export const LEGACY_ROLE_MIGRATION_PRESETS: Record<Exclude<LegacyRoleKey, 'custo
         'ORV-077', 'ORV-078', 'ORV-086',
         'ORV-087', 'ORV-088', 'ORV-090', 'ORV-091', 'ORV-092', 'ORV-093', 'ORV-094', 'ORV-095',
         'ORV-098', 'ORV-099', 'ORV-100', 'ORV-101', 'ORV-102', 'ORV-103', 'ORV-104', 'ORV-105',
-        'ORV-123', 'ORV-125', 'ORV-126', 'ORV-129', 'ORV-132', 'ORV-135', 'ORV-139',
+        'ORV-126', 'ORV-129', 'ORV-132', 'ORV-135', 'ORV-139',
       ],
       ['view', 'export'],
     ),

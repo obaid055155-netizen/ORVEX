@@ -20,6 +20,7 @@ import {
   Download,
   FileBarChart2,
   FilePlus2,
+  FileSearch,
   FileText,
   HelpCircle,
   Home,
@@ -137,6 +138,7 @@ export function ShellLayout({
         icon: LayoutDashboard,
         items: [
           { id: 'main-dash', code: 'ORV-007', label: ar ? 'لوحة التحكم' : 'Dashboard', icon: Home },
+          { id: 'main-inq', code: 'ORV-148', label: ar ? 'قسم الاستعلامات' : 'Inquiries', icon: FileSearch },
           { id: 'main-notif', code: 'ORV-010', label: ar ? 'الإشعارات والتنبيهات' : 'Notifications', icon: Bell, badgeType: 'notif' },
           { id: 'main-cal', code: 'ORV-011', label: ar ? 'التقويم والمهام' : 'Calendar & Tasks', icon: Calendar },
         ],
@@ -146,12 +148,12 @@ export function ShellLayout({
         title: ar ? 'إدارة المبيعات' : 'Sales Management',
         icon: ShoppingCart,
         items: [
-          { id: 'sales-inv', code: 'ORV-012', label: ar ? 'فواتير المبيعات' : 'Sales Invoices', icon: ShoppingCart },
           { id: 'sales-new', code: 'ORV-013', label: ar ? 'فاتورة بيع جديدة' : 'New Sale Invoice', icon: FilePlus2 },
-          { id: 'sales-ret', code: 'ORV-021', label: ar ? 'مرتجعات المبيعات' : 'Sales Returns', icon: RotateCcw },
-          { id: 'sales-col', code: 'ORV-027', label: ar ? 'التحصيلات والمتأخرات' : 'Collections', icon: CreditCard },
-          { id: 'sales-cust', code: 'ORV-022', label: ar ? 'العملاء وأرصدتهم' : 'Customers & Balances', icon: Users },
-          { id: 'sales-stmt', code: 'ORV-025', label: ar ? 'كشوفات حسابات العملاء' : 'Customer Statements', icon: FileText },
+          { id: 'sales-cust', code: 'ORV-022', label: ar ? 'العملاء' : 'Customers', icon: Users },
+          { id: 'sales-inv', code: 'ORV-012', label: ar ? 'كل الفواتير' : 'All Invoices', icon: ShoppingCart },
+          { id: 'sales-qte', code: 'ORV-019', label: ar ? 'كل العروض' : 'All Quotes', icon: FileText },
+          { id: 'sales-col', code: 'ORV-026', label: ar ? 'سند قبض' : 'Receipt Voucher', icon: CreditCard },
+          { id: 'sales-stmt', code: 'ORV-025', label: ar ? 'كشف حساب عميل' : 'Customer Statement', icon: FileText },
         ],
       },
       {
@@ -159,11 +161,20 @@ export function ShellLayout({
         title: ar ? 'إدارة المشتريات' : 'Purchases Management',
         icon: ShoppingBag,
         items: [
-          { id: 'pur-inv', code: 'ORV-036', label: ar ? 'فواتير المشتريات' : 'Purchase Invoices', icon: ShoppingBag },
-          { id: 'pur-ret', code: 'ORV-039', label: ar ? 'مرتجعات المشتريات' : 'Purchase Returns', icon: RotateCcw },
-          { id: 'pur-sup', code: 'ORV-030', label: ar ? 'الموردون وأرصدتهم' : 'Suppliers & Balances', icon: Truck },
-          { id: 'pur-pay', code: 'ORV-034', label: ar ? 'مدفوعات الموردين' : 'Supplier Payments', icon: CreditCard },
-          { id: 'pur-stmt', code: 'ORV-033', label: ar ? 'كشوفات حسابات الموردين' : 'Supplier Statements', icon: FileText },
+          { id: 'pur-new', code: 'ORV-037', label: ar ? 'فاتورة شراء جديدة' : 'New Purchase Bill', icon: ShoppingBag },
+          { id: 'pur-sup', code: 'ORV-030', label: ar ? 'الموردون' : 'Suppliers', icon: Truck },
+          { id: 'pur-inv', code: 'ORV-036', label: ar ? 'كل فواتير الشراء' : 'All Purchase Bills', icon: FileText },
+          { id: 'pur-pay', code: 'ORV-034', label: ar ? 'سند دفع' : 'Supplier Payment', icon: CreditCard },
+          { id: 'pur-stmt', code: 'ORV-033', label: ar ? 'كشف حساب مورد' : 'Supplier Statement', icon: FileText },
+        ],
+      },
+      {
+        id: 'sec-returns',
+        title: ar ? 'المرتجعات' : 'Returns',
+        icon: RotateCcw,
+        items: [
+          { id: 'ret-sale', code: 'ORV-021', label: ar ? 'مرتجعات المبيعات' : 'Sales Returns', icon: RotateCcw },
+          { id: 'ret-pur', code: 'ORV-039', label: ar ? 'مرتجعات المشتريات' : 'Purchase Returns', icon: RotateCcw },
         ],
       },
       {
@@ -268,13 +279,17 @@ export function ShellLayout({
       };
     }
 
-    const salesTab = ctx.can('ORV-012', 'view')
-      ? { code: 'ORV-012', label: ctx.lang === 'ar' ? 'المبيعات' : 'Sales', icon: ShoppingCart, modId: 'sales' }
-      : ctx.can('ORV-036', 'view')
-        ? { code: 'ORV-036', label: ctx.lang === 'ar' ? 'المشتريات' : 'Purchases', icon: ShoppingCart, modId: 'purchases' }
-        : ctx.can('ORV-087', 'view')
-          ? { code: 'ORV-087', label: ctx.lang === 'ar' ? 'المحاسبة' : 'Accounting', icon: BookOpen, modId: 'accounting' }
-          : { code: 'ORV-042', label: ctx.lang === 'ar' ? 'المخزون' : 'Inventory', icon: Boxes, modId: 'inventory' };
+    const salesTab = (ctx.can('ORV-013', 'add') || ctx.can('ORV-013', 'view'))
+      ? { code: 'ORV-013', label: ctx.lang === 'ar' ? 'المبيعات' : 'Sales', icon: ShoppingCart, modId: 'sales' }
+      : ctx.can('ORV-012', 'view')
+        ? { code: 'ORV-012', label: ctx.lang === 'ar' ? 'المبيعات' : 'Sales', icon: ShoppingCart, modId: 'sales' }
+        : (ctx.can('ORV-037', 'add') || ctx.can('ORV-037', 'view'))
+          ? { code: 'ORV-037', label: ctx.lang === 'ar' ? 'المشتريات' : 'Purchases', icon: ShoppingCart, modId: 'purchases' }
+          : ctx.can('ORV-036', 'view')
+            ? { code: 'ORV-036', label: ctx.lang === 'ar' ? 'المشتريات' : 'Purchases', icon: ShoppingCart, modId: 'purchases' }
+          : ctx.can('ORV-087', 'view')
+            ? { code: 'ORV-087', label: ctx.lang === 'ar' ? 'المحاسبة' : 'Accounting', icon: BookOpen, modId: 'accounting' }
+            : { code: 'ORV-042', label: ctx.lang === 'ar' ? 'المخزون' : 'Inventory', icon: Boxes, modId: 'inventory' };
 
     const isFieldRep = Boolean(ctx.user.repId) && !ctx.user.isIndependent;
     const rightTab = isFieldRep && ctx.can('ORV-058', 'view')
@@ -565,7 +580,7 @@ export function ShellLayout({
           }`}
         >
             {ctx.screen !== 'ORV-007' ? (
-              <div className="min-h-[48px] flex items-center justify-between gap-2">
+              <div className="min-h-[50px] flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0 flex-1">
                   <button
                     type="button"
@@ -577,27 +592,27 @@ export function ShellLayout({
                         ? `${ctx.lang === 'ar' ? 'رجوع إلى' : 'Back to'}: ${getScreenDisplayName(ctx.previousScreen, ctx.lang)}`
                         : undefined
                     }
-                    className="w-[44px] h-[44px] inline-flex items-center justify-center rounded-[13px] bg-[var(--card)] border border-[var(--bd)]/75 shadow-[var(--shadow-sm)] active:border-[var(--pri)] text-[var(--tx)] shrink-0 cursor-pointer transition-all"
+                    className="w-[42px] h-[44px] inline-flex items-center justify-center rounded-[13px] bg-[var(--card)]/90 border border-[var(--bd)]/80 shadow-[var(--shadow-sm)] active:border-[var(--pri)] active:scale-95 text-[var(--tx)] shrink-0 cursor-pointer transition-all"
                   >
-                    <BackIcon className="w-4 h-4 text-[var(--pri)]" />
+                    <BackIcon className="w-[18px] h-[18px] text-[var(--pri)]" strokeWidth={2.2} />
                   </button>
                   <div className="min-w-0 flex-1">
-                    <div className="text-[17px] font-extrabold text-[var(--tx)] truncate leading-[1.3]">
+                    <div className="text-[16.5px] font-extrabold text-[var(--tx)] truncate leading-[1.28]">
                       {subScreenLabel}
                     </div>
-                    <div className="text-[12.5px] font-semibold text-[var(--mu)] truncate leading-[1.35]">
+                    <div className="text-[12px] font-semibold text-[var(--mu)] truncate leading-[1.35]">
                       {ctx.settings.name}
                     </div>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
                   {!hasInlineSearch && (
                     <button
                       type="button"
                       onClick={() => setSearchOpen(true)}
                       aria-label="بحث"
-                      className="w-[44px] h-[44px] rounded-[13px] bg-[var(--card)] border border-[var(--bd)]/75 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] cursor-pointer transition-all"
+                      className="w-[42px] h-[44px] rounded-[13px] bg-[var(--card)]/90 border border-[var(--bd)]/80 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] active:scale-95 cursor-pointer transition-all"
                     >
                       <Search className="w-[18px] h-[18px]" strokeWidth={1.9} />
                     </button>
@@ -606,7 +621,7 @@ export function ShellLayout({
                     type="button"
                     onClick={() => setNotifOpen(true)}
                     aria-label="تنبيهات"
-                    className="relative w-[44px] h-[44px] rounded-[13px] bg-[var(--card)] border border-[var(--bd)]/75 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] cursor-pointer transition-all"
+                    className="relative w-[42px] h-[44px] rounded-[13px] bg-[var(--card)]/90 border border-[var(--bd)]/80 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] active:scale-95 cursor-pointer transition-all"
                   >
                     <Bell className="w-[18px] h-[18px]" strokeWidth={1.9} />
                     {unreadCount > 0 && (
@@ -619,7 +634,7 @@ export function ShellLayout({
                     type="button"
                     onClick={() => ctx.setDark(!ctx.dark)}
                     aria-label="تبديل الوضع فاتح/داكن"
-                    className="w-[44px] h-[44px] rounded-[13px] bg-[var(--card)] border border-[var(--bd)]/75 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] cursor-pointer transition-all"
+                    className="w-[42px] h-[44px] rounded-[13px] bg-[var(--card)]/90 border border-[var(--bd)]/80 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] active:scale-95 cursor-pointer transition-all"
                   >
                     {ctx.dark ? <Sun className="w-[18px] h-[18px] text-[var(--gold)]" /> : <Moon className="w-[18px] h-[18px]" strokeWidth={1.9} />}
                   </button>

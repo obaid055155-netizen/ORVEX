@@ -79,6 +79,8 @@ export interface DocRow {
   due_date?: string | null;
   party_id: string | null;
   party_name: string | null;
+  party_shop_name?: string | null;
+  supplier_invoice_no?: string | null;
   rep_id: string | null;
   branch_id: string | null;
   cost_center_id: string | null;
@@ -94,6 +96,9 @@ export interface DocRow {
   tax_rate: number;
   tax_kind: string;
   sub_total: number;
+  discount_type?: 'amount' | 'percent' | null;
+  discount_value?: number | null;
+  discount_amount?: number | null;
   tax_amount: number;
   total: number;
   base_total: number;

@@ -18,10 +18,10 @@ import { currencySymbol, type Lang } from '../lib/i18n';
 import { useOrvexNav } from '../lib/navContext';
 
 export const cardCls =
-  'bg-[var(--card)] border border-[var(--bd)]/80 rounded-[var(--r)] shadow-[var(--sh)]';
+  'bg-[var(--card)] border border-[var(--bd)] rounded-2xl shadow-[var(--sh)]';
 
 export const listGroupCls =
-  'bg-[var(--card)] border border-[var(--bd)]/85 rounded-[var(--r)] shadow-[var(--sh)] divide-y divide-[var(--bd)]/75 overflow-hidden';
+  'bg-[var(--card)] border border-[var(--bd)] rounded-2xl shadow-[var(--sh)] divide-y divide-[var(--bd)]/75 overflow-hidden';
 
 export const listRowCls =
   'px-3.5 py-3 min-h-[58px] flex items-center justify-between gap-2.5 text-start transition-colors hover:bg-[var(--surface-2)]/35 active:bg-[var(--surface-2)]/70';
@@ -679,7 +679,7 @@ export function ScreenHeader({
   }
 
   return (
-    <div className={`flex flex-col gap-2 ${hasUnifiedTopBar ? 'mb-1' : 'mb-1.5'}`}>
+    <div className={`flex flex-col gap-2 ${hasUnifiedTopBar ? 'mb-0.5' : 'mb-1.5'}`}>
       {!hasUnifiedTopBar && (
         <div className="min-w-0">
           {showBack && (
@@ -704,12 +704,23 @@ export function ScreenHeader({
             {title}
           </h1>
           {goal && <p className="text-[14px] font-medium text-[var(--mu)] mt-1 leading-[1.5]">{goal}</p>}
+          {actions && <div className="flex flex-wrap items-center gap-2 shrink-0 pt-2">{actions}</div>}
         </div>
       )}
-      {hasUnifiedTopBar && goal && (
-        <p className="text-[14px] font-medium text-[var(--mu)] leading-[1.5] px-0.5">{goal}</p>
+      {hasUnifiedTopBar && (goal || actions) && (
+        <div className="rounded-2xl bg-[var(--card)]/90 border border-[var(--bd)] px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-[var(--shadow-sm)]">
+          {goal && (
+            <p className="text-[12.5px] font-semibold text-[var(--mu)] leading-snug min-w-0 flex-1 tabular-nums">
+              {goal}
+            </p>
+          )}
+          {actions && (
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0 [&>button]:min-h-[40px] [&>button]:px-3.5 [&>button]:py-2 [&>button]:text-[13px] [&>div>button]:min-h-[40px] [&>div>button]:px-3.5 [&>div>button]:py-2 [&>div>button]:text-[13px]">
+              {actions}
+            </div>
+          )}
+        </div>
       )}
-      {actions && <div className="flex flex-wrap items-center gap-2 shrink-0 pt-0.5">{actions}</div>}
     </div>
   );
 }

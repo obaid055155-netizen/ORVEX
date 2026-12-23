@@ -5,6 +5,7 @@ import { AdminOperationsViews } from './components/AdminOperationsViews';
 import { AuthViews } from './components/AuthViews';
 import { CustodyCashExpensesViews } from './components/CustodyCashExpensesViews';
 import { DashboardView, NotificationsCenterView } from './components/DashboardView';
+import { InquiriesView } from './components/InquiriesView';
 import { MobileUtilitiesViews } from './components/MobileUtilitiesViews';
 import { PartiesInventoryViews } from './components/PartiesInventoryViews';
 import { RecurringTransactionsView } from './components/RecurringTransactionsView';
@@ -386,8 +387,7 @@ export default function App() {
       can('ORV-013', 'add') ||
       can('ORV-037', 'add') ||
       can('ORV-098', 'view') ||
-      can('ORV-106', 'view') ||
-      can('ORV-121', 'add');
+      can('ORV-106', 'view');
     const canItems =
       can('ORV-042', 'view') ||
       can('ORV-013', 'add') ||
@@ -789,7 +789,7 @@ export default function App() {
       return <TargetsPerformanceViews ctx={ctx} />;
     }
 
-    if (['ORV-130', 'ORV-131', 'ORV-132'].includes(screen)) {
+    if (['ORV-130', 'ORV-131', 'ORV-132', 'ORV-121', 'ORV-122', 'ORV-123', 'ORV-124', 'ORV-125'].includes(screen)) {
       return <SalesPurchasesViews ctx={{ ...ctx, screen: 'ORV-012' }} />;
     }
     if (screen === 'ORV-081') {
@@ -805,7 +805,7 @@ export default function App() {
     if (num >= 58 && num <= 76) {
       return <CustodyCashExpensesViews ctx={ctx} />;
     }
-    if ((num >= 87 && num <= 105) || (num >= 121 && num <= 129)) {
+    if ((num >= 87 && num <= 105) || (num >= 126 && num <= 129)) {
       return <AccountingReportsViews ctx={ctx} />;
     }
     if (screen === 'ORV-110') {
@@ -816,6 +816,9 @@ export default function App() {
     }
     if (screen === 'ORV-147') {
       return <RecurringTransactionsView ctx={ctx} />;
+    }
+    if (screen === 'ORV-148') {
+      return <InquiriesView ctx={ctx} />;
     }
     return <AdminOperationsViews ctx={ctx} />;
   }

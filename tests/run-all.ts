@@ -22,6 +22,8 @@ async function main() {
     getTrialBalance,
     runAccountingQA,
   } = await import('../server/accounting.js');
+  const { evaluateTargetRecord, getCommissionTiers } = await import('../server/targets.js');
+  const { todayIso } = await import('../server/db.js');
   const { generateZatcaTlv } = await import('../src/shared/zatca.js');
   const { toggleCapabilityInPerms, DEFAULT_ROLE_PERMS } = await import('../src/shared/catalog.js');
 
@@ -632,8 +634,8 @@ async function main() {
       assert.equal(okClose.status, 200);
       assert.equal(typeof okClose.data.dailyClose.cashExpected, 'number');
 
-      // 8d. Signed cashExpected check on Tenant A: 500 cash receipt minus 200 cash expense = 300 expected
-      const todayStr = new Date().toISOString().slice(0, 10);
+      // 8d. Signed cashExpected check on Tenant A: 120 earlier sale + 500 cash receipt minus 200 cash expense = 420 expected
+      const todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Riyadh' }).format(new Date());
       const genRec = await api('/api/docs/post', {
         method: 'POST',
         token: tenantAToken,
@@ -1650,6 +1652,855 @@ async function main() {
       assert.equal(soloReg.status, 201);
       assert.equal(soloReg.data.user.roleKey, 'owner');
       assert.equal(soloReg.data.settings.operationMode, 'solo');
+    });
+
+    // 18. Exact Party Balance Formula: Remaining = Opening + Invoices - Returns - Paid
+    await test('18. Customer & Supplier balance formula (opening, credit, cash, return, linked voucher, negative credit)', async () => {
+      const r2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+
+      // Helper to create an isolated company tenant
+      const reg = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'شركة اختبار المعادلة',
+          email: `formula-${Date.now()}@orvex.test`,
+          password: 'Password123!',
+          accountType: 'company',
+          activityTemplate: 'distribution',
+          openingCash: 20000,
+          taxEnabled: false,
+        },
+      });
+      assert.equal(reg.status, 201);
+      const tok = reg.data.token as string;
+      const tid = reg.data.user.tenantId as string;
+
+      // Create item
+      const itRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: tok,
+        body: { name: 'صنف معادلة', price: 100, cost: 50, stock: 100 },
+      });
+      assert.equal(itRes.status, 200);
+      const itemId = itRes.data.item.id as string;
+
+      // Create supplier & stock via purchases first so inventory is positive
+      const supRes = await api('/api/parties', {
+        method: 'POST',
+        token: tok,
+        body: { type: 'supplier', name: 'مورد المعادلة', phone: '0502223344', opening: 1200 },
+      });
+      assert.equal(supRes.status, 200);
+      const supId = supRes.data.party.id as string;
+
+      // 18a. Supplier with positive opening (1200) + credit purchase (1000) + cash purchase (500) + credit return (200) + linked payment (600)
+      // Expected: opening=1200, invoices=1500, returns=200, paid=1100 (500 cash + 600 payment), remaining=1200+1500-200-1100 = 1400
+      const pCredit = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'purchase', partyId: supId, payMethod: 'credit', taxKind: 'zero', lines: [{ itemId, qty: 20, price: 50, discount: 0 }] },
+      });
+      assert.equal(pCredit.status, 200);
+
+      const pCash = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'purchase', partyId: supId, payMethod: 'cash', taxKind: 'zero', lines: [{ itemId, qty: 10, price: 50, discount: 0 }] },
+      });
+      assert.equal(pCash.status, 200);
+
+      const pRet = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'purchase_return', partyId: supId, payMethod: 'credit', taxKind: 'zero', origDocId: pCredit.data.doc.id, lines: [{ itemId, qty: 4, price: 50, discount: 0 }] },
+      });
+      assert.equal(pRet.status, 200);
+
+      const payLinked = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'payment', partyId: supId, origDocId: pCredit.data.doc.id, amount: 600, payMethod: 'bank' },
+      });
+      assert.equal(payLinked.status, 200);
+
+      const supStmt = await api(`/api/parties/${supId}/statement`, { token: tok });
+      assert.equal(supStmt.status, 200);
+      assert.equal(r2(supStmt.data.summary.opening), 1200);
+      assert.equal(r2(supStmt.data.summary.totalInvoices), 1500);
+      assert.equal(r2(supStmt.data.summary.totalReturns), 200);
+      assert.equal(r2(supStmt.data.summary.totalPaid), 1100);
+      assert.equal(r2(supStmt.data.balance), 1400);
+      assert.equal(
+        r2(supStmt.data.summary.opening + supStmt.data.summary.totalInvoices - supStmt.data.summary.totalReturns - supStmt.data.summary.totalPaid),
+        r2(supStmt.data.balance),
+      );
+
+      // 18b. Default overpayment to supplier is blocked; negative opening produces "لنا عنده" (-200)
+      const payOverBlocked = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'payment', partyId: supId, amount: 1600, payMethod: 'bank' },
+      });
+      assert.equal(payOverBlocked.status, 400, 'Supplier overpayment must be blocked by default');
+
+      const supNegRes = await api('/api/parties', {
+        method: 'POST',
+        token: tok,
+        body: { type: 'supplier', name: 'مورد برصيد لنا عنده', phone: '0502223399', opening: -200 },
+      });
+      assert.equal(supNegRes.status, 200);
+      const supStmtNeg = await api(`/api/parties/${supNegRes.data.party.id}/statement`, { token: tok });
+      assert.equal(r2(supStmtNeg.data.balance), -200, 'Negative supplier opening must produce balance -200 (لنا عنده)');
+      assert.equal(r2(supStmtNeg.data.summary.opening), -200);
+
+      // 18c. Customer with positive opening (500) + credit sale (400) + cash sale (200) + credit return (100) + linked receipt (150)
+      // Expected: invoices=600, returns=100, paid=350 (200 cash + 150 receipt), remaining=500+600-100-350 = 650
+      const cRes = await api('/api/parties', {
+        method: 'POST',
+        token: tok,
+        body: { type: 'customer', name: 'عميل المعادلة', shopName: 'محل المعادلة', phone: '0551112233', opening: 500, creditLimit: 5000 },
+      });
+      assert.equal(cRes.status, 200);
+      const cId = cRes.data.party.id as string;
+
+      const sCredit = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'sale', partyId: cId, payMethod: 'credit', taxKind: 'zero', lines: [{ itemId, qty: 4, price: 100, discount: 0 }] },
+      });
+      assert.equal(sCredit.status, 200);
+
+      const sCash = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'sale', partyId: cId, payMethod: 'cash', taxKind: 'zero', lines: [{ itemId, qty: 2, price: 100, discount: 0 }] },
+      });
+      assert.equal(sCash.status, 200);
+
+      const sRet = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'sale_return', partyId: cId, payMethod: 'credit', taxKind: 'zero', origDocId: sCredit.data.doc.id, lines: [{ itemId, qty: 1, price: 100, discount: 0 }] },
+      });
+      assert.equal(sRet.status, 200);
+
+      const recLinked = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'receipt', partyId: cId, origDocId: sCredit.data.doc.id, amount: 150, payMethod: 'cash' },
+      });
+      assert.equal(recLinked.status, 200);
+
+      const cStmt = await api(`/api/parties/${cId}/statement`, { token: tok });
+      assert.equal(cStmt.status, 200);
+      assert.equal(r2(cStmt.data.summary.opening), 500);
+      assert.equal(r2(cStmt.data.summary.totalInvoices), 600);
+      assert.equal(r2(cStmt.data.summary.totalReturns), 100);
+      assert.equal(r2(cStmt.data.summary.totalPaid), 350);
+      assert.equal(r2(cStmt.data.balance), 650);
+      assert.equal(
+        r2(cStmt.data.summary.opening + cStmt.data.summary.totalInvoices - cStmt.data.summary.totalReturns - cStmt.data.summary.totalPaid),
+        r2(cStmt.data.balance),
+      );
+      const sCreditAfter = db.prepare('SELECT paid, remaining FROM docs WHERE id = ?').get(sCredit.data.doc.id) as { paid: number; remaining: number };
+      assert.equal(r2(sCreditAfter.paid), 150, 'Linked receipt must update customer invoice paid');
+      assert.equal(r2(sCreditAfter.remaining), 250, 'Linked receipt must reduce customer invoice remaining');
+
+      // 18d. Edit customer preserves opening and creditLimit when omitted
+      const cEdit = await api('/api/parties', {
+        method: 'POST',
+        token: tok,
+        body: { id: cId, type: 'customer', name: 'عميل المعادلة المحدث', shopName: 'محل المعادلة', phone: '0551112233' },
+      });
+      assert.equal(cEdit.status, 200);
+      assert.equal(r2(cEdit.data.party.credit_limit), 5000, 'Editing customer without creditLimit must preserve it');
+      assert.equal(r2(cEdit.data.party.opening), 500, 'Editing customer without opening must preserve it');
+
+      // 18e. Advance credit enabled -> overpayment produces negative balance ("له رصيد")
+      const advSet = await api('/api/settings', {
+        method: 'PUT',
+        token: tok,
+        body: { allowAdvanceCredit: true },
+      });
+      assert.equal(advSet.status, 200);
+      const recOver = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'receipt', partyId: cId, amount: 800, payMethod: 'bank' },
+      });
+      assert.equal(recOver.status, 200);
+      const cStmtNeg = await api(`/api/parties/${cId}/statement`, { token: tok });
+      assert.equal(r2(cStmtNeg.data.balance), -150, 'Customer overpayment with allowAdvanceCredit must produce negative balance -150 (له رصيد)');
+      assert.equal(r2(cStmtNeg.data.summary.totalPaid), 1150);
+
+      // 18f. Verify Trial Balance stays balanced for isolated tenant AND demo-co seed satisfies formula
+      assert.equal(getTrialBalance(tid).balanced, true, 'Formula tenant trial balance must stay balanced');
+
+      const demoOwnerSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'owner' } });
+      const demoTok = demoOwnerSw.data.token as string;
+      const demoParties = await api('/api/parties', { token: demoTok });
+      assert.equal(demoParties.status, 200);
+      assert.ok((demoParties.data.parties || []).length >= 3, 'Demo workspace must have seeded customers and suppliers');
+      for (const p of demoParties.data.parties as Array<{ id: string; name: string; balance: number }>) {
+        const st = await api(`/api/parties/${p.id}/statement`, { token: demoTok });
+        assert.equal(st.status, 200);
+        const calc = r2(st.data.summary.opening + st.data.summary.totalInvoices - st.data.summary.totalReturns - st.data.summary.totalPaid);
+        assert.equal(calc, r2(st.data.balance), `Demo party ${p.name} (${p.id}) must satisfy exact balance formula`);
+        assert.equal(r2(p.balance), r2(st.data.balance), `Demo party list balance must match statement balance for ${p.name}`);
+      }
+      assert.equal(getTrialBalance('demo-co').balanced, true, 'Demo trial balance must stay balanced');
+    });
+
+    // 19. Sales & Customers Reorg: Cash credit block, quote zero-impact & conversion, rep doc isolation
+    await test('19. Cash credit block, quote zero stock/GL impact & conversion, and field rep doc isolation', async () => {
+      const reg = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'مالك اختبار المبيعات',
+          email: `sales-reorg-${Date.now()}@orvex.test`,
+          password: 'Password123',
+          accountType: 'company',
+          country: 'SA',
+          currency: 'SAR',
+        },
+      });
+      assert.equal(reg.status, 201);
+      const tok = reg.data.token as string;
+      const tid = reg.data.user.tenantId as string;
+
+      // Setup item with stock
+      const itemRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: tok,
+        body: { name: 'صنف اختبار عرض سعر', unit: 'حبة', price: 100, cost: 60 },
+      });
+      assert.equal(itemRes.status, 200);
+      const itemId = itemRes.data.item.id as string;
+
+      const supRes = await api('/api/parties', {
+        method: 'POST',
+        token: tok,
+        body: { type: 'supplier', name: 'مورد تأسيس', phone: '0500001111' },
+      });
+      assert.equal(supRes.status, 200);
+      const initBuy = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'purchase', partyId: supRes.data.party.id, payMethod: 'cash', taxKind: 'zero', lines: [{ itemId, qty: 20, price: 60, discount: 0 }] },
+      });
+      assert.equal(initBuy.status, 200);
+
+      // 19a. Credit & partial sale on عميل نقدي (no partyId) MUST be blocked with 400
+      const cashCredit = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'sale', partyId: null, payMethod: 'credit', taxKind: 'zero', lines: [{ itemId, qty: 1, price: 100, discount: 0 }] },
+      });
+      assert.equal(cashCredit.status, 400, 'Credit sale on cash customer must be blocked');
+
+      const cashPartial = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'sale', partyId: null, payMethod: 'partial', paid: 20, taxKind: 'zero', lines: [{ itemId, qty: 1, price: 100, discount: 0 }] },
+      });
+      assert.equal(cashPartial.status, 400, 'Partial sale on cash customer must be blocked');
+
+      // Cash sale on عميل نقدي succeeds
+      const cashOk = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'sale', partyId: null, payMethod: 'cash', taxKind: 'zero', lines: [{ itemId, qty: 1, price: 100, discount: 0 }] },
+      });
+      assert.equal(cashOk.status, 200);
+
+      // 19b. Quote has zero stock & GL impact; converting via sale marks quote_status='converted'
+      const custRes = await api('/api/parties', {
+        method: 'POST',
+        token: tok,
+        body: { type: 'customer', name: 'عميل العرض', shopName: 'محل العرض', phone: '0552223344', creditLimit: 5000 },
+      });
+      assert.equal(custRes.status, 200);
+      const custId = custRes.data.party.id as string;
+
+      const stockBefore = (db.prepare('SELECT COALESCE(SUM(qty),0) as q FROM moves WHERE tenant_id = ? AND item_id = ?').get(tid, itemId) as { q: number }).q;
+      const glBefore = (db.prepare('SELECT COUNT(*) as c FROM journals WHERE tenant_id = ?').get(tid) as { c: number }).c;
+
+      const qRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'quote', partyId: custId, taxKind: 'zero', lines: [{ itemId, qty: 3, price: 100, discount: 0 }] },
+      });
+      assert.equal(qRes.status, 200);
+      const quoteId = qRes.data.doc.id as string;
+
+      const stockAfterQ = (db.prepare('SELECT COALESCE(SUM(qty),0) as q FROM moves WHERE tenant_id = ? AND item_id = ?').get(tid, itemId) as { q: number }).q;
+      const glAfterQ = (db.prepare('SELECT COUNT(*) as c FROM journals WHERE tenant_id = ?').get(tid) as { c: number }).c;
+      assert.equal(stockAfterQ, stockBefore, 'Quote must have zero stock impact');
+      assert.equal(glAfterQ, glBefore, 'Quote must have zero GL impact');
+
+      const convRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'sale', partyId: custId, origDocId: quoteId, payMethod: 'cash', taxKind: 'zero', lines: [{ itemId, qty: 3, price: 100, discount: 0 }] },
+      });
+      assert.equal(convRes.status, 200);
+      const qAfterConv = db.prepare('SELECT quote_status FROM docs WHERE id = ?').get(quoteId) as { quote_status: string };
+      assert.equal(qAfterConv.quote_status, 'converted', 'Converted quote must be marked converted');
+
+      // 19c. Field rep doc visibility isolation
+      const repAEmail = `repa-${Date.now()}@orvex.test`;
+      const repBEmail = `repb-${Date.now()}@orvex.test`;
+      const repACreate = await api('/api/hr/users', {
+        method: 'POST',
+        token: tok,
+        body: { name: 'مندوب أ', email: repAEmail, password: 'User@1234', roleId: `${tid}:sales`, isRep: true },
+      });
+      const repBCreate = await api('/api/hr/users', {
+        method: 'POST',
+        token: tok,
+        body: { name: 'مندوب ب', email: repBEmail, password: 'User@1234', roleId: `${tid}:sales`, isRep: true },
+      });
+      assert.equal(repACreate.status, 200);
+      assert.equal(repBCreate.status, 200);
+
+      const repALogin = await api('/api/auth/login', { method: 'POST', body: { email: repAEmail, password: 'User@1234' } });
+      const repBLogin = await api('/api/auth/login', { method: 'POST', body: { email: repBEmail, password: 'User@1234' } });
+      const repATok = repALogin.data.token as string;
+      const repBTok = repBLogin.data.token as string;
+      const repAId = repALogin.data.user.repId as string;
+      const repBId = repBLogin.data.user.repId as string;
+
+      // Assign custA to repA, custB to repB
+      const custARes = await api('/api/parties', {
+        method: 'POST',
+        token: tok,
+        body: { type: 'customer', name: 'عميل أ', shopName: 'محل أ', phone: '0553330001', repId: repAId },
+      });
+      const custBRes = await api('/api/parties', {
+        method: 'POST',
+        token: tok,
+        body: { type: 'customer', name: 'عميل ب', shopName: 'محل ب', phone: '0553330002', repId: repBId },
+      });
+      const custAId = custARes.data.party.id as string;
+      const custBId = custBRes.data.party.id as string;
+
+      // Create a service item so field reps can sell directly without custody stock transfer
+      const svcRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: tok,
+        body: { name: 'خدمة اختبار مندوب', unit: 'خدمة', isService: true, price: 100, cost: 0 },
+      });
+      assert.equal(svcRes.status, 200);
+      const svcId = svcRes.data.item.id as string;
+
+      // Sale for repA's customer, sale for repB's customer, cash sale by repA, cash sale by repB
+      const saleA = await api('/api/docs/post', {
+        method: 'POST',
+        token: repATok,
+        body: { kind: 'sale', partyId: custAId, payMethod: 'cash', taxKind: 'zero', lines: [{ itemId: svcId, qty: 1, price: 100, discount: 0 }] },
+      });
+      const saleB = await api('/api/docs/post', {
+        method: 'POST',
+        token: repBTok,
+        body: { kind: 'sale', partyId: custBId, payMethod: 'cash', taxKind: 'zero', lines: [{ itemId: svcId, qty: 1, price: 100, discount: 0 }] },
+      });
+      const cashA = await api('/api/docs/post', {
+        method: 'POST',
+        token: repATok,
+        body: { kind: 'sale', partyId: null, payMethod: 'cash', taxKind: 'zero', lines: [{ itemId: svcId, qty: 1, price: 100, discount: 0 }] },
+      });
+      const cashB = await api('/api/docs/post', {
+        method: 'POST',
+        token: repBTok,
+        body: { kind: 'sale', partyId: null, payMethod: 'cash', taxKind: 'zero', lines: [{ itemId: svcId, qty: 1, price: 100, discount: 0 }] },
+      });
+      assert.equal(saleA.status, 200, JSON.stringify(saleA.data));
+      assert.equal(saleB.status, 200, JSON.stringify(saleB.data));
+      assert.equal(cashA.status, 200, JSON.stringify(cashA.data));
+      assert.equal(cashB.status, 200, JSON.stringify(cashB.data));
+
+      const repADocs = await api('/api/docs', { token: repATok });
+      assert.equal(repADocs.status, 200);
+      const repADocIds = new Set((repADocs.data.docs || []).map((d: any) => d.id));
+      assert.ok(repADocIds.has(saleA.data.doc.id), 'Rep A must see their customer invoice');
+      assert.ok(repADocIds.has(cashA.data.doc.id), 'Rep A must see their own cash invoice');
+      assert.ok(!repADocIds.has(saleB.data.doc.id), 'Rep A must NOT see Rep B customer invoice');
+      assert.ok(!repADocIds.has(cashB.data.doc.id), 'Rep A must NOT see Rep B cash invoice');
+      assert.ok(!repADocIds.has(cashOk.data.doc.id), 'Rep A must NOT see owner cash invoice');
+
+      assert.equal(getTrialBalance(tid).balanced, true, 'Trial balance must stay balanced');
+    });
+
+    // 20. Purchases Redesign: Cash-supplier credit block, supplierInvoiceNo, cash purchase, credit purchase, purchase return
+    await test('20. Cash purchase, credit purchase, purchase return verify stock, cashbox, supplier balance & trial balance', async () => {
+      const reg = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'مالك اختبار المشتريات',
+          email: `pur-redesign-${Date.now()}@orvex.test`,
+          password: 'Password123',
+          accountType: 'company',
+          country: 'SA',
+          currency: 'SAR',
+        },
+      });
+      assert.equal(reg.status, 201);
+      const tok = reg.data.token as string;
+      const tid = reg.data.user.tenantId as string;
+
+      // Fund cashbox via capital deposit / receipt so cash balance is known
+      const capRec = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'receipt', toAccountId: '3000', amount: 5000, payMethod: 'cash', memo: 'رأس مال اختبار' },
+      });
+      assert.equal(capRec.status, 200);
+
+      const itemRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: tok,
+        body: { name: 'صنف شراء اختبار', unit: 'حبة', price: 150, cost: 100 },
+      });
+      assert.equal(itemRes.status, 200);
+      const itemId = itemRes.data.item.id as string;
+
+      const supRes = await api('/api/parties', {
+        method: 'POST',
+        token: tok,
+        body: { type: 'supplier', name: 'مورد الاختبار', phone: '0509998877', opening: 0 },
+      });
+      assert.equal(supRes.status, 200);
+      const supId = supRes.data.party.id as string;
+
+      const r2 = (n: number) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+      const getStock = () =>
+        (db.prepare('SELECT COALESCE(SUM(qty),0) as q FROM moves WHERE tenant_id = ? AND item_id = ?').get(tid, itemId) as { q: number }).q;
+      const getCash = () => {
+        const js = db.prepare('SELECT lines_json FROM journals WHERE tenant_id = ?').all(tid) as Array<{ lines_json: string }>;
+        let bal = 0;
+        for (const j of js) {
+          const jls = JSON.parse(j.lines_json) as Array<{ acc: string; debit: number; credit: number }>;
+          for (const l of jls) {
+            if (l.acc === `${tid}-1000`) bal += Number(l.debit || 0) - Number(l.credit || 0);
+          }
+        }
+        return r2(bal);
+      };
+
+      const cash0 = getCash();
+      const stock0 = getStock();
+      assert.equal(cash0, 5000);
+      assert.equal(stock0, 0);
+
+      // 20a. Credit purchase on مورد نقدي (no partyId) MUST be blocked with 400
+      const cashSupCredit = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'purchase', partyId: null, payMethod: 'credit', taxKind: 'zero', lines: [{ itemId, qty: 2, price: 100, discount: 0 }] },
+      });
+      assert.equal(cashSupCredit.status, 400, 'Credit purchase on cash supplier must be blocked');
+
+      // 20b. Cash purchase (no partyId, 10 qty x 100 = 1000, zero tax) + supplierInvoiceNo
+      const purCash = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: {
+          kind: 'purchase',
+          partyId: null,
+          payMethod: 'cash',
+          taxKind: 'zero',
+          supplierInvoiceNo: 'SUP-901',
+          lines: [{ itemId, qty: 10, price: 100, discount: 0 }],
+        },
+      });
+      assert.equal(purCash.status, 200, JSON.stringify(purCash.data));
+      assert.equal(purCash.data.doc.supplier_invoice_no, 'SUP-901');
+      assert.equal(getStock(), 10, 'Cash purchase must increase stock by 10');
+      assert.equal(r2(getCash()), 4000, 'Cash purchase must decrease cashbox by 1000');
+
+      // 20c. Credit purchase (registered supplier, 5 qty x 100 = 500, zero tax)
+      const purCredit = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: {
+          kind: 'purchase',
+          partyId: supId,
+          payMethod: 'credit',
+          taxKind: 'zero',
+          supplierInvoiceNo: 'SUP-902',
+          lines: [{ itemId, qty: 5, price: 100, discount: 0 }],
+        },
+      });
+      assert.equal(purCredit.status, 200, JSON.stringify(purCredit.data));
+      assert.equal(getStock(), 15, 'Credit purchase must increase stock to 15');
+      assert.equal(r2(getCash()), 4000, 'Credit purchase must NOT change cashbox');
+      const supStmt1 = await api(`/api/parties/${supId}/statement`, { token: tok });
+      assert.equal(r2(supStmt1.data.balance), 500, 'Supplier balance must be 500 after credit purchase');
+
+      // 20d. Purchase return against credit purchase (2 qty x 100 = 200, zero tax)
+      const purRet = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: {
+          kind: 'purchase_return',
+          partyId: supId,
+          origDocId: purCredit.data.doc.id,
+          payMethod: 'credit',
+          taxKind: 'zero',
+          lines: [{ itemId, qty: 2, price: 100, discount: 0 }],
+        },
+      });
+      assert.equal(purRet.status, 200, JSON.stringify(purRet.data));
+      assert.equal(getStock(), 13, 'Purchase return must decrease stock to 13');
+      assert.equal(r2(getCash()), 4000, 'Credit purchase return must NOT change cashbox');
+      const supStmt2 = await api(`/api/parties/${supId}/statement`, { token: tok });
+      assert.equal(r2(supStmt2.data.balance), 300, 'Supplier balance must drop to 300 after 200 return');
+      assert.equal(getTrialBalance(tid).balanced, true, 'Trial balance must stay balanced after purchases and return');
+    });
+
+    // 21. Discount (10%) + VAT (15%) + Partial Payment + Card (1010) + Partial Return of discounted invoice
+    await test('21. Purchase invoice discount + VAT + partial payment + card (1010) + partial return', async () => {
+      const reg = await api('/api/auth/register', {
+        method: 'POST',
+        body: { companyName: 'متجر خصم المشتريات', name: 'أحمد', email: `pdisc_${Date.now()}@test.local`, password: 'Password123!' },
+      });
+      assert.ok(reg.status === 200 || reg.status === 201, `register failed: ${reg.status}`);
+      const tok = reg.data.token as string;
+      const tid = reg.data.user.tenantId as string;
+
+      // Opening cash (1000) = 5000 and bank (1010) = 3000
+      const cap1 = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'receipt', toAccountId: '3000', amount: 5000, payMethod: 'cash', memo: 'رأس مال نقدي' },
+      });
+      assert.equal(cap1.status, 200);
+      const cap2 = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: { kind: 'receipt', toAccountId: '3000', amount: 3000, payMethod: 'bank', memo: 'رأس مال بنكي' },
+      });
+      assert.equal(cap2.status, 200);
+
+      // Enable VAT 15% exclusive
+      const taxRes = await api('/api/settings', {
+        method: 'PUT',
+        token: tok,
+        body: { taxEnabled: true, taxRate: 15, taxMode: 'exclusive' },
+      });
+      assert.equal(taxRes.status, 200);
+
+      const itemARes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: tok,
+        body: { name: 'صنف أ', price: 150, cost: 0, barcode: `DA-${Date.now()}` },
+      });
+      const itemBRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: tok,
+        body: { name: 'صنف ب', price: 150, cost: 0, barcode: `DB-${Date.now()}` },
+      });
+      assert.equal(itemARes.status, 200);
+      assert.equal(itemBRes.status, 200);
+      const itemAId = itemARes.data.item.id as string;
+      const itemBId = itemBRes.data.item.id as string;
+
+      const supRes = await api('/api/parties', {
+        method: 'POST',
+        token: tok,
+        body: { type: 'supplier', name: 'مورد الخصومات' },
+      });
+      assert.equal(supRes.status, 200);
+      const supId = supRes.data.party.id as string;
+
+      const r2 = (n: number) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+      const getAccBal = (code: string) => {
+        const js = db.prepare('SELECT lines_json FROM journals WHERE tenant_id = ?').all(tid) as Array<{ lines_json: string }>;
+        let bal = 0;
+        for (const j of js) {
+          for (const l of JSON.parse(j.lines_json) as Array<{ acc: string; debit?: number; credit?: number }>) {
+            if (l.acc === `${tid}-${code}`) bal += Number(l.debit || 0) - Number(l.credit || 0);
+          }
+        }
+        return r2(bal);
+      };
+      const getItem = (id: string) =>
+        db.prepare('SELECT cost FROM items WHERE id = ?').get(id) as { cost: number };
+      const getItemQty = (id: string) =>
+        (db.prepare('SELECT COALESCE(SUM(qty),0) as q FROM moves WHERE tenant_id = ? AND item_id = ?').get(tid, id) as { q: number }).q;
+      const formatJournal = (journalId: string) => {
+        const row = db.prepare('SELECT lines_json FROM journals WHERE id = ?').get(journalId) as { lines_json: string };
+        return (JSON.parse(row.lines_json) as Array<{ acc: string; debit?: number; credit?: number }>).map((l) => ({
+          acc: l.acc.replace(`${tid}-`, ''),
+          debit: r2(l.debit || 0),
+          credit: r2(l.credit || 0),
+        }));
+      };
+
+      // 21a. Partial purchase on cash supplier MUST be blocked
+      const blocked = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: {
+          kind: 'purchase',
+          partyId: null,
+          payMethod: 'partial',
+          paid: 500,
+          discountType: 'percent',
+          discountValue: 10,
+          taxKind: 'standard',
+          lines: [{ itemId: itemAId, qty: 6, price: 100, discount: 0 }],
+        },
+      });
+      assert.equal(blocked.status, 400, 'Partial purchase without registered supplier must be blocked');
+
+      // 21b. Purchase: Item A (6 x 100 = 600) + Item B (4 x 100 = 400) = 1000 gross
+      //      Invoice discount: 10% = 100 -> Net sub = 900
+      //      VAT 15% = 135 -> Total = 1035
+      //      Partial payment: paid = 500 (cashbox 1000), remaining = 535 (AP 2000 supplier)
+      const pur = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: {
+          kind: 'purchase',
+          partyId: supId,
+          payMethod: 'partial',
+          paid: 500,
+          discountType: 'percent',
+          discountValue: 10,
+          taxKind: 'standard',
+          supplierInvoiceNo: 'INV-DISC-1',
+          lines: [
+            { itemId: itemAId, qty: 6, price: 100, discount: 0 },
+            { itemId: itemBId, qty: 4, price: 100, discount: 0 },
+          ],
+        },
+      });
+      assert.equal(pur.status, 200, JSON.stringify(pur.data));
+      assert.equal(pur.data.doc.discount_type, 'percent');
+      assert.equal(r2(pur.data.doc.discount_value), 10);
+      assert.equal(r2(pur.data.doc.discount_amount), 100);
+      assert.equal(r2(pur.data.doc.sub_total), 900);
+      assert.equal(r2(pur.data.doc.tax_amount), 135);
+      assert.equal(r2(pur.data.doc.total), 1035);
+      assert.equal(r2(pur.data.doc.paid), 500);
+      assert.equal(r2(pur.data.doc.remaining), 535);
+
+      // Proportional unit costs MUST be 90.00 each (NOT 100/75!)
+      assert.equal(r2(getItem(itemAId).cost), 90, 'Item A unit cost must reflect 10% proportional discount = 90');
+      assert.equal(r2(getItem(itemBId).cost), 90, 'Item B unit cost must reflect 10% proportional discount = 90');
+      assert.equal(getAccBal('1200'), 900, 'Inventory 1200 must be 900');
+      assert.equal(getAccBal('1150'), 135, 'Input VAT 1150 must be 135');
+      assert.equal(getAccBal('1000'), 4500, 'Cashbox 1000 must drop by 500 to 4500');
+      assert.equal(getAccBal('2000'), -535, 'AP 2000 must be credited 535');
+
+      const purJournal = formatJournal(pur.data.doc.journal_id);
+      console.log('TEST21_PUR_JOURNAL:', JSON.stringify(purJournal));
+
+      // 21c. Card payment purchase (no partyId, 2 x 100 = 200 + 30 VAT = 230) -> bank 1010!
+      const purCard = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: {
+          kind: 'purchase',
+          partyId: null,
+          payMethod: 'card',
+          taxKind: 'standard',
+          lines: [{ itemId: itemAId, qty: 2, price: 100, discount: 0 }],
+        },
+      });
+      assert.equal(purCard.status, 200, JSON.stringify(purCard.data));
+      assert.equal(purCard.data.doc.pay_method, 'card');
+      assert.equal(r2(purCard.data.doc.paid), 230);
+      assert.equal(r2(purCard.data.doc.remaining), 0);
+      assert.equal(getAccBal('1010'), 2770, 'Card payment must deduct 230 from bank 1010 (3000 -> 2770)');
+      assert.equal(getAccBal('1000'), 4500, 'Card payment must NOT touch cashbox 1000');
+
+      // Verify weighted average cost of Item A after 6@90 + 2@100 = (540+200)/8 = 92.50
+      assert.equal(r2(getItem(itemAId).cost), 92.5, 'Item A avg cost must be (540+200)/8 = 92.50');
+
+      // 21d. Partial purchase return of discounted invoice: return 4 units of Item B at discounted unit price 90
+      //      Net = 360, VAT 15% = 54, Total = 414 deducted from AP 2000 -> supplier balance = 535 - 414 = 121
+      const purRet = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: {
+          kind: 'purchase_return',
+          partyId: supId,
+          origDocId: pur.data.doc.id,
+          payMethod: 'credit',
+          taxKind: 'standard',
+          lines: [{ itemId: itemBId, qty: 4, price: 90, discount: 0 }],
+        },
+      });
+      assert.equal(purRet.status, 200, JSON.stringify(purRet.data));
+      assert.equal(r2(purRet.data.doc.sub_total), 360);
+      assert.equal(r2(purRet.data.doc.tax_amount), 54);
+      assert.equal(r2(purRet.data.doc.total), 414);
+      assert.equal(getItemQty(itemBId), 0, 'Item B stock must return to 0');
+      assert.equal(r2(getItem(itemBId).cost), 90);
+      assert.equal(getAccBal('1200'), 740, 'Inventory 1200 must be 540 + 200 = 740');
+      assert.equal(getAccBal('1150'), 111, 'Input VAT 1150 must be 135 + 30 - 54 = 111');
+      assert.equal(getAccBal('2000'), -121, 'AP 2000 must drop from 535 to 121');
+      const retJournal = formatJournal(purRet.data.doc.journal_id);
+      console.log('TEST21_RET_JOURNAL:', JSON.stringify(retJournal));
+
+      const supStmt = await api(`/api/parties/${supId}/statement`, { token: tok });
+      assert.equal(r2(supStmt.data.balance), 121, 'Supplier balance must be 121');
+      const tb = getTrialBalance(tid);
+      assert.equal(tb.balanced, true, 'Trial balance must stay balanced');
+      console.log('TEST21_SUMMARY:', JSON.stringify({
+        itemBCostAfterDiscount: 90,
+        itemAAvgCostAfterCardBuy: r2(getItem(itemAId).cost),
+        supplierBalanceAfterReturn: r2(supStmt.data.balance),
+        cash1000: getAccBal('1000'),
+        bank1010: getAccBal('1010'),
+        inv1200: getAccBal('1200'),
+        vat1150: getAccBal('1150'),
+        ap2000: getAccBal('2000'),
+        trialBalanceBalanced: tb.balanced,
+      }));
+    });
+
+    // 22. Audit Regression: Linked receipts must NOT be double-counted in dashboardProjector or targets
+    await test('22. No double-counting of linked receipts in dashboard collectionsTotal & targets collection_amount', async () => {
+      const email = `audit-t22-${Date.now()}@orvex.local`;
+      const reg = await api('/api/auth/register', {
+        method: 'POST',
+        body: { companyName: 'شركة تدقيق التحصيل', name: 'المالك', email, password: 'Password123!' },
+      });
+      assert.equal(reg.status === 200 || reg.status === 201, true, JSON.stringify(reg.data));
+      const tok = reg.data.token as string;
+      const tid = reg.data.user.tenantId as string;
+
+      // Enable allowNegativeStock and disable tax for exact round-number assertions
+      const setRes = await api('/api/settings', {
+        method: 'PUT',
+        token: tok,
+        body: { taxEnabled: false, allowNegativeStock: true },
+      });
+      assert.equal(setRes.status, 200);
+
+      const custRes = await api('/api/parties', {
+        method: 'POST',
+        token: tok,
+        body: { type: 'customer', name: 'عميل التحصيل', phone: '0550001122' },
+      });
+      assert.equal(custRes.status, 200);
+      const custId = custRes.data.party.id as string;
+
+      const itemRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: tok,
+        body: { name: 'صنف تدقيق', price: 100, cost: 50, isService: true },
+      });
+      assert.equal(itemRes.status, 200);
+      const itemId = itemRes.data.item.id as string;
+
+      const today = todayIso();
+
+      // Credit sale: 1000, paid at sale = 0
+      const sale1 = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: {
+          kind: 'sale',
+          date: today,
+          partyId: custId,
+          payMethod: 'credit',
+          taxKind: 'zero',
+          lines: [{ itemId, qty: 10, price: 100, discount: 0 }],
+        },
+      });
+      assert.equal(sale1.status, 200, JSON.stringify(sale1.data));
+
+      // Linked receipt on sale1: 400
+      const rec1 = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: {
+          kind: 'receipt',
+          date: today,
+          partyId: custId,
+          origDocId: sale1.data.doc.id,
+          payMethod: 'cash',
+          amount: 400,
+        },
+      });
+      assert.equal(rec1.status, 200, JSON.stringify(rec1.data));
+
+      // Partial sale: 500, paid at sale = 200
+      const sale2 = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: {
+          kind: 'sale',
+          date: today,
+          partyId: custId,
+          payMethod: 'partial',
+          paid: 200,
+          taxKind: 'zero',
+          lines: [{ itemId, qty: 5, price: 100, discount: 0 }],
+        },
+      });
+      assert.equal(sale2.status, 200, JSON.stringify(sale2.data));
+
+      // Linked receipt on sale2: 100
+      const rec2 = await api('/api/docs/post', {
+        method: 'POST',
+        token: tok,
+        body: {
+          kind: 'receipt',
+          date: today,
+          partyId: custId,
+          origDocId: sale2.data.doc.id,
+          payMethod: 'bank',
+          amount: 100,
+        },
+      });
+      assert.equal(rec2.status, 200, JSON.stringify(rec2.data));
+
+      // True total collected = 400 (rec1) + 200 (sale2 at-sale cash) + 100 (rec2) = 700
+      // (Buggy double-counted value would have been 1200!)
+      const dash = await api(`/api/dashboard?from=${today}&to=${today}`, { token: tok });
+      assert.equal(dash.status, 200);
+      assert.equal(
+        Number(dash.data.metrics?.collectionsTotal),
+        700,
+        `Dashboard collectionsTotal must be 700 (no double-count), got ${dash.data.metrics?.collectionsTotal}`,
+      );
+
+      const tenantRow = db.prepare('SELECT settings_json FROM tenants WHERE id = ?').get(tid) as { settings_json: string };
+      const settings = JSON.parse(tenantRow.settings_json);
+      const evalRes = evaluateTargetRecord(
+        tid,
+        {
+          id: 't22-col',
+          scope_type: 'team',
+          rep_id: null,
+          branch_id: null,
+          period_type: 'monthly',
+          metric_type: 'collection_amount',
+          period_key: today.slice(0, 7),
+          start_date: today,
+          end_date: today,
+          target_value: 1000,
+          commission_rate: 0,
+          return_policy: 'net_ex_tax',
+          notes: '',
+        },
+        settings,
+        getCommissionTiers(tid),
+        today,
+      );
+      assert.equal(
+        evalRes.achievedValue,
+        700,
+        `Target collection_amount must be 700 (no double-count), got ${evalRes.achievedValue}`,
+      );
+
+      const tb = getTrialBalance(tid);
+      assert.equal(tb.balanced, true, 'Trial balance must remain balanced');
     });
 
     console.log(`\nALL TESTS PASSED (${passed}/${passed})`);

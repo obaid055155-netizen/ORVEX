@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronLeft, ChevronRight, Grid2X2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Grid2X2 } from 'lucide-react';
 import type { AppCtx } from '../lib/appTypes';
 import {
   findGroupForScreen,
@@ -11,13 +11,13 @@ import {
 } from '../lib/moduleGroups';
 import { BottomSheet } from './UiPrimitives';
 
-const TONE_CLASS: Record<NavTone, string> = {
-  pri: 'bg-[var(--primary-soft)] text-[var(--pri)]',
-  emerald: 'bg-[var(--success-soft)] text-[var(--income)]',
-  gold: 'bg-[var(--gold-soft)] text-[var(--gold)]',
-  teal: 'bg-[var(--primary-soft)] text-[var(--pri)]',
-  debt: 'bg-[var(--expense-soft)] text-[var(--expense)]',
-  neutral: 'bg-[var(--surface-2)] text-[var(--tx)]/80',
+const TONE_VAR: Record<NavTone, string> = {
+  pri: '--pri',
+  emerald: '--ok',
+  gold: '--wa',
+  teal: '--pri',
+  debt: '--er',
+  neutral: '--info',
 };
 
 interface ModuleInternalNavProps {
@@ -25,9 +25,9 @@ interface ModuleInternalNavProps {
   moduleId: ModuleGroupId;
   activeScreen: string;
   /**
-   * hub    → render ALL logical groups immediately as 2-col grids (Accounting, Reports, Settings, Notifications).
-   * inline → render the primary group as a compact 2-col grid + collapsible toggle for remaining groups.
-   * strip  → compact single-row bar on sub-screens that opens a grouped 2-col BottomSheet navigator.
+   * hub    → render ALL logical groups immediately as uniform 2-col rounded-2xl cards (Accounting, Reports, Settings, Notifications).
+   * inline → render a sleek single-row horizontal rail for primary tabs + "الكل" BottomSheet trigger (keeps records above the fold).
+   * strip  → compact single-row bar on deep sub-screens that opens a grouped 2-col BottomSheet navigator.
    */
   mode?: 'hub' | 'inline' | 'strip';
   /** Optional live counters/labels per screen code (e.g. `{ 'ORV-092': 'متوازن ومطابق' }`) */
@@ -46,7 +46,6 @@ export function ModuleInternalNav({
   headingAr,
   headingEn,
 }: ModuleInternalNavProps) {
-  const [expanded, setExpanded] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const config = MODULE_NAV_CONFIGS[moduleId];
   const isAr = ctx.lang === 'ar';
@@ -69,17 +68,15 @@ export function ModuleInternalNav({
 
   const primaryGroup =
     visibleGroups.find((g) => g.id === config.primaryGroupId) || visibleGroups[0];
-  const secondaryGroups = visibleGroups.filter((g) => g.id !== primaryGroup.id);
-  const secondaryCount = secondaryGroups.reduce((acc, g) => acc + g.items.length, 0);
+  const totalCount = visibleGroups.reduce((acc, g) => acc + g.items.length, 0);
+  const secondaryCount = Math.max(0, totalCount - primaryGroup.items.length);
 
-  const renderTile = (item: ModuleNavItem, isOddLast: boolean, inSheet = false) => {
+  const renderTile = (item: ModuleNavItem, inSheet = false) => {
     const Icon = item.icon;
     const active = item.code === activeScreen;
     const meta = metaByCode?.[item.code];
     const hasMeta = meta !== undefined && meta !== null && String(meta).trim() !== '';
-    const toneCls = active
-      ? 'bg-[var(--pri)] text-[var(--onpri)]'
-      : TONE_CLASS[item.tone || 'pri'];
+    const tintVar = TONE_VAR[item.tone || 'pri'];
     const subText = hasMeta ? String(meta) : isAr ? item.descAr : undefined;
 
     return (
@@ -92,96 +89,79 @@ export function ModuleInternalNav({
           ctx.go(item.code);
         }}
         aria-current={active ? 'page' : undefined}
-        className={`rounded-[14px] border p-2.5 text-start cursor-pointer transition-all active:scale-[0.98] min-w-0 ${
+        className={`rounded-2xl border px-3 py-3 text-start flex flex-col justify-between gap-2.5 min-h-[104px] min-w-0 cursor-pointer select-none transition-all active:scale-[0.98] ${
           active
-            ? 'bg-[var(--primary-soft)]/70 border-[var(--pri)] ring-1 ring-[var(--pri)]/25 shadow-[var(--shadow-sm)]'
-            : 'bg-[var(--card)] border-[var(--bd)] shadow-[var(--shadow-sm)] hover:border-[var(--pri)]/45 active:border-[var(--pri)]'
-        } ${
-          isOddLast
-            ? 'col-span-2 flex items-center justify-between gap-2.5 min-h-[56px]'
-            : mode === 'hub' || inSheet
-              ? 'flex flex-col justify-between gap-2 min-h-[82px]'
-              : 'flex items-center gap-2 min-h-[56px]'
+            ? 'bg-[var(--primary-soft)]/60 border-[var(--pri)] ring-1 ring-[var(--pri)]/25 shadow-[var(--sh)]'
+            : 'bg-[var(--card)] border-[var(--bd)] shadow-[var(--sh)] hover:border-[var(--pri)]/45 active:border-[var(--pri)]'
         }`}
       >
-        {isOddLast ? (
-          <>
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
-              <span className={`w-9 h-9 rounded-[11px] inline-flex items-center justify-center shrink-0 ${toneCls}`}>
-                <Icon className="w-[18px] h-[18px]" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className={`text-[13.5px] font-extrabold leading-snug truncate ${active ? 'text-[var(--pri)]' : 'text-[var(--tx)]'}`}>
-                  {isAr ? item.labelAr : item.labelEn}
-                </div>
-                {subText && (
-                  <div className="text-[11.5px] font-semibold text-[var(--mu)] tabular-nums truncate mt-0.5">
-                    {subText}
-                  </div>
-                )}
-              </div>
+        <div className="flex items-start justify-between gap-2 w-full">
+          <span
+            style={
+              active
+                ? undefined
+                : {
+                    backgroundColor: `color-mix(in srgb, var(${tintVar}) 15%, var(--surface-2))`,
+                    color: `var(${tintVar})`,
+                  }
+            }
+            className={`w-9 h-9 rounded-xl border inline-flex items-center justify-center shrink-0 ${
+              active
+                ? 'bg-[var(--pri)] text-[var(--onpri)] border-[var(--pri)]'
+                : 'border-[var(--bd)]/60'
+            }`}
+          >
+            <Icon className="w-[18px] h-[18px]" />
+          </span>
+          <DirChevron className={`w-4 h-4 shrink-0 mt-1 ${active ? 'text-[var(--pri)]' : 'text-[var(--mu)]/70'}`} />
+        </div>
+
+        <div className="min-w-0 w-full">
+          <div className={`text-[13.5px] font-extrabold leading-[1.3] truncate ${active ? 'text-[var(--pri)]' : 'text-[var(--tx)]'}`}>
+            {isAr ? item.labelAr : item.labelEn}
+          </div>
+          {subText && (
+            <div className={`text-[11.5px] font-medium tabular-nums truncate mt-0.5 leading-[1.35] ${hasMeta ? 'text-[var(--pri)] font-semibold' : 'text-[var(--mu)]'}`}>
+              {subText}
             </div>
-            <DirChevron className={`w-4 h-4 shrink-0 ${active ? 'text-[var(--pri)]' : 'text-[var(--mu)]'}`} />
-          </>
-        ) : mode === 'hub' || inSheet ? (
-          <>
-            <div className="flex items-center justify-between gap-2 w-full">
-              <span className={`w-9 h-9 rounded-[11px] inline-flex items-center justify-center shrink-0 ${toneCls}`}>
-                <Icon className="w-[18px] h-[18px]" />
-              </span>
-              <DirChevron className={`w-4 h-4 shrink-0 ${active ? 'text-[var(--pri)]' : 'text-[var(--mu)]'}`} />
-            </div>
-            <div className="min-w-0 w-full">
-              <div className={`text-[13.5px] font-extrabold leading-snug line-clamp-1 ${active ? 'text-[var(--pri)]' : 'text-[var(--tx)]'}`}>
-                {isAr ? item.labelAr : item.labelEn}
-              </div>
-              {subText && (
-                <div className={`text-[11.5px] font-semibold tabular-nums truncate mt-0.5 ${hasMeta && !item.descAr ? 'text-[var(--pri)]' : 'text-[var(--mu)]'}`}>
-                  {subText}
-                </div>
-              )}
-            </div>
-          </>
-        ) : (
-          <>
-            <span className={`w-9 h-9 rounded-[11px] inline-flex items-center justify-center shrink-0 ${toneCls}`}>
-              <Icon className="w-[18px] h-[18px]" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className={`text-[13px] font-extrabold leading-tight line-clamp-2 ${active ? 'text-[var(--pri)]' : 'text-[var(--tx)]'}`}>
-                {isAr ? item.labelAr : item.labelEn}
-              </div>
-              {hasMeta && (
-                <div className="text-[11px] font-bold text-[var(--pri)] tabular-nums truncate mt-0.5">
-                  {String(meta)}
-                </div>
-              )}
-            </div>
-          </>
-        )}
+          )}
+        </div>
       </button>
     );
   };
 
   const renderGroup = (group: ModuleNavGroup, showTitle: boolean, inSheet = false) => (
-    <div key={group.id} className="space-y-1.5" data-testid={`nav-group-${moduleId}-${group.id}`}>
+    <div key={group.id} className="space-y-2" data-testid={`nav-group-${moduleId}-${group.id}`}>
       {showTitle && (
-        <div className="flex items-center justify-between px-1">
-          <span className="text-[12.5px] font-extrabold text-[var(--mu)]">
+        <div className="flex items-center justify-between px-0.5">
+          <span className="text-[13.5px] font-extrabold text-[var(--tx)]">
             {isAr ? group.labelAr : group.labelEn}
           </span>
-          <span className="text-[11px] font-bold text-[var(--mu)] tabular-nums">{group.items.length}</span>
+          <span className="text-[11.5px] font-bold text-[var(--mu)] tabular-nums">
+            {group.items.length} {isAr ? 'أقسام' : 'items'}
+          </span>
         </div>
       )}
-      <div className="grid grid-cols-2 gap-2">
-        {group.items.map((item, idx) =>
-          renderTile(item, group.items.length % 2 === 1 && idx === group.items.length - 1, inSheet),
-        )}
+      <div className="grid grid-cols-2 gap-2.5">
+        {group.items.map((item) => renderTile(item, inSheet))}
       </div>
     </div>
   );
 
-  // Compact sub-screen navigation strip + BottomSheet switcher
+  const allSectionsSheet = (
+    <BottomSheet
+      open={sheetOpen}
+      onClose={() => setSheetOpen(false)}
+      title={isAr ? config.titleAr : config.titleEn}
+      subtitle={isAr ? `${totalCount} قسماً مرتباً في مجموعات` : `${totalCount} organized sections`}
+    >
+      <div className="space-y-4">
+        {visibleGroups.map((g) => renderGroup(g, true, true))}
+      </div>
+    </BottomSheet>
+  );
+
+  // Compact sub-screen navigation bar + BottomSheet switcher
   if (mode === 'strip') {
     const matched = findGroupForScreen(moduleId, activeScreen);
     const activeLabel = matched.item
@@ -200,7 +180,7 @@ export function ModuleInternalNav({
     return (
       <>
         <div
-          className="no-print flex items-center justify-between gap-2 px-3 py-2 rounded-[14px] bg-[var(--card)] border border-[var(--bd)] shadow-[var(--shadow-sm)]"
+          className="no-print flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-[var(--card)] border border-[var(--bd)] shadow-[var(--shadow-sm)]"
           data-testid={`module-internal-nav-${moduleId}`}
         >
           <div className="min-w-0 flex-1">
@@ -216,91 +196,105 @@ export function ModuleInternalNav({
           <button
             type="button"
             onClick={() => setSheetOpen(true)}
-            className="inline-flex items-center gap-1.5 h-[36px] px-3 rounded-[10px] bg-[var(--primary-soft)] text-[var(--pri)] text-[12.5px] font-extrabold shrink-0 cursor-pointer active:scale-95 transition-all"
+            className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl bg-[var(--primary-soft)] text-[var(--pri)] text-[12.5px] font-extrabold shrink-0 cursor-pointer active:scale-95 transition-all"
           >
             <Grid2X2 className="w-4 h-4" />
-            <span>{isAr ? 'أقسام القسم' : 'Sections'}</span>
+            <span>{isAr ? `أقسام القسم (${totalCount})` : `Sections (${totalCount})`}</span>
           </button>
         </div>
-
-        <BottomSheet
-          open={sheetOpen}
-          onClose={() => setSheetOpen(false)}
-          title={isAr ? config.titleAr : config.titleEn}
-          subtitle={isAr ? 'أقسام ومهام مرتبة في مجموعات' : 'Organized module sections'}
-        >
-          <div className="space-y-3.5">
-            {visibleGroups.map((g) => renderGroup(g, true, true))}
-          </div>
-        </BottomSheet>
+        {allSectionsSheet}
       </>
     );
   }
 
-  // Full grouped hub mode (Accounting, Reports, Settings, Notifications)
+  // Full grouped hub mode (Accounting, Reports, Settings, Notifications) — unified with Home 2-col card aesthetic
   if (mode === 'hub') {
     return (
       <section
-        className="no-print space-y-3"
+        className="no-print space-y-3.5"
         data-testid={`module-internal-nav-${moduleId}`}
       >
         {(headingAr || headingEn) && (
-          <div className="flex items-center justify-between px-1">
-            <h3 className="text-[14px] font-extrabold text-[var(--tx)]">
+          <div className="flex items-center justify-between px-0.5">
+            <h3 className="text-[16px] font-extrabold text-[var(--tx)]">
               {isAr ? headingAr : headingEn}
             </h3>
-            <span className="text-[11.5px] font-bold text-[var(--mu)] tabular-nums">
-              {visibleGroups.reduce((s, g) => s + g.items.length, 0)} {isAr ? 'قسم' : 'items'}
+            <span className="text-[12px] font-bold text-[var(--mu)] tabular-nums">
+              {totalCount} {isAr ? 'أقسام' : 'items'}
             </span>
           </div>
         )}
-        <div className="space-y-3">
+        <div className="space-y-4">
           {visibleGroups.map((g) => renderGroup(g, true, false))}
         </div>
       </section>
     );
   }
 
-  // Default inline mode: primary group immediately visible as 2-col grid + expandable secondary groups
+  // Compact horizontal scrollable rail + "الأقسام" sheet trigger (keeps KPIs & records right above the fold)
   return (
     <section
-      className="no-print space-y-2"
+      className="no-print"
       data-testid={`module-internal-nav-${moduleId}`}
     >
-      {renderGroup(primaryGroup, true, false)}
+      <div
+        className="flex items-center gap-1.5"
+        data-testid={`nav-group-${moduleId}-${primaryGroup.id}`}
+      >
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 min-w-0 flex-1">
+          {primaryGroup.items.map((item) => {
+            const Icon = item.icon;
+            const active = item.code === activeScreen;
+            const tintVar = TONE_VAR[item.tone || 'pri'];
+            const meta = metaByCode?.[item.code];
+            const countNum = meta !== undefined && meta !== null ? String(meta).match(/^\d+/)?.[0] : undefined;
 
-      {secondaryGroups.length > 0 && (
-        <div className="space-y-2">
+            return (
+              <button
+                key={`${item.code}-${item.labelAr}`}
+                type="button"
+                data-testid={`nav-tile-${moduleId}-${item.code}`}
+                onClick={() => ctx.go(item.code)}
+                aria-current={active ? 'page' : undefined}
+                className={`inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl border text-[12.5px] whitespace-nowrap shrink-0 cursor-pointer transition-all active:scale-95 ${
+                  active
+                    ? 'bg-[var(--primary-soft)] border-[var(--pri)] text-[var(--pri)] font-extrabold shadow-[var(--shadow-sm)]'
+                    : 'bg-[var(--card)] border-[var(--bd)] text-[var(--tx)]/85 font-bold hover:border-[var(--pri)]/45'
+                }`}
+              >
+                <span
+                  style={active ? undefined : { color: `var(${tintVar})` }}
+                  className="inline-flex items-center justify-center shrink-0"
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                </span>
+                <span>{isAr ? item.labelAr : item.labelEn}</span>
+                {countNum !== undefined && (
+                  <span className={`text-[11px] tabular-nums font-extrabold ${active ? 'text-[var(--pri)]' : 'text-[var(--mu)]'}`}>
+                    ({countNum})
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {(secondaryCount > 0 || visibleGroups.length > 1) && (
           <button
             type="button"
             data-testid={`nav-toggle-${moduleId}`}
-            onClick={() => setExpanded((v) => !v)}
-            className="w-full h-[40px] px-3 rounded-[12px] bg-[var(--surface-2)] border border-[var(--bd)] flex items-center justify-between text-[12.5px] font-extrabold text-[var(--tx)] hover:border-[var(--pri)]/45 active:scale-[0.99] transition-all cursor-pointer"
+            onClick={() => setSheetOpen(true)}
+            aria-label={isAr ? 'عرض جميع أقسام القسم' : 'Show all module sections'}
+            className="inline-flex items-center gap-1 min-h-[40px] px-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] hover:border-[var(--pri)]/45 active:scale-95 text-[12px] font-extrabold whitespace-nowrap shrink-0 cursor-pointer transition-all"
           >
-            <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
-              <Grid2X2 className="w-4 h-4 text-[var(--pri)] shrink-0" />
-              <span className="truncate">
-                {expanded
-                  ? isAr
-                    ? 'إخفاء الأقسام الإضافية والمتقدمة'
-                    : 'Hide extra & advanced sections'
-                  : isAr
-                    ? `أقسام إضافية ومتقدمة (${secondaryCount})`
-                    : `Extra & advanced sections (${secondaryCount})`}
-              </span>
-            </span>
-            <ChevronDown
-              className={`w-4 h-4 text-[var(--mu)] shrink-0 transition-transform duration-150 ${expanded ? 'rotate-180' : ''}`}
-            />
+            <Grid2X2 className="w-3.5 h-3.5 text-[var(--pri)] shrink-0" />
+            <span>{isAr ? 'الكل' : 'All'}</span>
+            <span className="text-[11px] font-bold text-[var(--pri)] tabular-nums">({totalCount})</span>
           </button>
+        )}
+      </div>
 
-          {expanded && (
-            <div className="space-y-3 pt-0.5">
-              {secondaryGroups.map((g) => renderGroup(g, true, false))}
-            </div>
-          )}
-        </div>
-      )}
+      {allSectionsSheet}
     </section>
   );
 }

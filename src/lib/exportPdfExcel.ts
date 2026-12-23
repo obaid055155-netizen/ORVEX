@@ -2,7 +2,7 @@ import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
 import * as XLSX from 'xlsx';
 import type { DocRow, PartyRow } from './appTypes';
-import { formatDateAr, formatMoney, formatNum, labelKind, tafqeetArabic, type Lang } from './i18n';
+import { formatDateAr, formatMoney, formatNum, getLocalToday, labelKind, labelPayMethod, tafqeetArabic, type Lang } from './i18n';
 import type { TenantSettings } from '../shared/types';
 import { generateZatcaTlv } from '../shared/zatca';
 
@@ -210,7 +210,7 @@ export async function exportReportTablePDF(options: {
     ctx.fillStyle = palette.muted;
     ctx.font = '400 16px "IBM Plex Sans Arabic", sans-serif';
     const meta = [
-      `تاريخ التصدير: ${formatDateAr(new Date().toISOString().slice(0, 10), options.lang || 'ar')}`,
+      `تاريخ التصدير: ${formatDateAr(getLocalToday(), options.lang || 'ar')}`,
       options.taxNo ? `الرقم الضريبي: ${options.taxNo}` : '',
     ]
       .filter(Boolean)
@@ -439,9 +439,11 @@ export async function exportInvoicePDF(options: {
   ctx.textAlign = 'left';
   ctx.fillStyle = palette.muted;
   ctx.font = '600 16px "IBM Plex Sans Arabic", sans-serif';
-  ctx.fillText(`طريقة الدفع: ${doc.pay_method === 'credit' ? 'آجل' : doc.pay_method === 'bank' ? 'تحويل / شبكة' : 'نقدي'}`, marginX + 18, y + 16);
+  ctx.fillText(`طريقة الدفع: ${labelPayMethod(doc.pay_method)}`, marginX + 18, y + 16);
   ctx.fillText(`الحالة: ${doc.status === 'voided' ? 'ملغاة' : doc.status === 'draft' ? 'مسودة' : 'مرحلة'}`, marginX + 18, y + 48);
-  if (doc.due_date) {
+  if (isPurchaseDoc && doc.supplier_invoice_no) {
+    ctx.fillText(`فاتورة المورد: ${doc.supplier_invoice_no}`, marginX + 18, y + 80);
+  } else if (doc.due_date) {
     ctx.fillText(`الاستحقاق: ${formatDateAr(doc.due_date, lang)}`, marginX + 18, y + 80);
   }
 
@@ -527,13 +529,29 @@ export async function exportInvoicePDF(options: {
 
   const totW = 540;
   const totX = W - marginX - totW;
-  const summaryRows = [
-    { label: 'المجموع الفرعي', val: formatMoney(doc.sub_total, curr, lang), bold: false },
-    { label: `الضريبة (${formatNum(doc.tax_rate || 0, 0)}%)`, val: formatMoney(doc.tax_amount, curr, lang), bold: false },
-    { label: 'الإجمالي النهائي', val: formatMoney(doc.total, curr, lang), bold: true },
-    { label: 'المدفوع', val: formatMoney(doc.paid, curr, lang), bold: false },
-    { label: 'المتبقي', val: formatMoney(doc.remaining, curr, lang), bold: true },
-  ];
+  const invDiscount = Number(doc.discount_amount || 0);
+  const discLabel =
+    doc.discount_type === 'percent' && Number(doc.discount_value || 0) > 0
+      ? `الخصم (${formatNum(doc.discount_value || 0, 2)}%)`
+      : 'الخصم';
+  const summaryRows =
+    invDiscount > 0
+      ? [
+          { label: 'المجموع قبل الخصم', val: formatMoney(Number(doc.sub_total || 0) + invDiscount, curr, lang), bold: false },
+          { label: discLabel, val: `-${formatMoney(invDiscount, curr, lang)}`, bold: false },
+          { label: 'الصافي بعد الخصم', val: formatMoney(doc.sub_total, curr, lang), bold: false },
+          { label: `الضريبة (${formatNum(doc.tax_rate || 0, 0)}%)`, val: formatMoney(doc.tax_amount, curr, lang), bold: false },
+          { label: 'الإجمالي النهائي', val: formatMoney(doc.total, curr, lang), bold: true },
+          { label: 'المدفوع', val: formatMoney(doc.paid, curr, lang), bold: false },
+          { label: 'المتبقي', val: formatMoney(doc.remaining, curr, lang), bold: true },
+        ]
+      : [
+          { label: 'المجموع الفرعي', val: formatMoney(doc.sub_total, curr, lang), bold: false },
+          { label: `الضريبة (${formatNum(doc.tax_rate || 0, 0)}%)`, val: formatMoney(doc.tax_amount, curr, lang), bold: false },
+          { label: 'الإجمالي النهائي', val: formatMoney(doc.total, curr, lang), bold: true },
+          { label: 'المدفوع', val: formatMoney(doc.paid, curr, lang), bold: false },
+          { label: 'المتبقي', val: formatMoney(doc.remaining, curr, lang), bold: true },
+        ];
 
   summaryRows.forEach((r, idx) => {
     const ry = y + idx * 38;

@@ -2,24 +2,34 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Calculator,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
+  Clock,
+  Edit3,
+  FileText,
   Grid2x2,
   MapPin,
   Menu,
+  MessageCircle,
   MessageSquareText,
   Minus,
   Plus,
+  Printer,
   ScanBarcode,
   Search,
+  Send,
+  Tag,
   Trash2,
   User,
   Wallet,
   X,
   XCircle,
 } from 'lucide-react';
-import type { AppCtx, ItemRow } from '../lib/appTypes';
-import { formatMoney, formatNum, tafqeetArabic } from '../lib/i18n';
+import type { AppCtx, DocRow, ItemRow } from '../lib/appTypes';
+import { formatDateAr, formatMoney, formatNum, getLocalDateOffset, tafqeetArabic } from '../lib/i18n';
+import { exportInvoicePDF } from '../lib/exportPdfExcel';
+import { buildInvoiceWhatsAppText } from '../lib/whatsapp';
 import { BarcodeScannerSheet } from './BarcodeScannerSheet';
 
 export interface SalesDraftLine {
@@ -63,6 +73,8 @@ interface SalesInvoiceScreenProps {
   setLines: React.Dispatch<React.SetStateAction<SalesDraftLine[]>>;
   editingDraftId: string | null;
   setEditingDraftId: React.Dispatch<React.SetStateAction<string | null>>;
+  origDocId?: string;
+  setOrigDocId?: React.Dispatch<React.SetStateAction<string>>;
   submitting: boolean;
   setSubmitting: React.Dispatch<React.SetStateAction<boolean>>;
 }
@@ -105,6 +117,8 @@ export function SalesInvoiceScreen({
   setLines,
   editingDraftId,
   setEditingDraftId,
+  origDocId,
+  setOrigDocId,
   submitting,
   setSubmitting,
 }: SalesInvoiceScreenProps) {
@@ -150,6 +164,38 @@ export function SalesInvoiceScreen({
   const [editDiscInput, setEditDiscInput] = useState<string>('0');
   const [editNote, setEditNote] = useState<string>('');
   const [noteCamOpen, setNoteCamOpen] = useState(false);
+
+  // Sales-only clean utilities: pending drafts sheet, quick price check, post-save modal
+  const [draftsOpen, setDraftsOpen] = useState(false);
+  const [confirmDeleteDraft, setConfirmDeleteDraft] = useState<DocRow | null>(null);
+  const [priceCheckOpen, setPriceCheckOpen] = useState(false);
+  const [priceCheckQuery, setPriceCheckQuery] = useState('');
+  const [priceCheckCamOpen, setPriceCheckCamOpen] = useState(false);
+  const [savedDoc, setSavedDoc] = useState<DocRow | null>(null);
+  const [savedKindLabel, setSavedKindLabel] = useState<string>('فاتورة مبيعات');
+
+  const pendingSalesDrafts = useMemo(
+    () =>
+      ctx.docs.filter((d) =>
+        isPurchase
+          ? d.kind === 'purchase' && d.status === 'draft'
+          : ['sale', 'pos'].includes(d.kind) && d.status === 'draft',
+      ),
+    [ctx.docs, isPurchase],
+  );
+
+  const priceCheckMatches = useMemo(() => {
+    const q = priceCheckQuery.trim().toLowerCase();
+    if (!q) return ctx.items.slice(0, 12);
+    return ctx.items
+      .filter(
+        (it) =>
+          (it.name || '').toLowerCase().includes(q) ||
+          (it.barcode || '').toLowerCase().includes(q) ||
+          (it.sku || '').toLowerCase().includes(q),
+      )
+      .slice(0, 20);
+  }, [ctx.items, priceCheckQuery]);
 
   const parties = useMemo(
     () => ctx.parties.filter((p) => p.type === (isPurchase ? 'supplier' : 'customer')),
@@ -694,20 +740,25 @@ export function SalesInvoiceScreen({
           taxMode,
           taxKind,
           memo: finalMemo,
-          expiresAt: isQuoteOrOrder ? new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10) : undefined,
+          origDocId: origDocId || null,
+          expiresAt: isQuoteOrOrder ? getLocalDateOffset(14) : undefined,
           lines: enrichedLines,
         },
         `${actionLabel} (${formatMoney(finalTotal, currency, ctx.lang)})`,
       );
       setCheckoutOpen(false);
       setEditingDraftId(null);
+      setOrigDocId?.('');
       setLines([]);
       setMemo('');
       setPartyId('');
       setCustomerSearch('');
       setInvDiscountInput('0');
-      const docObj = res.doc as { id?: string } | undefined;
-      if (docObj?.id) {
+      const docObj = res.doc as DocRow | undefined;
+      if (!isPurchase && docObj?.id) {
+        setSavedKindLabel(isQuoteOrOrder ? 'عرض سعر' : 'فاتورة مبيعات');
+        setSavedDoc({ ...docObj, lines_json: docObj.lines_json || JSON.stringify(enrichedLines) });
+      } else if (docObj?.id) {
         ctx.go('ORV-016', { docId: docObj.id });
       } else {
         ctx.go(isQuoteOrOrder ? (isPurchase ? 'ORV-041' : 'ORV-019') : isPurchase ? 'ORV-036' : 'ORV-012');
@@ -717,6 +768,163 @@ export function SalesInvoiceScreen({
     } finally {
       setSubmitting(false);
     }
+  }
+
+  async function handleSaveAsDraft() {
+    if (lines.length === 0) {
+      ctx.notify('أضف صنفاً واحداً على الأقل لحفظ الفاتورة كمعلقة.', 'warn');
+      return;
+    }
+    const enrichedLines = lines.map((l) => {
+      const it = ctx.items.find((x) => x.id === l.itemId);
+      const resolvedName = l.name || l.itemName || it?.name || l.itemId || 'صنف';
+      const lineTotal = Math.max(0, Number(l.qty || 0) * Number(l.price || 0) - Number(l.discount || 0));
+      return { ...l, name: resolvedName, itemName: resolvedName, barcode: l.barcode || it?.barcode || '', total: lineTotal };
+    });
+    setSubmitting(true);
+    try {
+      await ctx.saveDraft(
+        {
+          kind: isPurchase ? 'purchase' : 'sale',
+          date: docDate,
+          partyId: partyId || null,
+          repId: repId || null,
+          payMethod,
+          currency,
+          exchangeRate,
+          taxMode,
+          taxKind,
+          memo,
+          lines: enrichedLines,
+        },
+        editingDraftId || undefined,
+      );
+      setCheckoutOpen(false);
+      setEditingDraftId(null);
+      setOrigDocId?.('');
+      setLines([]);
+      setMemo('');
+      setPartyId('');
+      setCustomerSearch('');
+      setInvDiscountInput('0');
+      ctx.notify('تم حفظ الفاتورة في المعلقة بنجاح', 'ok');
+    } catch (err) {
+      ctx.notify(err instanceof Error ? err.message : 'فشل حفظ المسودة', 'err');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleQuickQuoteSave() {
+    if (lines.length === 0) {
+      ctx.notify('أضف صنفاً واحداً على الأقل لحفظ عرض السعر.', 'warn');
+      return;
+    }
+    const enrichedLines = lines.map((l) => {
+      const it = ctx.items.find((x) => x.id === l.itemId);
+      const resolvedName = l.name || l.itemName || it?.name || l.itemId || 'صنف';
+      const lineTotal = Math.max(0, Number(l.qty || 0) * Number(l.price || 0) - Number(l.discount || 0));
+      return { ...l, name: resolvedName, itemName: resolvedName, barcode: l.barcode || it?.barcode || '', total: lineTotal };
+    });
+    setSubmitting(true);
+    try {
+      const res = await ctx.postDoc(
+        {
+          kind: 'quote',
+          date: docDate,
+          partyId: partyId || null,
+          repId: repId || null,
+          payMethod: 'credit',
+          paid: 0,
+          currency,
+          exchangeRate,
+          taxMode,
+          taxKind,
+          memo: memo.trim() || (customerSearch.trim() ? `العميل: ${customerSearch.trim()}` : ''),
+          expiresAt: getLocalDateOffset(14),
+          lines: enrichedLines,
+        },
+        `عرض سعر (${formatMoney(finalTotal, currency, ctx.lang)})`,
+      );
+      setCheckoutOpen(false);
+      setEditingDraftId(null);
+      setOrigDocId?.('');
+      setLines([]);
+      setMemo('');
+      setPartyId('');
+      setCustomerSearch('');
+      setInvDiscountInput('0');
+      const docObj = res.doc as DocRow | undefined;
+      if (docObj?.id) {
+        setSavedKindLabel('عرض سعر');
+        setSavedDoc({ ...docObj, lines_json: docObj.lines_json || JSON.stringify(enrichedLines) });
+      }
+      ctx.notify('تم حفظ عرض السعر بدون أثر على المخزون أو الحسابات', 'ok');
+    } catch (err) {
+      ctx.notify(err instanceof Error ? err.message : 'فشل حفظ عرض السعر', 'err');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function loadDraftIntoComposer(d: DocRow) {
+    try {
+      const parsed = JSON.parse(d.lines_json || '[]') as SalesDraftLine[];
+      setLines(parsed.map((x) => ({ ...x, discount: Number(x.discount || 0), condition: x.condition || 'good' })));
+      setPartyId(d.party_id || '');
+      setCustomerSearch(d.party_name || '');
+      setMemo(d.memo || '');
+      setEditingDraftId(d.id);
+      setOrigDocId?.('');
+      setDraftsOpen(false);
+      ctx.notify(`تم فتح المسودة ${d.code} للتعديل`, 'ok');
+    } catch {
+      ctx.notify('تعذر تحميل بنود المسودة', 'err');
+    }
+  }
+
+  async function postDraftNow(d: DocRow) {
+    setSubmitting(true);
+    try {
+      const parsed = JSON.parse(d.lines_json || '[]') as SalesDraftLine[];
+      const res = await ctx.postDoc(
+        {
+          id: d.id,
+          kind: d.kind,
+          date: d.date,
+          partyId: d.party_id || null,
+          repId: d.rep_id || repId || null,
+          payMethod: (d.pay_method || 'cash') as 'cash' | 'credit' | 'bank' | 'partial',
+          paid: Number(d.paid || 0),
+          currency: d.currency || currency,
+          exchangeRate: Number(d.exchange_rate || exchangeRate),
+          taxMode: (d.tax_mode || taxMode) as 'exclusive' | 'inclusive',
+          taxKind: (d.tax_kind || taxKind) as 'standard' | 'zero' | 'exempt',
+          memo: d.memo || '',
+          lines: parsed,
+        },
+        `ترحيل ${d.code}`,
+      );
+      setDraftsOpen(false);
+      const docObj = res.doc as DocRow | undefined;
+      if (docObj?.id && !isPurchase) {
+        setSavedKindLabel('فاتورة مبيعات');
+        setSavedDoc({ ...docObj, lines_json: docObj.lines_json || d.lines_json });
+      }
+    } catch (err) {
+      ctx.notify(err instanceof Error ? err.message : 'تعذر ترحيل المسودة', 'err');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function handleShareSavedDoc(d: DocRow) {
+    const p = d.party_id ? ctx.parties.find((x) => x.id === d.party_id) || null : null;
+    const text = buildInvoiceWhatsAppText(d, ctx.settings, p);
+    const phoneRaw = (p?.phone || '').replace(/\D+/g, '');
+    const phone = phoneRaw.startsWith('05') ? `966${phoneRaw.slice(1)}` : phoneRaw;
+    const url = phone ? `https://wa.me/${phone}?text=${encodeURIComponent(text)}` : `https://wa.me/?text=${encodeURIComponent(text)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
   }
 
   return (
@@ -753,9 +961,9 @@ export function SalesInvoiceScreen({
           </button>
         </div>
 
-        {/* Compact Invoice Number + Instant Party Picker Split Bar */}
-        <div dir="rtl" className="flex items-center gap-2 px-2.5 py-2 bg-[var(--surface-2)] border-t border-[var(--bd)]">
-          <div className="h-9 px-2.5 rounded-[var(--r-sm)] bg-[var(--card)] border border-[var(--bd)] inline-flex items-center gap-1 text-[12.5px] font-bold text-[var(--pri)] tabular-nums shrink-0">
+        {/* Compact Invoice Number + Customer Picker + Sales Quick Buttons (معلقة / فحص السعر) */}
+        <div dir="rtl" className="flex items-center gap-1.5 px-2.5 py-2 bg-[var(--surface-2)] border-t border-[var(--bd)]">
+          <div className="h-9 px-2 rounded-[var(--r-sm)] bg-[var(--card)] border border-[var(--bd)] inline-flex items-center gap-0.5 text-[12px] font-bold text-[var(--pri)] tabular-nums shrink-0">
             <span className="text-[var(--mu)] font-semibold">#</span>
             <span>{invoiceNumberLabel}</span>
           </div>
@@ -765,21 +973,86 @@ export function SalesInvoiceScreen({
               setPartyPickerSearch('');
               setPartyPickerOpen(true);
             }}
-            className={`flex-1 min-w-0 h-9 px-3 rounded-[var(--r-sm)] border flex items-center justify-between gap-2 text-[12.5px] font-bold cursor-pointer transition-colors ${
+            className={`flex-1 min-w-0 h-9 px-2.5 rounded-[var(--r-sm)] border flex items-center justify-between gap-1 text-[12.5px] font-bold cursor-pointer transition-colors ${
               selectedParty
                 ? 'bg-[var(--primary-soft)] border-[var(--pri)]/45 text-[var(--pri)]'
                 : 'bg-[var(--card)] border-[var(--border-strong)] text-[var(--tx)]'
             }`}
           >
-            <span className="inline-flex items-center gap-1.5 min-w-0">
+            <span className="inline-flex items-center gap-1 min-w-0">
               <User className="w-3.5 h-3.5 shrink-0 opacity-80" />
               <span className="truncate">
-                {selectedParty ? selectedParty.shop_name || selectedParty.name : isPurchase ? 'مورد نقدي (اختر)' : 'عميل نقدي (اختر)'}
+                {selectedParty ? selectedParty.shop_name || selectedParty.name : isPurchase ? 'مورد نقدي' : 'عميل نقدي'}
               </span>
             </span>
-            <ChevronDown className="w-4 h-4 shrink-0 opacity-70" />
+            <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-70" />
           </button>
+          {!isPurchase && (
+            <>
+              <button
+                type="button"
+                aria-label="فواتير معلقة"
+                onClick={() => setDraftsOpen(true)}
+                className={`h-9 px-2 rounded-[var(--r-sm)] border inline-flex items-center gap-1 text-[11.5px] font-bold shrink-0 cursor-pointer transition-colors ${
+                  pendingSalesDrafts.length > 0
+                    ? 'bg-[var(--warning-soft)] border-[var(--warning)]/40 text-[var(--warning)]'
+                    : 'bg-[var(--card)] border-[var(--bd)] text-[var(--mu)]'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>معلقة</span>
+                {pendingSalesDrafts.length > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--warning)] text-white text-[10.5px] font-extrabold inline-flex items-center justify-center tabular-nums">
+                    {pendingSalesDrafts.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                aria-label="فحص السعر السريع"
+                title="فحص السعر"
+                onClick={() => {
+                  setPriceCheckQuery('');
+                  setPriceCheckOpen(true);
+                }}
+                className="w-9 h-9 rounded-[var(--r-sm)] bg-[var(--card)] border border-[var(--bd)] text-[var(--pri)] inline-flex items-center justify-center shrink-0 cursor-pointer active:bg-[var(--primary-soft)]"
+              >
+                <Tag className="w-4 h-4" />
+              </button>
+            </>
+          )}
         </div>
+        {editingDraftId && (
+          <div dir="rtl" className="px-3 py-1.5 bg-[var(--warning-soft)] border-t border-[var(--warning)]/30 flex items-center justify-between gap-2 text-[12px]">
+            <span className="font-bold text-[var(--warning)]">تعديل فاتورة معلقة</span>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingDraftId(null);
+                setLines([]);
+                setMemo('');
+                setPartyId('');
+              }}
+              className="font-bold text-[var(--warning)] underline cursor-pointer"
+            >
+              إلغاء
+            </button>
+          </div>
+        )}
+        {origDocId && (
+          <div dir="rtl" className="px-3 py-1.5 bg-[var(--primary-soft)] border-t border-[var(--pri)]/25 flex items-center justify-between gap-2 text-[12px]">
+            <span className="font-bold text-[var(--pri)]">تحويل عرض سعر إلى فاتورة بيع</span>
+            <button
+              type="button"
+              onClick={() => {
+                setOrigDocId?.('');
+              }}
+              className="font-bold text-[var(--pri)] underline cursor-pointer"
+            >
+              إلغاء الربط
+            </button>
+          </div>
+        )}
 
         {/* ==================== 2. QUICK TOOLBAR & SEARCH ROW (RTL) ==================== */}
         <div dir="rtl" className="px-2.5 py-2 bg-[var(--card)] border-t border-[var(--bd)] flex items-center gap-1.5">
@@ -821,7 +1094,7 @@ export function SalesInvoiceScreen({
                   handleSearchSubmit();
                 }
               }}
-              placeholder="ابحث عن منتج أو استخدم الكاميرا"
+              placeholder="بحث صنف..."
               className="w-full h-11 px-3 bg-[var(--surface-2)]/80 border-b-2 border-[var(--pri)] rounded-t-[10px] text-[13px] text-[var(--tx)] placeholder:text-[var(--mu)] focus:outline-none focus:bg-[var(--card)] transition-colors"
             />
             {searchQuery && (
@@ -1221,24 +1494,70 @@ export function SalesInvoiceScreen({
               />
             </div>
 
-            {/* Bottom Actions: متابعة / تراجع */}
-            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[var(--bd)]">
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={() => setCheckoutOpen(false)}
-                className="h-11 px-5 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--mu)] font-bold text-[13.5px] cursor-pointer active:bg-[var(--surface-hover)]"
-              >
-                تراجع
-              </button>
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={handleCheckoutSubmit}
-                className="h-11 px-6 rounded-[var(--r-sm)] orvex-pri-grad font-bold text-[14px] cursor-pointer disabled:opacity-60"
-              >
-                {submitting ? 'جاري الحفظ...' : 'متابعة'}
-              </button>
+            {/* Warning when credit/partial selected on cash customer */}
+            {!isPurchase && !partyId && checkoutMethod !== 'quote' && (checkoutMethod === 'credit' || paidNum < finalTotal - 0.005) && (
+              <div className="px-3 py-2 rounded-[var(--r-sm)] bg-[var(--error-soft)] border border-[var(--er)]/35 text-[12.5px] font-bold text-[var(--er)]">
+                البيع الآجل ممنوع على «عميل نقدي» — اختر عميلاً مسجلاً لإتمام البيع.
+              </div>
+            )}
+
+            {checkoutMethod === 'quote' && (
+              <div className="px-3 py-2 rounded-[var(--r-sm)] bg-[var(--primary-soft)] border border-[var(--pri)]/30 text-[12.5px] font-bold text-[var(--pri)]">
+                عرض سعر فقط — لا يؤثر على المخزون أو الحسابات.
+              </div>
+            )}
+
+            {/* Bottom Actions: حفظ كعرض سعر / معلقة / متابعة */}
+            <div className="space-y-2 pt-2 border-t border-[var(--bd)]">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setCheckoutOpen(false)}
+                  className="h-11 px-4 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--mu)] font-bold text-[13px] cursor-pointer active:bg-[var(--surface-hover)] shrink-0"
+                >
+                  تراجع
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    submitting ||
+                    (!isPurchase && !partyId && checkoutMethod !== 'quote' && (checkoutMethod === 'credit' || paidNum < finalTotal - 0.005))
+                  }
+                  onClick={handleCheckoutSubmit}
+                  className="flex-1 h-11 px-5 rounded-[var(--r-sm)] orvex-pri-grad font-bold text-[14px] cursor-pointer disabled:opacity-45"
+                >
+                  {submitting
+                    ? 'جاري الحفظ...'
+                    : checkoutMethod === 'quote'
+                      ? isPurchase
+                        ? 'حفظ كطلب شراء'
+                        : 'حفظ كعرض سعر'
+                      : 'اعتماد وحفظ'}
+                </button>
+              </div>
+              {!isPurchase && checkoutMethod !== 'quote' && (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={handleQuickQuoteSave}
+                    className="h-10 px-3 rounded-[var(--r-sm)] bg-[var(--primary-soft)] border border-[var(--pri)]/30 text-[var(--pri)] font-bold text-[12.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <FileText className="w-4 h-4" />
+                    <span>حفظ كعرض سعر</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={handleSaveAsDraft}
+                    className="h-10 px-3 rounded-[var(--r-sm)] bg-[var(--warning-soft)] border border-[var(--warning)]/35 text-[var(--warning)] font-bold text-[12.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Clock className="w-4 h-4" />
+                    <span>{editingDraftId ? 'تحديث المعلقة' : 'حفظ كمعلقة'}</span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1757,6 +2076,288 @@ export function SalesInvoiceScreen({
                 )}
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== 9. PENDING DRAFTS SHEET ("معلقة") ==================== */}
+      {draftsOpen && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--backdrop)] backdrop-blur-[1.5px]"
+          onClick={() => setDraftsOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[460px] max-h-[82dvh] rounded-t-[20px] bg-[var(--card)] border-t border-[var(--border-strong)] shadow-[var(--shadow-drawer)] flex flex-col overflow-hidden orvex-sheet-enter"
+          >
+            <div className="px-4 py-3 border-b border-[var(--bd)] flex items-center justify-between">
+              <div className="font-extrabold text-[16px] text-[var(--tx)]">
+                فواتير معلقة ({pendingSalesDrafts.length})
+              </div>
+              <button
+                type="button"
+                aria-label="إغلاق"
+                onClick={() => setDraftsOpen(false)}
+                className="w-9 h-9 rounded-full inline-flex items-center justify-center text-[var(--mu)] hover:bg-[var(--surface-2)] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+              {pendingSalesDrafts.length === 0 ? (
+                <div className="py-10 text-center text-[13.5px] font-medium text-[var(--mu)]">
+                  لا توجد فواتير معلقة حالياً.
+                </div>
+              ) : (
+                pendingSalesDrafts.map((d) => (
+                  <div key={d.id} className="rounded-[14px] bg-[var(--surface-2)] border border-[var(--bd)] p-3 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-[14.5px] text-[var(--tx)] truncate">
+                          {d.party_shop_name || d.party_name || 'عميل نقدي'}
+                        </div>
+                        <div className="text-[12px] font-medium text-[var(--mu)] tabular-nums mt-0.5">
+                          {d.code} · {formatDateAr(d.date, ctx.lang)}
+                        </div>
+                      </div>
+                      <div className="font-extrabold text-[15px] text-[var(--pri)] tabular-nums shrink-0">
+                        {formatMoney(d.total, d.currency || currency, ctx.lang)}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => loadDraftIntoComposer(d)}
+                        className="h-9 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[var(--tx)] text-[12.5px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>تعديل</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => postDraftNow(d)}
+                        className="h-9 rounded-[10px] orvex-pri-grad text-[12.5px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>ترحيل</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => setConfirmDeleteDraft(d)}
+                        className="h-9 rounded-[10px] bg-[var(--error-soft)] border border-[var(--er)]/25 text-[var(--er)] text-[12.5px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>حذف</span>
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm delete pending draft */}
+      {confirmDeleteDraft && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-[var(--backdrop)] backdrop-blur-[1.5px]"
+          onClick={() => setConfirmDeleteDraft(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[360px] rounded-[16px] bg-[var(--card)] border border-[var(--border-strong)] shadow-[var(--shadow-drawer)] p-4 space-y-3"
+          >
+            <div className="font-extrabold text-[15.5px] text-[var(--tx)]">حذف الفاتورة المعلقة؟</div>
+            <div className="text-[13px] text-[var(--mu)]">
+              سيتم حذف ({confirmDeleteDraft.code}) نهائياً دون أي أثر على المخزون أو الحسابات.
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteDraft(null)}
+                className="flex-1 h-10 rounded-[10px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] font-bold text-[13px] cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = confirmDeleteDraft;
+                  setConfirmDeleteDraft(null);
+                  try {
+                    await ctx.deleteDraft(target.id);
+                    if (editingDraftId === target.id) setEditingDraftId(null);
+                    ctx.notify('تم حذف الفاتورة المعلقة', 'ok');
+                  } catch (err) {
+                    ctx.notify(err instanceof Error ? err.message : 'تعذر حذف المسودة', 'err');
+                  }
+                }}
+                className="flex-1 h-10 rounded-[10px] bg-[var(--er)] text-white font-bold text-[13px] cursor-pointer"
+              >
+                حذف
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== 10. QUICK PRICE CHECK SHEET ==================== */}
+      {priceCheckOpen && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--backdrop)] backdrop-blur-[1.5px]"
+          onClick={() => setPriceCheckOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[460px] max-h-[82dvh] rounded-t-[20px] bg-[var(--card)] border-t border-[var(--border-strong)] shadow-[var(--shadow-drawer)] flex flex-col overflow-hidden orvex-sheet-enter"
+          >
+            <div className="px-4 py-3 border-b border-[var(--bd)] flex items-center justify-between">
+              <div className="font-extrabold text-[16px] text-[var(--tx)] inline-flex items-center gap-2">
+                <Tag className="w-4 h-4 text-[var(--pri)]" />
+                <span>فحص السعر السريع</span>
+              </div>
+              <button
+                type="button"
+                aria-label="إغلاق"
+                onClick={() => setPriceCheckOpen(false)}
+                className="w-9 h-9 rounded-full inline-flex items-center justify-center text-[var(--mu)] hover:bg-[var(--surface-2)] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-3 border-b border-[var(--bd)] flex items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-[var(--mu)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                <input
+                  autoFocus
+                  value={priceCheckQuery}
+                  onChange={(e) => setPriceCheckQuery(e.target.value)}
+                  placeholder="ابحث بالاسم أو الباركود"
+                  className="w-full h-11 ps-9 pe-3 rounded-[10px] bg-[var(--surface-2)] border border-[var(--bd)] text-[14px] text-[var(--tx)] focus:outline-none focus:border-[var(--pri)]"
+                />
+              </div>
+              <button
+                type="button"
+                aria-label="مسح الباركود"
+                onClick={() => setPriceCheckCamOpen(true)}
+                className="w-11 h-11 rounded-[10px] bg-[var(--primary-soft)] border border-[var(--pri)]/30 text-[var(--pri)] inline-flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <ScanBarcode className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-[var(--bd)]">
+              {priceCheckMatches.map((it) => (
+                <div key={it.id} className="px-4 py-3 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-bold text-[14.5px] text-[var(--tx)] truncate">{it.name}</div>
+                    <div className="text-[12px] text-[var(--mu)] tabular-nums mt-0.5">
+                      {it.barcode || it.sku || 'بدون باركود'} · المتاح: {formatNum(it.stockQty || 0)}
+                    </div>
+                  </div>
+                  <div className="text-end shrink-0">
+                    <div className="font-extrabold text-[16px] text-[var(--pri)] tabular-nums">
+                      {formatMoney(it.price || 0, currency, ctx.lang)}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        addItem(it);
+                        setPriceCheckOpen(false);
+                      }}
+                      className="text-[11.5px] font-bold text-[var(--income)] underline cursor-pointer mt-0.5"
+                    >
+                      إضافة للفاتورة
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {priceCheckMatches.length === 0 && (
+                <div className="py-10 text-center text-[13.5px] text-[var(--mu)]">لا يوجد صنف مطابق</div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <BarcodeScannerSheet
+        open={priceCheckCamOpen}
+        title="مسح باركود لفحص السعر"
+        onClose={() => setPriceCheckCamOpen(false)}
+        onDetected={(code) => {
+          setPriceCheckQuery(code);
+          setPriceCheckCamOpen(false);
+        }}
+      />
+
+      {/* ==================== 11. POST-SAVE SUCCESS SHEET (Print / Share / New Invoice) ==================== */}
+      {savedDoc && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-[var(--backdrop)] backdrop-blur-[1.5px]"
+          onClick={() => {
+            setSavedDoc(null);
+            setTimeout(() => searchInputRef.current?.focus(), 80);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[380px] rounded-[18px] bg-[var(--card)] border border-[var(--border-strong)] shadow-[var(--shadow-drawer)] p-5 space-y-4 text-center orvex-sheet-enter"
+          >
+            <div className="w-12 h-12 mx-auto rounded-full bg-[var(--success-soft)] text-[var(--ok)] inline-flex items-center justify-center">
+              <CheckCircle2 className="w-7 h-7" />
+            </div>
+            <div className="space-y-1">
+              <div className="font-extrabold text-[17px] text-[var(--tx)]">تم حفظ {savedKindLabel}</div>
+              <div className="text-[13px] font-semibold text-[var(--mu)] tabular-nums">
+                {savedDoc.code} · {savedDoc.party_shop_name || savedDoc.party_name || 'عميل نقدي'}
+              </div>
+              <div className="text-[22px] font-extrabold text-[var(--pri)] tabular-nums pt-1">
+                {formatMoney(savedDoc.total, savedDoc.currency || currency, ctx.lang)}
+              </div>
+              {savedDoc.kind === 'quote' && (
+                <div className="text-[11.5px] font-bold text-[var(--mu)]">
+                  بدون أثر على المخزون أو الحسابات
+                </div>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const p = savedDoc.party_id ? ctx.parties.find((x) => x.id === savedDoc.party_id) || null : null;
+                  exportInvoicePDF({ doc: savedDoc, settings: ctx.settings, party: p, lang: ctx.lang });
+                }}
+                className="h-11 rounded-[12px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] font-bold text-[13.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Printer className="w-4 h-4 text-[var(--pri)]" />
+                <span>طباعة / PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleShareSavedDoc(savedDoc)}
+                className="h-11 rounded-[12px] bg-[var(--success-soft)] border border-[var(--ok)]/30 text-[var(--ok)] font-bold text-[13.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>مشاركة</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSavedDoc(null);
+                setTimeout(() => searchInputRef.current?.focus(), 80);
+              }}
+              className="w-full h-12 rounded-[12px] orvex-pri-grad font-extrabold text-[15px] inline-flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>فاتورة جديدة</span>
+            </button>
           </div>
         </div>
       )}

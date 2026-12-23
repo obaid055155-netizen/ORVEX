@@ -281,6 +281,8 @@ export function buildDashboardPayloadForRole(
     party_id: string | null;
     rep_id: string | null;
     branch_id: string | null;
+    orig_doc_id: string | null;
+    exchange_rate: number | null;
     total: number;
     base_total: number;
     paid: number;
@@ -320,9 +322,22 @@ export function buildDashboardPayloadForRole(
   const quoteDocs = allDocs.filter((d) => d.kind === 'quote');
   const voidDocs = allDocs.filter((d) => d.status === 'void');
 
+  // Prevent double-counting linked receipts: postDocumentTx increments sale.paid when a linked receipt is posted
+  const linkedReceiptsBySale = new Map<string, number>();
+  for (const d of allDocs) {
+    if (d.status !== 'posted' || d.kind !== 'receipt' || !d.orig_doc_id) continue;
+    linkedReceiptsBySale.set(d.orig_doc_id, r2((linkedReceiptsBySale.get(d.orig_doc_id) || 0) + Number(d.base_total || 0)));
+  }
+  const atSaleCashTotal = salesDocs.reduce((s, x) => {
+    const fx = Number(x.exchange_rate || 1) || 1;
+    const paidBase = r2(Number(x.paid || 0) / fx);
+    const linkedBase = linkedReceiptsBySale.get(x.id) || 0;
+    return s + Math.max(0, r2(paidBase - linkedBase));
+  }, 0);
+
   const salesTotal = r2(salesDocs.reduce((s, x) => s + x.base_total, 0));
   const purchasesTotal = r2(purchaseDocs.reduce((s, x) => s + x.base_total, 0));
-  const collectionsTotal = r2(receiptDocs.reduce((s, x) => s + x.base_total, 0) + salesDocs.reduce((s, x) => s + x.paid, 0));
+  const collectionsTotal = r2(receiptDocs.reduce((s, x) => s + x.base_total, 0) + atSaleCashTotal);
   const expensesTotal = r2(expenseDocs.reduce((s, x) => s + x.base_total, 0));
 
   const items = db.prepare('SELECT id, name, min_stock, is_service FROM items WHERE tenant_id = ? AND active = 1').all(tId) as Array<{
@@ -463,31 +478,6 @@ export function buildDashboardPayloadForRole(
       }>)
     : [];
   const openPurchaseOrders = allDocs.filter((d) => d.kind === 'order' && d.status !== 'void').length;
-  const instBf = branchFilterSql('d.branch_id', u);
-  const overdueInstallments = (
-    branchScoped
-      ? db
-          .prepare(
-            `SELECT i.id, i.party_id, i.schedule_json FROM installments i
-             LEFT JOIN docs d ON i.doc_id = d.id
-             WHERE i.tenant_id = ?${instBf.clause}`,
-          )
-          .all(tId, ...instBf.params)
-      : db.prepare('SELECT id, party_id, schedule_json FROM installments WHERE tenant_id = ?').all(tId)
-  ) as Array<{
-    id: string;
-    party_id: string;
-    schedule_json: string;
-  }>;
-  let dueInstallmentCount = 0;
-  for (const ins of overdueInstallments) {
-    try {
-      const sched = JSON.parse(ins.schedule_json) as Array<{ due: string; status: string }>;
-      dueInstallmentCount += sched.filter((s) => s.status !== 'paid' && s.due <= today).length;
-    } catch {
-      // ignore
-    }
-  }
 
   // ==================== BUILD PERMISSION-GATED MODULE STATS FOR THE 10 CORE MODULES ====================
   const moduleStats: Record<string, { metricLabel: string; metricValue: string; subLabel: string }> = {};
@@ -930,7 +920,6 @@ export function buildDashboardPayloadForRole(
 
     if (draftDocs.length > 0 && canSeeSales) tasks.push({ id: 'sl-t1', kind: 'draft', title: 'فواتير مسودة بانتظار الإكمال', detail: `${draftDocs.length} فاتورة مسودة غير مرحلة`, count: draftDocs.length, severity: 'warn', screen: 'ORV-012' });
     if (quoteDocs.length > 0 && canPerm(u.perms, 'ORV-019', 'view')) tasks.push({ id: 'sl-t2', kind: 'draft', title: 'عروض أسعار بانتظار التحويل', detail: `${quoteDocs.length} عرض سعر جاهز للتحويل لفاتورة`, count: quoteDocs.length, severity: 'info', screen: 'ORV-019' });
-    if (dueInstallmentCount > 0 && canPerm(u.perms, 'ORV-123', 'view')) tasks.push({ id: 'sl-t3', kind: 'overdue', title: 'أقساط عملاء مستحقة السداد', detail: `${dueInstallmentCount} قسط حان موعد تحصيله`, count: dueInstallmentCount, severity: 'danger', screen: 'ORV-123' });
     recentActivities = filterActivitiesByPerm(allDocs.filter((d) => ['sale', 'pos', 'quote', 'sale_return', 'receipt', 'installment_payment'].includes(d.kind)));
     showLiquidityStrip = canSeeCash && canSeeLedger;
     showTargetsSection = canSeeTargets;

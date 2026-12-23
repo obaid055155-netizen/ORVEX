@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Award, CalendarOff, ChevronDown, Edit3, FileSpreadsheet, Plus, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
-import { exportRowsCSV, formatDateAr, formatInt, formatMoney, formatNum } from '../lib/i18n';
+import { exportRowsCSV, formatDateAr, formatInt, formatMoney, formatNum, getLocalToday } from '../lib/i18n';
 import type { CommissionTier, TargetEvaluation, TargetMetric, TargetPeriod, TargetReturnPolicy, TargetScope } from '../shared/types';
 import { Modal, PrintButton, ScreenHeader, SectionTabs, btnDanger, btnEmerald, btnPrimary, btnSecondary, cardCls, inputCls, listGroupCls } from './UiPrimitives';
 import { ModuleInternalNav } from './ModuleInternalNav';
@@ -51,8 +51,8 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
 
   // Leave form
   const [leaveEmpId, setLeaveEmpId] = useState(employees[0]?.id || ctx.user.repId || '');
-  const [leaveStart, setLeaveStart] = useState(new Date().toISOString().slice(0, 10));
-  const [leaveEnd, setLeaveEnd] = useState(new Date().toISOString().slice(0, 10));
+  const [leaveStart, setLeaveStart] = useState(getLocalToday());
+  const [leaveEnd, setLeaveEnd] = useState(getLocalToday());
   const [leaveKind, setLeaveKind] = useState('annual');
   const [paceFilter, setPaceFilter] = useState<'all' | 'behind' | 'on_track' | 'ahead'>('all');
   const [expandedTargets, setExpandedTargets] = useState<Record<string, boolean>>({});
@@ -466,21 +466,21 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                <div className="grid grid-cols-4 gap-1.5">
                   {[
                     { id: 'all' as const, label: `الكل (${targets.length})` },
-                    { id: 'behind' as const, label: `تأخروا (${behindCount})` },
-                    { id: 'on_track' as const, label: `على المسار (${onTrackCount})` },
-                    { id: 'ahead' as const, label: `متقدم / وصل (${aheadCount})` },
+                    { id: 'behind' as const, label: `متأخر (${behindCount})` },
+                    { id: 'on_track' as const, label: `بالمسار (${onTrackCount})` },
+                    { id: 'ahead' as const, label: `متقدم (${aheadCount})` },
                   ].map((f) => (
                     <button
                       key={f.id}
                       type="button"
                       onClick={() => setPaceFilter(f.id)}
-                      className={`min-h-[40px] px-3.5 rounded-[12px] text-[13px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                      className={`min-h-[38px] px-1.5 rounded-xl text-[11.5px] font-bold whitespace-nowrap truncate cursor-pointer transition-colors ${
                         paceFilter === f.id
-                          ? 'orvex-pri-grad'
-                          : 'bg-[var(--surface-2)] text-[var(--text-muted)] border border-[var(--border)]'
+                          ? 'orvex-pri-grad font-extrabold shadow-[var(--shadow-sm)]'
+                          : 'bg-[var(--card)] text-[var(--text-muted)] border border-[var(--bd)]'
                       }`}
                     >
                       {f.label}

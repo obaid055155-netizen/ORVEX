@@ -3,7 +3,7 @@ import { BookOpen, ChevronDown, ChevronLeft, ClipboardList, Clock, Download, Fil
 import { apiFetch } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
 import { exportReportTablePDF, exportRowsXLSX } from '../lib/exportPdfExcel';
-import { downloadFile, exportRowsCSV, formatDateAr, formatMoney, formatNum, labelKind } from '../lib/i18n';
+import { downloadFile, exportRowsCSV, formatDateAr, formatMoney, formatNum, getLocalDateOffset, getLocalToday, labelKind } from '../lib/i18n';
 import { useDraftState } from '../lib/navContext';
 import { SmartAnalyticsPanel } from './SmartAnalyticsPanel';
 import { BottomSheet, Chip, PrintButton, ScreenHeader, SectionTabs, btnDanger, btnEmerald, btnPrimary, btnSecondary, cardCls, inputCls, listGroupCls } from './UiPrimitives';
@@ -28,7 +28,7 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
 
   // Manual journal entry (ORV-089)
   const [jMemo, setJMemo] = useDraftState(ctx, 'journal_memo', '');
-  const [jDate, setJDate] = useDraftState(ctx, 'journal_date', new Date().toISOString().slice(0, 10));
+  const [jDate, setJDate] = useDraftState(ctx, 'journal_date', getLocalToday());
   const [jLines, setJLines] = useDraftState(ctx, 'journal_lines', [
     { accountCode: '1000', debit: 0, credit: 0 },
     { accountCode: '3000', debit: 0, credit: 0 },
@@ -40,16 +40,8 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
   // Cost center & Period closing (ORV-096/097)
   const [ccName, setCcName] = useDraftState(ctx, 'cc_name', '');
   const [ccCode, setCcCode] = useDraftState(ctx, 'cc_code', '');
-  const [periodStr, setPeriodStr] = useDraftState(ctx, 'period_str', new Date().toISOString().slice(0, 7));
+  const [periodStr, setPeriodStr] = useDraftState(ctx, 'period_str', getLocalToday().slice(0, 7));
   const [periodReason, setPeriodReason] = useDraftState(ctx, 'period_reason', '');
-
-  // Installments (ORV-121..125)
-  const [instDocId, setInstDocId] = useDraftState(ctx, 'inst_doc_id', '');
-  const [instDown, setInstDown] = useDraftState(ctx, 'inst_down', 0);
-  const [instCount, setInstCount] = useDraftState(ctx, 'inst_count', 3);
-  const [instFreq] = useDraftState<'monthly' | 'weekly'>(ctx, 'inst_freq', 'monthly');
-  const [instPolicyMinDown, setInstPolicyMinDown] = useDraftState(ctx, 'inst_min_down', 10);
-  const [instPolicyMaxCount, setInstPolicyMaxCount] = useDraftState(ctx, 'inst_max_count', 12);
 
   // Fixed Assets (ORV-126..129)
   const [assetName, setAssetName] = useDraftState(ctx, 'asset_name', '');
@@ -72,7 +64,6 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
   const [exportMenuOpen, setExportMenuOpen] = useState<'tb' | 'stmt' | 'rep' | null>(null);
   const [repAdvOpen, setRepAdvOpen] = useState(false);
   const [addCostCenterOpen, setAddCostCenterOpen] = useState(false);
-  const [addInstOpen, setAddInstOpen] = useState(false);
   const [addAssetOpen, setAddAssetOpen] = useState(false);
 
   useEffect(() => {
@@ -100,7 +91,7 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
   if (sc === 'ORV-087') {
     return (
       <div className="space-y-3" data-testid="accounting-hub-grid">
-        <ScreenHeader code="ORV-087" lang={ctx.lang} />
+        <ScreenHeader code="ORV-087" lang={ctx.lang} subtitle="" />
         <ModuleInternalNav
           ctx={ctx}
           moduleId="accounting"
@@ -973,9 +964,9 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
       { id: 'ORV-104', label: ctx.lang === 'ar' ? 'الأرباح والتسويات' : 'Profits & Adjustments' },
     ];
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getLocalToday();
     const monthStartStr = `${todayStr.slice(0, 7)}-01`;
-    const last30Str = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+    const last30Str = getLocalDateOffset(-30);
 
     const reportDocs = ctx.docs.filter((d) => {
       if (sc === 'ORV-099' && !['sale', 'pos', 'sale_return', 'purchase', 'purchase_return', 'quote', 'order'].includes(d.kind)) return false;
@@ -1260,13 +1251,13 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
         />
 
         {/* Compact Mobile-First Filters Panel */}
-        <div className={`${cardCls} p-3.5 space-y-2.5 no-print`}>
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+        <div className={`${cardCls} p-2.5 space-y-2 no-print`}>
+          <div className="grid grid-cols-4 gap-1.5">
             {[
               { id: 'all', label: 'كل الفترات', from: '', to: '' },
               { id: 'today', label: 'اليوم', from: todayStr, to: todayStr },
               { id: 'month', label: 'هذا الشهر', from: monthStartStr, to: todayStr },
-              { id: 'last30', label: 'آخر 30 يوماً', from: last30Str, to: todayStr },
+              { id: 'last30', label: '30 يوماً', from: last30Str, to: todayStr },
             ].map((p) => {
               const active = repFromDate === p.from && repToDate === p.to;
               return (
@@ -1277,8 +1268,8 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
                     setRepFromDate(p.from);
                     setRepToDate(p.to);
                   }}
-                  className={`min-h-[42px] px-3 rounded-[var(--r-sm)] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                    active ? 'orvex-pri-grad font-bold' : 'bg-[var(--surface-2)] text-[var(--text-muted)] border border-[var(--border)]'
+                  className={`min-h-[38px] px-1.5 rounded-xl text-[12px] font-bold whitespace-nowrap truncate cursor-pointer ${
+                    active ? 'orvex-pri-grad font-extrabold shadow-[var(--shadow-sm)]' : 'bg-[var(--surface-2)] text-[var(--text-muted)] border border-[var(--border)]'
                   }`}
                 >
                   {p.label}
@@ -1291,7 +1282,7 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
             <div className="relative flex-1 min-w-0">
               <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
               <input
-                className={`${inputCls} ps-9 ${repSearch ? 'pe-10' : ''}`}
+                className={`${inputCls} min-h-[40px] py-1.5 ps-9 ${repSearch ? 'pe-10' : ''} text-[13px]`}
                 value={repSearch}
                 onChange={(e) => setRepSearch(e.target.value)}
                 placeholder="بحث برمز المستند أو الصنف..."
@@ -1400,7 +1391,7 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
         {sc === 'ORV-100' && (
           <div className={`${cardCls} p-3.5 grid grid-cols-2 gap-2`}>
             <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">إجمالي التحصيلات والأقساط</div>
+              <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">إجمالي التحصيلات وسندات القبض</div>
               <div className="font-extrabold text-[15.5px] tabular-nums mt-0.5 text-[var(--income)]">{formatMoney(totalReceiptsDoc, curr, ctx.lang)}</div>
             </div>
             <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
@@ -1643,162 +1634,6 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
             <div className="p-6 text-center text-[14px] font-medium text-[var(--text-muted)]">لا توجد مستندات ضمن هذا التصنيف بعد.</div>
           )}
         </div>
-      </div>
-    );
-  }
-
-  // ==================== ORV-121..125 INSTALLMENTS ====================
-  if (['ORV-121', 'ORV-122', 'ORV-123', 'ORV-124', 'ORV-125'].includes(sc)) {
-    const eligDocs = ctx.docs.filter((d) => (d.kind === 'sale' || d.kind === 'pos') && d.remaining > 0 && d.status === 'posted');
-    const plans = ctx.ops?.installments || [];
-    const instTabs = [
-      { id: 'ORV-121', label: ctx.lang === 'ar' ? 'خطط التقسيط' : 'Installment Plans', count: plans.length },
-      ctx.can('ORV-124', 'edit') ? { id: 'ORV-124', label: ctx.lang === 'ar' ? 'سياسة التقسيط' : 'Policy' } : null,
-    ].filter((x): x is NonNullable<typeof x> => Boolean(x));
-
-    return (
-      <div className="space-y-3">
-        <ScreenHeader
-          code={sc}
-          lang={ctx.lang}
-          actions={
-            sc !== 'ORV-124' && ctx.can('ORV-121', 'add') ? (
-              <button type="button" onClick={() => setAddInstOpen(true)} className={btnPrimary}>
-                <Plus className="w-4 h-4" />
-                <span>جدولة قسط</span>
-              </button>
-            ) : undefined
-          }
-        />
-        <SectionTabs tabs={instTabs} activeId={sc === 'ORV-124' ? 'ORV-124' : 'ORV-121'} onSelect={(id) => ctx.go(id)} />
-        {sc === 'ORV-124' ? (
-          <div className={`${cardCls} p-4 space-y-3`}>
-            <div>
-              <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">الحد الأدنى للدفعة الأولى (%)</label>
-              <input type="number" className={`${inputCls} font-mono-num`} value={instPolicyMinDown} onChange={(e) => setInstPolicyMinDown(Number(e.target.value))} />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">أقصى عدد للأقساط</label>
-              <input type="number" className={`${inputCls} font-mono-num`} value={instPolicyMaxCount} onChange={(e) => setInstPolicyMaxCount(Number(e.target.value))} />
-            </div>
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  await apiFetch('/api/kv/installmentPolicy', {
-                    method: 'POST',
-                    body: JSON.stringify({ value: { minDownPct: instPolicyMinDown, maxCount: instPolicyMaxCount } }),
-                  });
-                  ctx.notify('تم حفظ سياسة التقسيط', 'ok');
-                } catch (err) {
-                  ctx.notify(err instanceof Error ? err.message : 'تعذر حفظ السياسة', 'err');
-                }
-              }}
-              className={`${btnPrimary} w-full`}
-            >
-              حفظ السياسة
-            </button>
-          </div>
-        ) : (
-          <>
-            <div className="space-y-2.5">
-              {plans.map((pl) => {
-                const sched = JSON.parse(pl.schedule_json || '[]') as Array<{ id: string; no: number; due: string; amount: number; paid: number; status: string }>;
-                return (
-                  <div key={pl.id} className={`${listGroupCls} p-3.5 space-y-2`}>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-extrabold text-[15px] text-[var(--text)] truncate">{pl.party_name}</span>
-                      <span className="font-mono-num text-[15px] font-extrabold text-[var(--brand)] shrink-0">{formatMoney(pl.total_amount, curr, ctx.lang)}</span>
-                    </div>
-                    <div className="divide-y divide-[var(--border)]">
-                      {sched.map((row) => (
-                        <div key={row.id} className="py-2.5 flex items-center justify-between gap-2.5">
-                          <div className="min-w-0">
-                            <div className="text-[14px] font-bold font-mono-num text-[var(--text)]">قسط #{row.no} · {row.due}</div>
-                            <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 font-mono-num">
-                              {formatMoney(row.amount, curr, ctx.lang)} · مدفوع: {formatNum(row.paid)}
-                            </div>
-                          </div>
-                          {row.status !== 'paid' && ctx.can('ORV-121', 'post') ? (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  await ctx.postDoc({
-                                    kind: 'installment_payment',
-                                    partyId: pl.party_id,
-                                    planId: pl.id,
-                                    scheduleId: row.id,
-                                    amount: row.amount - (row.paid || 0),
-                                  });
-                                } catch (err) {
-                                  ctx.notify(err instanceof Error ? err.message : 'تعذر سداد القسط', 'err');
-                                }
-                              }}
-                              className={`${btnEmerald} min-h-[38px] px-3 text-[13px]`}
-                            >
-                              سداد
-                            </button>
-                          ) : (
-                            <span className="text-[12.5px] font-bold text-[var(--income)]">مدفوع</span>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
-              {plans.length === 0 && <div className={`${cardCls} p-6 text-center text-[14px] font-medium text-[var(--text-muted)]`}>لا توجد خطط تقسيط مجدولة بعد.</div>}
-            </div>
-
-            <BottomSheet
-              open={addInstOpen}
-              onClose={() => setAddInstOpen(false)}
-              title="جدولة أقساط فاتورة"
-            >
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">الفاتورة الآجلة</label>
-                  <select className={inputCls} value={instDocId} onChange={(e) => setInstDocId(e.target.value)}>
-                    <option value="">اختر الفاتورة...</option>
-                    {eligDocs.map((d) => (
-                      <option key={d.id} value={d.id}>{d.code} — {d.party_name} (متبقي: {formatNum(d.remaining)})</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">الدفعة المقدمة</label>
-                    <input type="number" className={`${inputCls} font-mono-num`} value={instDown} onChange={(e) => setInstDown(Number(e.target.value))} />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">عدد الأقساط</label>
-                    <input type="number" className={`${inputCls} font-mono-num`} value={instCount} onChange={(e) => setInstCount(Number(e.target.value))} />
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await apiFetch('/api/installments', {
-                        method: 'POST',
-                        body: JSON.stringify({ docId: instDocId, downPayment: instDown, count: instCount, freq: instFreq }),
-                      });
-                      setAddInstOpen(false);
-                      await ctx.refreshAll();
-                      ctx.notify('تم إنشاء جدول الأقساط', 'ok');
-                    } catch (err) {
-                      ctx.notify(err instanceof Error ? err.message : 'تعذر الجدولة', 'err');
-                    }
-                  }}
-                  className={`${btnPrimary} w-full`}
-                >
-                  جدولة الأقساط
-                </button>
-              </div>
-            </BottomSheet>
-          </>
-        )}
       </div>
     );
   }
