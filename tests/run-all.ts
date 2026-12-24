@@ -545,31 +545,6 @@ async function main() {
       });
       assert.equal(originalPasswordLogin.status, 200, 'Rejected fixed OTP must not change the account password');
     });
-      assert.equal(forgot.status, 200);
-      assert.ok(forgot.data.codeForDemo);
-
-      const reset = await api('/api/auth/reset-password', {
-        method: 'POST',
-        body: {
-          email: branchASupervisorEmail,
-          code: forgot.data.codeForDemo,
-          newPassword: 'NewStrongPassword99!',
-        },
-      });
-      assert.equal(reset.status, 200);
-
-      const badLogin = await api('/api/auth/login', {
-        method: 'POST',
-        body: { email: branchASupervisorEmail, password: 'Password123!' },
-      });
-      assert.equal(badLogin.status, 401, 'Old password must fail after OTP reset');
-
-      const goodLogin = await api('/api/auth/login', {
-        method: 'POST',
-        body: { email: branchASupervisorEmail, password: 'NewStrongPassword99!' },
-      });
-      assert.equal(goodLogin.status, 200, 'New password must succeed after OTP reset');
-    });
 
     // 8. Phase 1 Safeguards: Settings subscription lock, goodsVariance custody & daily-close guard, purchase_return & unlinked voucher guard
     await test('8. Settings subscription guard, custody goods variance, daily-close lock & purchase_return API checks', async () => {
