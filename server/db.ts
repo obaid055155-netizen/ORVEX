@@ -883,13 +883,6 @@ export function runMigrations(): void {
       },
     },
     {
-      version: 16,
-      name: 'add_password_reset_attempt_limit',
-      run: () => {
-        ensureColumn('password_resets', 'attempt_count', 'INTEGER NOT NULL DEFAULT 0');
-      },
-    },
-    {
       version: 15,
       name: 'create_assistant_quota_and_audit_tables',
       run: () => {
@@ -926,6 +919,13 @@ export function runMigrations(): void {
             ON assistant_audit_logs(tenant_id, user_id, request_id)
             WHERE request_id IS NOT NULL AND request_id != '';
         `);
+      },
+    },
+    {
+      version: 16,
+      name: 'add_password_reset_attempt_limit',
+      run: () => {
+        ensureColumn('password_resets', 'attempt_count', 'INTEGER NOT NULL DEFAULT 0');
       },
     },
   ];
