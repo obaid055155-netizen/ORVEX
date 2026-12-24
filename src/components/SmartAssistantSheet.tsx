@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Camera,
@@ -15,6 +16,8 @@ import {
   Edit3,
   FileText,
   FolderOpen,
+  History,
+  Lock,
   MessageCircle,
   Mic,
   MicOff,
@@ -25,6 +28,8 @@ import {
   Sparkles,
   Trash2,
   Wallet,
+  Wifi,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
@@ -45,6 +50,18 @@ interface AssistantSourceLink {
   kind: 'doc' | 'party' | 'report' | 'item';
 }
 
+interface DuplicateMatch {
+  source: 'doc' | 'scan';
+  id: string;
+  code: string;
+  invoiceNumber: string;
+  partyName: string;
+  date: string;
+  total: number;
+  confidence: 'high' | 'medium';
+  reason: string;
+}
+
 interface AssistantDraftExpense {
   type: 'expense';
   title: string;
@@ -54,6 +71,8 @@ interface AssistantDraftExpense {
   date: string;
   memo: string;
   note?: string;
+  unclearFields?: string[];
+  duplicateMatches?: DuplicateMatch[];
 }
 
 interface AssistantDraftReceipt {
@@ -66,6 +85,8 @@ interface AssistantDraftReceipt {
   date: string;
   memo: string;
   note?: string;
+  unclearFields?: string[];
+  duplicateMatches?: DuplicateMatch[];
 }
 
 interface AssistantDraftSaleLine {
@@ -90,6 +111,9 @@ interface AssistantDraftSale {
   lines: AssistantDraftSaleLine[];
   estimatedTotal: number;
   note?: string;
+  unclearFields?: string[];
+  duplicateMatches?: DuplicateMatch[];
+  priceLocked?: boolean;
 }
 
 interface AssistantDraftPurchaseLine {
@@ -118,6 +142,8 @@ interface AssistantDraftPurchase {
   taxAmount: number;
   estimatedTotal: number;
   note?: string;
+  unclearFields?: string[];
+  duplicateMatches?: DuplicateMatch[];
 }
 
 interface AssistantDraftScanArchive {
@@ -133,6 +159,8 @@ interface AssistantDraftScanArchive {
   memo: string;
   itemsSummary: Array<{ name: string; qty: number; price: number }>;
   note?: string;
+  unclearFields?: string[];
+  duplicateMatches?: DuplicateMatch[];
 }
 
 interface AssistantDraftTask {
@@ -141,6 +169,7 @@ interface AssistantDraftTask {
   taskTitle: string;
   date: string;
   note?: string;
+  unclearFields?: string[];
 }
 
 type AssistantDraft =
@@ -166,6 +195,28 @@ interface AssistantWhatsAppAction {
   customerName: string;
   phone: string;
   text: string;
+}
+
+interface AssistantQuotaInfo {
+  monthKey: string;
+  limit: number;
+  used: number;
+  remaining: number;
+}
+
+interface AssistantAuditLogRow {
+  id: string;
+  branchId: string | null;
+  userId: string;
+  userName: string;
+  roleKey: string;
+  actionType: string;
+  status: string;
+  httpStatus: number;
+  durationMs: number;
+  monthKey: string;
+  errorCode: string;
+  createdAt: string;
 }
 
 interface ChatMessage {
@@ -518,6 +569,134 @@ function downloadScanAsImage(scan: ScannedDocFull): void {
   a.remove();
 }
 
+const UNCLEAR_FIELD_LABELS: Record<string, string> = {
+  vendorOrParty: 'المورد / الجهة',
+  partyName: 'المورد / العميل',
+  invoiceNumber: 'رقم الفاتورة',
+  date: 'التاريخ',
+  subtotal: 'المجموع الفرعي',
+  taxAmount: 'الضريبة',
+  total: 'الإجمالي',
+  amount: 'المبلغ',
+  memo: 'البيان',
+  lines: 'الأصناف والأسعار',
+  expenseItem: 'بند المصروف',
+  title: 'العنوان',
+  category: 'القسم',
+  payMethod: 'طريقة الدفع',
+  source: 'المصدر',
+  taxMode: 'نوع الضريبة',
+  taskTitle: 'عنوان المهمة',
+};
+
+function r2Client(n: number): number {
+  return Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
+}
+
+function checkTotalsMismatchClient(opts: {
+  linesSum: number;
+  subtotal: number;
+  taxAmount: number;
+  total: number;
+  taxMode?: 'exclusive' | 'inclusive';
+}): string | null {
+  const tol = 0.05;
+  const linesSum = r2Client(opts.linesSum);
+  const subtotal = r2Client(opts.subtotal);
+  const tax = r2Client(opts.taxAmount);
+  const total = r2Client(opts.total);
+  const issues: string[] = [];
+
+  if (linesSum > 0 && subtotal > 0) {
+    const linesMatchSub = Math.abs(linesSum - subtotal) <= tol;
+    const linesMatchTotal = opts.taxMode === 'inclusive' && total > 0 && Math.abs(linesSum - total) <= tol;
+    if (!linesMatchSub && !linesMatchTotal) {
+      issues.push(`مجموع الأصناف (${linesSum.toFixed(2)}) لا يساوي المجموع الفرعي (${subtotal.toFixed(2)})`);
+    }
+  }
+  if (subtotal > 0 && total > 0) {
+    const expected = r2Client(subtotal + tax);
+    const matchWithTax = Math.abs(expected - total) <= tol;
+    const matchInclusive = opts.taxMode === 'inclusive' && Math.abs(subtotal - total) <= tol;
+    if (!matchWithTax && !matchInclusive) {
+      issues.push(`الفرعي + الضريبة (${expected.toFixed(2)}) لا يساوي الإجمالي (${total.toFixed(2)})`);
+    }
+  } else if (linesSum > 0 && total > 0) {
+    const expected = r2Client(linesSum + tax);
+    if (Math.abs(expected - total) > tol && Math.abs(linesSum - total) > tol) {
+      issues.push(`مجموع الأصناف + الضريبة (${expected.toFixed(2)}) لا يساوي الإجمالي (${total.toFixed(2)})`);
+    }
+  }
+  return issues.length ? `تنبيه عدم تطابق: ${issues.join('، ')}.` : null;
+}
+
+function dupSignature(list: DuplicateMatch[]): string {
+  return list
+    .map((m) => `${m.source}:${m.id}:${m.confidence}`)
+    .sort()
+    .join('|');
+}
+
+function buildDuplicateCheckPayload(d: AssistantDraft): Record<string, unknown> | null {
+  if (d.type === 'purchase') {
+    return {
+      kind: 'purchase',
+      invoiceNumber: d.invoiceNumber || '',
+      date: d.date,
+      total: d.estimatedTotal,
+      partyName: d.partyName,
+      partyId: d.partyId || undefined,
+    };
+  }
+  if (d.type === 'sale') {
+    return {
+      kind: 'sale',
+      date: d.date,
+      total: d.estimatedTotal,
+      partyName: d.partyName,
+      partyId: d.partyId || undefined,
+    };
+  }
+  if (d.type === 'expense') {
+    return {
+      kind: 'expense',
+      date: d.date,
+      total: d.amount,
+      partyName: d.expenseItem,
+    };
+  }
+  if (d.type === 'receipt') {
+    return {
+      kind: 'receipt',
+      date: d.date,
+      total: d.amount,
+      partyName: d.partyName,
+      partyId: d.partyId || undefined,
+    };
+  }
+  if (d.type === 'scan_archive') {
+    return {
+      kind: d.category,
+      invoiceNumber: d.invoiceNumber || '',
+      date: d.date,
+      total: d.total,
+      partyName: d.vendorOrParty || '',
+    };
+  }
+  return null;
+}
+
+function makeClientOpId(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    // fallback below
+  }
+  return `op-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function DraftConfirmationCard({
   item,
   ctx,
@@ -535,13 +714,127 @@ function DraftConfirmationCard({
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<AssistantDraft>(item.draft);
   const [errMsg, setErrMsg] = useState('');
+  const [reviewedFields, setReviewedFields] = useState<Set<string>>(() => new Set());
+  const [liveDuplicates, setLiveDuplicates] = useState<DuplicateMatch[]>(() =>
+    'duplicateMatches' in item.draft && Array.isArray(item.draft.duplicateMatches) ? item.draft.duplicateMatches : [],
+  );
+  const [dismissedDupSig, setDismissedDupSig] = useState<string>('');
+  const [dupConfirmPending, setDupConfirmPending] = useState<'approve' | 'archive' | null>(null);
+  const [purchaseTaxEdited, setPurchaseTaxEdited] = useState(false);
+  const draftOpIdRef = useRef<string>(makeClientOpId());
+  const approveLockRef = useRef(false);
   const currency = ctx.settings?.currency || 'SAR';
+  const taxEnabled = Boolean(ctx.settings?.taxEnabled);
+  const taxRate = Number(ctx.settings?.taxRate ?? 15) / 100;
 
   useEffect(() => {
     setDraft(item.draft);
+    setReviewedFields(new Set());
+    setLiveDuplicates(
+      'duplicateMatches' in item.draft && Array.isArray(item.draft.duplicateMatches) ? item.draft.duplicateMatches : [],
+    );
+    setDismissedDupSig('');
+    setDupConfirmPending(null);
+    setPurchaseTaxEdited(false);
   }, [item.draft]);
 
   const isDone = item.status !== 'pending';
+  const isSalePriceLocked = draft.type === 'sale' && Boolean(draft.priceLocked);
+
+  const unreviewedUnclear = (draft.unclearFields || []).filter((f) => !reviewedFields.has(f));
+  const isUnclear = (field: string) => unreviewedUnclear.includes(field);
+  const markReviewed = (field: string) => {
+    if (reviewedFields.has(field)) return;
+    setReviewedFields((prev) => {
+      const next = new Set(prev);
+      next.add(field);
+      return next;
+    });
+  };
+
+  const inputCls = (field: string, base: string) =>
+    `${base} ${
+      isUnclear(field)
+        ? 'border-[var(--wa)] ring-1 ring-[var(--wa)]/45 bg-[var(--warning-soft)]/35'
+        : 'border-[var(--bd)] bg-[var(--card)]'
+    }`;
+
+  const currentDupSig = dupSignature(liveDuplicates);
+  const showDupWarning = liveDuplicates.length > 0 && dismissedDupSig !== currentDupSig;
+
+  const liveMismatchMsg = (() => {
+    if (draft.type === 'purchase') {
+      const ls = r2Client(draft.lines.reduce((acc, l) => acc + l.qty * l.price, 0));
+      return checkTotalsMismatchClient({
+        linesSum: ls,
+        subtotal: draft.subtotal,
+        taxAmount: draft.taxAmount,
+        total: draft.estimatedTotal,
+        taxMode: draft.taxMode,
+      });
+    }
+    if (draft.type === 'scan_archive') {
+      const ls = r2Client(draft.itemsSummary.reduce((acc, l) => acc + l.qty * l.price, 0));
+      return checkTotalsMismatchClient({
+        linesSum: ls,
+        subtotal: draft.subtotal,
+        taxAmount: draft.taxAmount,
+        total: draft.total,
+      });
+    }
+    return null;
+  })();
+
+  function recalcPurchase(
+    nextLines: AssistantDraftPurchaseLine[],
+    nextTaxMode: 'exclusive' | 'inclusive',
+    manualTax?: number,
+  ): Pick<AssistantDraftPurchase, 'lines' | 'subtotal' | 'taxAmount' | 'estimatedTotal'> {
+    const lineSum = r2Client(nextLines.reduce((acc, x) => acc + (Number(x.qty) || 0) * (Number(x.price) || 0), 0));
+    const useManualTax = manualTax !== undefined || (purchaseTaxEdited && nextTaxMode === 'exclusive');
+    const taxAmount =
+      manualTax !== undefined
+        ? r2Client(Math.max(0, manualTax))
+        : useManualTax && draft.type === 'purchase'
+          ? r2Client(Math.max(0, draft.taxAmount))
+          : taxEnabled && nextTaxMode === 'exclusive'
+            ? r2Client(lineSum * taxRate)
+            : nextTaxMode === 'inclusive' && taxEnabled && taxRate > 0
+              ? r2Client(lineSum - lineSum / (1 + taxRate))
+              : 0;
+    const subtotal =
+      nextTaxMode === 'inclusive' && taxEnabled && taxRate > 0 ? r2Client(Math.max(0, lineSum - taxAmount)) : lineSum;
+    const estimatedTotal = nextTaxMode === 'exclusive' ? r2Client(lineSum + taxAmount) : lineSum;
+    return { lines: nextLines, subtotal, taxAmount, estimatedTotal };
+  }
+
+  function recalcSaleTotal(nextLines: AssistantDraftSaleLine[], taxMode: 'exclusive' | 'inclusive'): number {
+    const sub = r2Client(nextLines.reduce((acc, x) => acc + (Number(x.qty) || 0) * (Number(x.price) || 0), 0));
+    return taxEnabled && taxMode === 'exclusive' ? r2Client(sub * (1 + taxRate)) : sub;
+  }
+
+  async function recheckDuplicatesBeforeSave(action: 'approve' | 'archive', forceProceed: boolean): Promise<boolean> {
+    if (forceProceed) return true;
+    const payload = buildDuplicateCheckPayload(draft);
+    if (!payload) return true;
+    try {
+      const res = await apiFetch<{ duplicates?: DuplicateMatch[] }>('/api/assistant/check-duplicate', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const fresh = Array.isArray(res.duplicates) ? res.duplicates : [];
+      setLiveDuplicates(fresh);
+      const freshSig = dupSignature(fresh);
+      if (fresh.length > 0 && dismissedDupSig !== freshSig) {
+        setDupConfirmPending(action);
+        return false;
+      }
+      return true;
+    } catch {
+      // Offline or transient error: do not hard-block authorized save/offline queue
+      return true;
+    }
+  }
 
   async function persistAttachedScan(opts: {
     category: 'archive' | 'sale' | 'purchase' | 'expense' | 'inventory';
@@ -555,9 +848,9 @@ function DraftConfirmationCard({
     docId?: string | null;
     docCode?: string | null;
     extracted?: Record<string, unknown>;
-  }) {
-    if (!attachedScan) return;
-    await apiFetch('/api/scans', {
+  }): Promise<DuplicateMatch[]> {
+    if (!attachedScan) return [];
+    const res = await apiFetch<{ scan?: { duplicateWarnings?: DuplicateMatch[] } }>('/api/scans', {
       method: 'POST',
       body: JSON.stringify({
         category: opts.category,
@@ -577,13 +870,17 @@ function DraftConfirmationCard({
       }),
     });
     onScanSaved();
+    return Array.isArray(res?.scan?.duplicateWarnings) ? res.scan!.duplicateWarnings! : [];
   }
 
-  async function handleArchiveOnly() {
+  async function handleArchiveOnly(forceProceed = false) {
     if (busy || isDone || !attachedScan) return;
     setErrMsg('');
     setBusy(true);
     try {
+      const ok = await recheckDuplicatesBeforeSave('archive', forceProceed);
+      if (!ok) return;
+      setDupConfirmPending(null);
       const meta =
         draft.type === 'scan_archive'
           ? {
@@ -632,9 +929,17 @@ function DraftConfirmationCard({
                     title: draft.title,
                     docDate: draft.date,
                   };
-      await persistAttachedScan(meta);
-      onUpdate({ ...item, draft, status: 'archived_only', resultText: 'حُفظ ملف سكان في الأرشيف ✓' });
-      ctx.notify('تم حفظ ملف السكان في الأرشيف بنجاح', 'ok');
+      const saveWarnings = await persistAttachedScan(meta);
+      onUpdate({
+        ...item,
+        draft,
+        status: 'archived_only',
+        resultText: saveWarnings.length ? 'حُفظ في الأرشيف (مع تنبيه تكرار)' : 'حُفظ ملف سكان في الأرشيف ✓',
+      });
+      ctx.notify(
+        saveWarnings.length ? 'تم الحفظ في الأرشيف مع رصد تشابه محتمل بفاتورة سابقة' : 'تم حفظ ملف السكان في الأرشيف بنجاح',
+        saveWarnings.length ? 'warn' : 'ok',
+      );
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'تعذر حفظ ملف السكان.');
     } finally {
@@ -642,16 +947,20 @@ function DraftConfirmationCard({
     }
   }
 
-  async function handleApprove() {
-    if (busy || isDone) return;
+  async function handleApprove(forceProceed = false) {
+    if (busy || isDone || approveLockRef.current) return;
+    approveLockRef.current = true;
     setErrMsg('');
     setBusy(true);
     try {
+      const ok = await recheckDuplicatesBeforeSave('approve', forceProceed);
+      if (!ok) return;
+      setDupConfirmPending(null);
       if (draft.type === 'scan_archive') {
         if (!attachedScan) {
           throw new Error('صورة السكان غير متاحة حالياً — أعد إرفاق الصورة لحفظها.');
         }
-        await persistAttachedScan({
+        const saveWarnings = await persistAttachedScan({
           category: draft.category,
           title: draft.title,
           vendorOrParty: draft.vendorOrParty,
@@ -662,14 +971,23 @@ function DraftConfirmationCard({
           total: draft.total,
           extracted: { items: draft.itemsSummary, memo: draft.memo },
         });
-        onUpdate({ ...item, draft, status: 'approved', resultText: 'تم حفظ ملف السكان ✓' });
-        ctx.notify('تم حفظ ملف السكان في الأرشيف بنجاح', 'ok');
+        onUpdate({
+          ...item,
+          draft,
+          status: 'approved',
+          resultText: saveWarnings.length ? 'تم الحفظ (مع تنبيه تكرار)' : 'تم حفظ ملف السكان ✓',
+        });
+        ctx.notify(
+          saveWarnings.length ? 'تم حفظ ملف السكان مع تنبيه بتشابه فاتورة سابقة' : 'تم حفظ ملف السكان في الأرشيف بنجاح',
+          saveWarnings.length ? 'warn' : 'ok',
+        );
       } else if (draft.type === 'expense') {
         if (!Number.isFinite(draft.amount) || draft.amount <= 0) {
           throw new Error('يرجى إدخال مبلغ صحيح أكبر من صفر.');
         }
         const res = await ctx.postDoc(
           {
+            opId: draftOpIdRef.current,
             kind: 'expense',
             source: draft.source,
             expenseItem: draft.expenseItem.trim() || 'مصروف تشغيلي',
@@ -713,6 +1031,7 @@ function DraftConfirmationCard({
         }
         const res = await ctx.postDoc(
           {
+            opId: draftOpIdRef.current,
             kind: 'receipt',
             partyId: draft.partyId,
             amount: draft.amount,
@@ -768,10 +1087,12 @@ function DraftConfirmationCard({
 
         const res = await ctx.postDoc(
           {
+            opId: draftOpIdRef.current,
             kind: 'purchase',
             partyId: draft.partyId,
             payMethod: draft.payMethod,
             date: draft.date,
+            supplierInvoiceNo: draft.invoiceNumber?.trim() || undefined,
             memo: [draft.invoiceNumber ? `رقم فاتورة المورد: ${draft.invoiceNumber}` : '', draft.memo].filter(Boolean).join(' — '),
             taxMode: draft.taxMode,
             lines: resolvedLines,
@@ -809,6 +1130,7 @@ function DraftConfirmationCard({
       } else if (draft.type === 'sale') {
         const res = await ctx.postDoc(
           {
+            opId: draftOpIdRef.current,
             kind: 'sale',
             partyId: draft.partyId,
             payMethod: draft.payMethod,
@@ -870,6 +1192,7 @@ function DraftConfirmationCard({
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'تعذر تنفيذ العملية حالياً.');
     } finally {
+      approveLockRef.current = false;
       setBusy(false);
     }
   }
@@ -924,6 +1247,91 @@ function DraftConfirmationCard({
           </span>
         )}
       </div>
+
+      {/* Unclear fields indicator (Phase 4) */}
+      {!isDone && unreviewedUnclear.length > 0 && (
+        <div className="rounded-[12px] border border-[var(--wa)]/50 bg-[var(--warning-soft)]/80 px-2.5 py-2 text-[12.5px] text-[var(--wa)] leading-relaxed flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <span className="font-bold">حقول غير واضحة تحتاج مراجعتك: </span>
+            <span className="font-medium">
+              {unreviewedUnclear.map((f) => UNCLEAR_FIELD_LABELS[f] || f).join('، ')}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Duplicate invoice warning (Phase 4 — reviewable & dismissible, never hard-blocks) */}
+      {!isDone && showDupWarning && (
+        <div className="rounded-[12px] border border-[var(--wa)] bg-[var(--warning-soft)]/90 p-2.5 space-y-2 text-[12.5px]">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-1.5 text-[var(--wa)] font-bold min-w-0">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>تحذير: احتمال وجود فاتورة مكررة ({liveDuplicates.length})</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setDismissedDupSig(currentDupSig);
+                setDupConfirmPending(null);
+              }}
+              className="shrink-0 text-[11.5px] font-bold px-2 py-0.5 rounded-md bg-[var(--card)] border border-[var(--wa)]/40 text-[var(--wa)] cursor-pointer"
+            >
+              تجاهل
+            </button>
+          </div>
+          <div className="space-y-1.5">
+            {liveDuplicates.slice(0, 3).map((m) => (
+              <div
+                key={`${m.source}:${m.id}`}
+                className="rounded-[9px] bg-[var(--card)]/90 border border-[var(--wa)]/30 px-2.5 py-1.5 space-y-0.5 text-[12px] text-[var(--tx)]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold truncate">
+                    {m.source === 'doc' ? 'مستند مسجل' : 'أرشيف السكان'} — {m.invoiceNumber || m.code}
+                  </span>
+                  <span
+                    className={`shrink-0 text-[11px] font-bold px-1.5 py-0.5 rounded ${
+                      m.confidence === 'high'
+                        ? 'bg-[var(--error-soft)] text-[var(--er)]'
+                        : 'bg-[var(--warning-soft)] text-[var(--wa)]'
+                    }`}
+                  >
+                    {m.confidence === 'high' ? 'تطابق عالٍ' : 'تشابه محتمل'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[var(--mu)]">
+                  <span className="truncate">{m.partyName || m.reason}</span>
+                  <span dir="ltr" className="shrink-0 font-semibold text-[var(--tx)]">
+                    {m.date} • {formatSar(m.total, currency)}
+                  </span>
+                </div>
+                <div className="text-[11.5px] text-[var(--wa)]">{m.reason}</div>
+              </div>
+            ))}
+          </div>
+          {dupConfirmPending && (
+            <div className="flex items-center gap-2 pt-0.5">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => (dupConfirmPending === 'archive' ? handleArchiveOnly(true) : handleApprove(true))}
+                className="flex-1 min-h-[38px] px-2.5 rounded-[10px] bg-[var(--wa)] text-white text-[12.5px] font-bold cursor-pointer disabled:opacity-50"
+              >
+                {dupConfirmPending === 'archive' ? 'حفظ رغم التحذير' : 'اعتماد رغم التحذير'}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setDupConfirmPending(null)}
+                className="min-h-[38px] px-3 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[var(--tx)] text-[12.5px] font-semibold cursor-pointer"
+              >
+                إلغاء
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Body Summary or Inline Edit */}
       {!editing ? (
@@ -1105,46 +1513,235 @@ function DraftConfirmationCard({
               {draft.note}
             </div>
           )}
+          {liveMismatchMsg && !draft.note?.includes('عدم تطابق') && (
+            <div className="text-[12.5px] font-medium text-[var(--wa)] bg-[var(--warning-soft)]/80 rounded-[10px] px-2.5 py-1.5 mt-1">
+              {liveMismatchMsg}
+            </div>
+          )}
         </div>
       ) : (
-        <div className="space-y-2">
+        <div className="space-y-2.5">
+          {liveMismatchMsg && (
+            <div className="text-[12px] font-semibold text-[var(--wa)] bg-[var(--warning-soft)]/85 border border-[var(--wa)]/40 rounded-[10px] px-2.5 py-1.5 flex items-start gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>{liveMismatchMsg}</span>
+            </div>
+          )}
+
           {draft.type === 'scan_archive' && (
             <>
-              <input
-                type="text"
-                value={draft.title}
-                onChange={(e) => setDraft({ ...draft, title: e.target.value })}
-                placeholder="عنوان الملف"
-                className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12.5px]"
-              />
-              <select
-                value={draft.category}
-                onChange={(e) => setDraft({ ...draft, category: e.target.value as AssistantDraftScanArchive['category'] })}
-                className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12.5px]"
-              >
-                {Object.entries(SCAN_CATEGORY_LABELS).map(([k, lbl]) => (
-                  <option key={k} value={k}>
-                    {lbl}
-                  </option>
-                ))}
-              </select>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label className="text-[11.5px] font-semibold text-[var(--mu)]">عنوان الملف</label>
                 <input
                   type="text"
-                  value={draft.vendorOrParty}
-                  onChange={(e) => setDraft({ ...draft, vendorOrParty: e.target.value })}
-                  placeholder="اسم المورد/العميل"
-                  className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12px]"
-                />
-                <input
-                  type="number"
-                  step="0.01"
-                  value={draft.total}
-                  onChange={(e) => setDraft({ ...draft, total: Number(e.target.value) })}
-                  placeholder="الإجمالي"
-                  className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12px]"
+                  value={draft.title}
+                  onChange={(e) => {
+                    markReviewed('title');
+                    setDraft({ ...draft, title: e.target.value });
+                  }}
+                  placeholder="عنوان الملف"
+                  className={inputCls('title', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12.5px]')}
                 />
               </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="text-[11.5px] font-semibold text-[var(--mu)]">القسم</label>
+                  <select
+                    value={draft.category}
+                    onChange={(e) => {
+                      markReviewed('category');
+                      setDraft({ ...draft, category: e.target.value as AssistantDraftScanArchive['category'] });
+                    }}
+                    className={inputCls('category', 'w-full min-h-[40px] px-2 rounded-[10px] border text-[12.5px]')}
+                  >
+                    {Object.entries(SCAN_CATEGORY_LABELS).map(([k, lbl]) => (
+                      <option key={k} value={k}>
+                        {lbl}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11.5px] font-semibold text-[var(--mu)]">التاريخ</label>
+                  <input
+                    type="date"
+                    value={draft.date}
+                    onChange={(e) => {
+                      markReviewed('date');
+                      setDraft({ ...draft, date: e.target.value });
+                    }}
+                    className={inputCls('date', 'w-full min-h-[40px] px-2 rounded-[10px] border text-[12px]')}
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="text-[11.5px] font-semibold text-[var(--mu)]">المورد / الجهة</label>
+                  <input
+                    type="text"
+                    value={draft.vendorOrParty}
+                    onChange={(e) => {
+                      markReviewed('vendorOrParty');
+                      setDraft({ ...draft, vendorOrParty: e.target.value });
+                    }}
+                    placeholder="اسم المورد/العميل"
+                    className={inputCls('vendorOrParty', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12px]')}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11.5px] font-semibold text-[var(--mu)]">رقم الفاتورة</label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={draft.invoiceNumber}
+                    onChange={(e) => {
+                      markReviewed('invoiceNumber');
+                      setDraft({ ...draft, invoiceNumber: e.target.value });
+                    }}
+                    placeholder="INV-..."
+                    className={inputCls('invoiceNumber', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12px]')}
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-[var(--mu)]">الفرعي</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={draft.subtotal}
+                    onChange={(e) => {
+                      markReviewed('subtotal');
+                      const sub = r2Client(Math.max(0, Number(e.target.value) || 0));
+                      setDraft({ ...draft, subtotal: sub, total: r2Client(sub + draft.taxAmount) });
+                    }}
+                    className={inputCls('subtotal', 'w-full min-h-[40px] px-2 rounded-[10px] border text-[12px]')}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-[var(--mu)]">الضريبة</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={draft.taxAmount}
+                    onChange={(e) => {
+                      markReviewed('taxAmount');
+                      const tax = r2Client(Math.max(0, Number(e.target.value) || 0));
+                      setDraft({ ...draft, taxAmount: tax, total: r2Client(draft.subtotal + tax) });
+                    }}
+                    className={inputCls('taxAmount', 'w-full min-h-[40px] px-2 rounded-[10px] border text-[12px]')}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-[var(--mu)]">الإجمالي</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={draft.total}
+                    onChange={(e) => {
+                      markReviewed('total');
+                      setDraft({ ...draft, total: r2Client(Math.max(0, Number(e.target.value) || 0)) });
+                    }}
+                    className={inputCls('total', 'w-full min-h-[40px] px-2 rounded-[10px] border text-[12px] font-bold')}
+                  />
+                </div>
+              </div>
+              {draft.itemsSummary.length > 0 && (
+                <div className="space-y-1.5 pt-1 border-t border-[var(--bd)]/70">
+                  <div className="flex items-center justify-between text-[11.5px] font-bold text-[var(--mu)]">
+                    <span className={isUnclear('lines') ? 'text-[var(--wa)]' : ''}>الأصناف ({draft.itemsSummary.length})</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ls = r2Client(draft.itemsSummary.reduce((acc, it) => acc + it.qty * it.price, 0));
+                        markReviewed('subtotal');
+                        markReviewed('total');
+                        setDraft({ ...draft, subtotal: ls, total: r2Client(ls + draft.taxAmount) });
+                      }}
+                      className="text-[11px] font-bold text-[var(--pri)] cursor-pointer"
+                    >
+                      احسب الإجمالي من الأصناف
+                    </button>
+                  </div>
+                  {draft.itemsSummary.map((it, idx) => (
+                    <div
+                      key={idx}
+                      className={`rounded-[10px] p-2 border space-y-1.5 ${
+                        isUnclear('lines') ? 'border-[var(--wa)]/60 bg-[var(--warning-soft)]/30' : 'border-[var(--bd)] bg-[var(--card)]/70'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={it.name}
+                          onChange={(e) => {
+                            markReviewed('lines');
+                            const next = draft.itemsSummary.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x));
+                            setDraft({ ...draft, itemsSummary: next });
+                          }}
+                          placeholder="اسم الصنف"
+                          className="flex-1 min-w-0 min-h-[36px] px-2 rounded-[8px] bg-[var(--card)] border border-[var(--bd)] text-[12px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            markReviewed('lines');
+                            const next = draft.itemsSummary.filter((_, i) => i !== idx);
+                            setDraft({ ...draft, itemsSummary: next });
+                          }}
+                          aria-label="حذف السطر"
+                          className="min-h-[36px] w-[36px] rounded-[8px] border border-[var(--bd)] bg-[var(--card)] text-[var(--mu)] hover:text-[var(--er)] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={it.qty}
+                          onChange={(e) => {
+                            markReviewed('lines');
+                            const qty = Math.max(0, Number(e.target.value) || 0);
+                            const next = draft.itemsSummary.map((x, i) => (i === idx ? { ...x, qty } : x));
+                            setDraft({ ...draft, itemsSummary: next });
+                          }}
+                          placeholder="الكمية"
+                          className="w-full min-h-[36px] px-2 rounded-[8px] bg-[var(--card)] border border-[var(--bd)] text-[12px]"
+                        />
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={it.price}
+                          onChange={(e) => {
+                            markReviewed('lines');
+                            const price = Math.max(0, Number(e.target.value) || 0);
+                            const next = draft.itemsSummary.map((x, i) => (i === idx ? { ...x, price } : x));
+                            setDraft({ ...draft, itemsSummary: next });
+                          }}
+                          placeholder="السعر"
+                          className="w-full min-h-[36px] px-2 rounded-[8px] bg-[var(--card)] border border-[var(--bd)] text-[12px]"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <input
+                type="text"
+                value={draft.memo}
+                onChange={(e) => {
+                  markReviewed('memo');
+                  setDraft({ ...draft, memo: e.target.value });
+                }}
+                placeholder="ملاحظة"
+                className={inputCls('memo', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12px]')}
+              />
             </>
           )}
 
@@ -1153,30 +1750,42 @@ function DraftConfirmationCard({
               <input
                 type="text"
                 value={draft.expenseItem}
-                onChange={(e) => setDraft({ ...draft, expenseItem: e.target.value })}
+                onChange={(e) => {
+                  markReviewed('expenseItem');
+                  setDraft({ ...draft, expenseItem: e.target.value });
+                }}
                 placeholder="بند المصروف"
-                className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12.5px]"
+                className={inputCls('expenseItem', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12.5px]')}
               />
               <div className="grid grid-cols-2 gap-2">
                 <input
                   type="number"
                   step="0.01"
                   value={draft.amount}
-                  onChange={(e) => setDraft({ ...draft, amount: Number(e.target.value) })}
+                  onChange={(e) => {
+                    markReviewed('amount');
+                    setDraft({ ...draft, amount: Number(e.target.value) });
+                  }}
                   placeholder="المبلغ"
-                  className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12.5px]"
+                  className={inputCls('amount', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12.5px]')}
                 />
                 <input
                   type="date"
                   value={draft.date}
-                  onChange={(e) => setDraft({ ...draft, date: e.target.value })}
-                  className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12px]"
+                  onChange={(e) => {
+                    markReviewed('date');
+                    setDraft({ ...draft, date: e.target.value });
+                  }}
+                  className={inputCls('date', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12px]')}
                 />
               </div>
               <select
                 value={draft.source}
-                onChange={(e) => setDraft({ ...draft, source: e.target.value as AssistantDraftExpense['source'] })}
-                className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12.5px]"
+                onChange={(e) => {
+                  markReviewed('source');
+                  setDraft({ ...draft, source: e.target.value as AssistantDraftExpense['source'] });
+                }}
+                className={inputCls('source', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12.5px]')}
               >
                 {Object.entries(EXPENSE_SOURCE_LABELS).map(([k, lbl]) => (
                   <option key={k} value={k}>
@@ -1187,9 +1796,12 @@ function DraftConfirmationCard({
               <input
                 type="text"
                 value={draft.memo}
-                onChange={(e) => setDraft({ ...draft, memo: e.target.value })}
+                onChange={(e) => {
+                  markReviewed('memo');
+                  setDraft({ ...draft, memo: e.target.value });
+                }}
                 placeholder="ملاحظة / اسم المورد"
-                className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12px]"
+                className={inputCls('memo', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12px]')}
               />
             </>
           )}
@@ -1201,14 +1813,20 @@ function DraftConfirmationCard({
                   type="number"
                   step="0.01"
                   value={draft.amount}
-                  onChange={(e) => setDraft({ ...draft, amount: Number(e.target.value) })}
+                  onChange={(e) => {
+                    markReviewed('amount');
+                    setDraft({ ...draft, amount: Number(e.target.value) });
+                  }}
                   placeholder="المبلغ"
-                  className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12.5px]"
+                  className={inputCls('amount', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12.5px]')}
                 />
                 <select
                   value={draft.payMethod}
-                  onChange={(e) => setDraft({ ...draft, payMethod: e.target.value === 'bank' ? 'bank' : 'cash' })}
-                  className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12.5px]"
+                  onChange={(e) => {
+                    markReviewed('payMethod');
+                    setDraft({ ...draft, payMethod: e.target.value === 'bank' ? 'bank' : 'cash' });
+                  }}
+                  className={inputCls('payMethod', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12.5px]')}
                 >
                   <option value="cash">نقدي</option>
                   <option value="bank">تحويل بنكي</option>
@@ -1217,63 +1835,334 @@ function DraftConfirmationCard({
               <input
                 type="date"
                 value={draft.date}
-                onChange={(e) => setDraft({ ...draft, date: e.target.value })}
-                className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12px]"
+                onChange={(e) => {
+                  markReviewed('date');
+                  setDraft({ ...draft, date: e.target.value });
+                }}
+                className={inputCls('date', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12px]')}
               />
               <input
                 type="text"
                 value={draft.memo}
-                onChange={(e) => setDraft({ ...draft, memo: e.target.value })}
+                onChange={(e) => {
+                  markReviewed('memo');
+                  setDraft({ ...draft, memo: e.target.value });
+                }}
                 placeholder="البيان"
-                className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12px]"
+                className={inputCls('memo', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12px]')}
               />
             </>
           )}
 
           {draft.type === 'purchase' && (
             <>
-              <select
-                value={draft.payMethod}
-                onChange={(e) => setDraft({ ...draft, payMethod: e.target.value as AssistantDraftPurchase['payMethod'] })}
-                className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12.5px]"
-              >
-                <option value="cash">نقدي</option>
-                <option value="bank">تحويل بنكي</option>
-                {draft.partyId && <option value="credit">آجل</option>}
-              </select>
-              <input
-                type="date"
-                value={draft.date}
-                onChange={(e) => setDraft({ ...draft, date: e.target.value })}
-                className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12px]"
-              />
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="text-[11.5px] font-semibold text-[var(--mu)]">رقم فاتورة المورد</label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={draft.invoiceNumber || ''}
+                    onChange={(e) => {
+                      markReviewed('invoiceNumber');
+                      setDraft({ ...draft, invoiceNumber: e.target.value });
+                    }}
+                    placeholder="INV-..."
+                    className={inputCls('invoiceNumber', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12px]')}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11.5px] font-semibold text-[var(--mu)]">التاريخ</label>
+                  <input
+                    type="date"
+                    value={draft.date}
+                    onChange={(e) => {
+                      markReviewed('date');
+                      setDraft({ ...draft, date: e.target.value });
+                    }}
+                    className={inputCls('date', 'w-full min-h-[40px] px-2 rounded-[10px] border text-[12px]')}
+                  />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11.5px] font-semibold text-[var(--mu)]">اسم المورد</label>
+                <input
+                  type="text"
+                  value={draft.partyName}
+                  onChange={(e) => {
+                    markReviewed('partyName');
+                    setDraft({ ...draft, partyName: e.target.value });
+                  }}
+                  placeholder="اسم المورد"
+                  className={inputCls('partyName', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12.5px]')}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="text-[11.5px] font-semibold text-[var(--mu)]">الدفع</label>
+                  <select
+                    value={draft.payMethod}
+                    onChange={(e) => {
+                      markReviewed('payMethod');
+                      setDraft({ ...draft, payMethod: e.target.value as AssistantDraftPurchase['payMethod'] });
+                    }}
+                    className={inputCls('payMethod', 'w-full min-h-[40px] px-2 rounded-[10px] border text-[12.5px]')}
+                  >
+                    <option value="cash">نقدي</option>
+                    <option value="bank">تحويل بنكي</option>
+                    {draft.partyId && <option value="credit">آجل</option>}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11.5px] font-semibold text-[var(--mu)]">الضريبة</label>
+                  <select
+                    value={draft.taxMode}
+                    onChange={(e) => {
+                      markReviewed('taxMode');
+                      const nextMode = e.target.value === 'inclusive' ? 'inclusive' : 'exclusive';
+                      setPurchaseTaxEdited(false);
+                      setDraft({ ...draft, taxMode: nextMode, ...recalcPurchase(draft.lines, nextMode) });
+                    }}
+                    className={inputCls('taxMode', 'w-full min-h-[40px] px-2 rounded-[10px] border text-[12px]')}
+                  >
+                    <option value="exclusive">غير شاملة الضريبة</option>
+                    <option value="inclusive">شاملة الضريبة</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-1.5 pt-1 border-t border-[var(--bd)]/70">
+                <div className="text-[11.5px] font-bold text-[var(--mu)] flex items-center justify-between">
+                  <span className={isUnclear('lines') ? 'text-[var(--wa)]' : ''}>الأصناف ({draft.lines.length})</span>
+                  <span>المجموع: {formatSar(draft.estimatedTotal, currency)}</span>
+                </div>
+                {draft.lines.map((l, idx) => (
+                  <div
+                    key={idx}
+                    className={`rounded-[10px] p-2 border space-y-1.5 ${
+                      isUnclear('lines') ? 'border-[var(--wa)]/60 bg-[var(--warning-soft)]/30' : 'border-[var(--bd)] bg-[var(--card)]/70'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={l.itemName}
+                        onChange={(e) => {
+                          markReviewed('lines');
+                          const nextLines = draft.lines.map((x, i) => (i === idx ? { ...x, itemName: e.target.value } : x));
+                          setDraft({ ...draft, ...recalcPurchase(nextLines, draft.taxMode) });
+                        }}
+                        placeholder="اسم الصنف"
+                        className="flex-1 min-w-0 min-h-[38px] px-2 rounded-[8px] bg-[var(--card)] border border-[var(--bd)] text-[12px]"
+                      />
+                      <button
+                        type="button"
+                        disabled={draft.lines.length <= 1}
+                        onClick={() => {
+                          if (draft.lines.length <= 1) return;
+                          markReviewed('lines');
+                          const nextLines = draft.lines.filter((_, i) => i !== idx);
+                          setDraft({ ...draft, ...recalcPurchase(nextLines, draft.taxMode) });
+                        }}
+                        aria-label="حذف الصنف"
+                        className="min-h-[38px] w-[38px] rounded-[8px] border border-[var(--bd)] bg-[var(--card)] text-[var(--mu)] hover:text-[var(--er)] inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-35"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 items-center">
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        value={l.qty}
+                        onChange={(e) => {
+                          markReviewed('lines');
+                          const qty = Math.max(0.01, Number(e.target.value) || 0);
+                          const nextLines = draft.lines.map((x, i) => (i === idx ? { ...x, qty } : x));
+                          setDraft({ ...draft, ...recalcPurchase(nextLines, draft.taxMode) });
+                        }}
+                        placeholder="كمية"
+                        className="w-full min-h-[38px] px-2 rounded-[8px] bg-[var(--card)] border border-[var(--bd)] text-[12px]"
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={l.price}
+                        onChange={(e) => {
+                          markReviewed('lines');
+                          const price = Math.max(0, Number(e.target.value) || 0);
+                          const nextLines = draft.lines.map((x, i) => (i === idx ? { ...x, price } : x));
+                          setDraft({ ...draft, ...recalcPurchase(nextLines, draft.taxMode) });
+                        }}
+                        placeholder="سعر"
+                        className="w-full min-h-[38px] px-2 rounded-[8px] bg-[var(--card)] border border-[var(--bd)] text-[12px]"
+                      />
+                      <div className="text-left text-[12px] font-bold text-[var(--tx)] truncate">
+                        {formatSar(l.qty * l.price, currency)}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-[var(--mu)]">مبلغ الضريبة</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={draft.taxAmount}
+                    onChange={(e) => {
+                      markReviewed('taxAmount');
+                      const tax = Math.max(0, Number(e.target.value) || 0);
+                      setPurchaseTaxEdited(true);
+                      setDraft({ ...draft, ...recalcPurchase(draft.lines, draft.taxMode, tax) });
+                    }}
+                    className={inputCls('taxAmount', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12px]')}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-[var(--mu)]">الإجمالي المحسوب</label>
+                  <div className="min-h-[40px] px-2.5 rounded-[10px] border border-[var(--bd)] bg-[var(--surface-2)] flex items-center justify-between text-[12.5px] font-bold text-[var(--pri)]">
+                    <span>{formatSar(draft.estimatedTotal, currency)}</span>
+                  </div>
+                </div>
+              </div>
               <input
                 type="text"
                 value={draft.memo}
-                onChange={(e) => setDraft({ ...draft, memo: e.target.value })}
+                onChange={(e) => {
+                  markReviewed('memo');
+                  setDraft({ ...draft, memo: e.target.value });
+                }}
                 placeholder="ملاحظة الفاتورة"
-                className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12px]"
+                className={inputCls('memo', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12px]')}
               />
             </>
           )}
 
           {draft.type === 'sale' && (
             <>
-              <select
-                value={draft.payMethod}
-                onChange={(e) => setDraft({ ...draft, payMethod: e.target.value as AssistantDraftSale['payMethod'] })}
-                className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12.5px]"
-              >
-                <option value="cash">نقدي</option>
-                <option value="bank">تحويل بنكي</option>
-                {draft.partyId && <option value="credit">آجل</option>}
-              </select>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="text-[11.5px] font-semibold text-[var(--mu)]">الدفع</label>
+                  <select
+                    value={draft.payMethod}
+                    onChange={(e) => {
+                      markReviewed('payMethod');
+                      setDraft({ ...draft, payMethod: e.target.value as AssistantDraftSale['payMethod'] });
+                    }}
+                    className={inputCls('payMethod', 'w-full min-h-[40px] px-2 rounded-[10px] border text-[12.5px]')}
+                  >
+                    <option value="cash">نقدي</option>
+                    <option value="bank">تحويل بنكي</option>
+                    {draft.partyId && <option value="credit">آجل</option>}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11.5px] font-semibold text-[var(--mu)]">التاريخ</label>
+                  <input
+                    type="date"
+                    value={draft.date}
+                    onChange={(e) => {
+                      markReviewed('date');
+                      setDraft({ ...draft, date: e.target.value });
+                    }}
+                    className={inputCls('date', 'w-full min-h-[40px] px-2 rounded-[10px] border text-[12px]')}
+                  />
+                </div>
+              </div>
+
+              {isSalePriceLocked && (
+                <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--mu)] bg-[var(--card)] border border-[var(--bd)] rounded-[9px] px-2.5 py-1.5">
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  <span>سعر البيع مقفول حسب صلاحياتك أو إعدادات المنشأة</span>
+                </div>
+              )}
+
+              <div className="space-y-1.5 pt-1 border-t border-[var(--bd)]/70">
+                <div className="text-[11.5px] font-bold text-[var(--mu)] flex items-center justify-between">
+                  <span className={isUnclear('lines') ? 'text-[var(--wa)]' : ''}>الأصناف ({draft.lines.length})</span>
+                  <span>الإجمالي: {formatSar(draft.estimatedTotal, currency)}</span>
+                </div>
+                {draft.lines.map((l, idx) => (
+                  <div
+                    key={`${l.itemId}-${idx}`}
+                    className={`rounded-[10px] p-2 border space-y-1.5 ${
+                      isUnclear('lines') ? 'border-[var(--wa)]/60 bg-[var(--warning-soft)]/30' : 'border-[var(--bd)] bg-[var(--card)]/70'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12.5px] font-bold truncate text-[var(--tx)]">{l.itemName}</span>
+                      <button
+                        type="button"
+                        disabled={draft.lines.length <= 1}
+                        onClick={() => {
+                          if (draft.lines.length <= 1) return;
+                          markReviewed('lines');
+                          const nextLines = draft.lines.filter((_, i) => i !== idx);
+                          setDraft({ ...draft, lines: nextLines, estimatedTotal: recalcSaleTotal(nextLines, draft.taxMode) });
+                        }}
+                        aria-label="حذف الصنف"
+                        className="min-h-[34px] w-[34px] rounded-[8px] border border-[var(--bd)] bg-[var(--card)] text-[var(--mu)] hover:text-[var(--er)] inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-35"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 items-center">
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        value={l.qty}
+                        onChange={(e) => {
+                          markReviewed('lines');
+                          const qty = Math.max(0.01, Number(e.target.value) || 0);
+                          const nextLines = draft.lines.map((x, i) => (i === idx ? { ...x, qty } : x));
+                          setDraft({ ...draft, lines: nextLines, estimatedTotal: recalcSaleTotal(nextLines, draft.taxMode) });
+                        }}
+                        placeholder="كمية"
+                        className="w-full min-h-[38px] px-2 rounded-[8px] bg-[var(--card)] border border-[var(--bd)] text-[12px]"
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={l.price}
+                        readOnly={isSalePriceLocked}
+                        disabled={isSalePriceLocked}
+                        onChange={(e) => {
+                          if (isSalePriceLocked) return;
+                          markReviewed('lines');
+                          const price = Math.max(0, Number(e.target.value) || 0);
+                          const nextLines = draft.lines.map((x, i) => (i === idx ? { ...x, price } : x));
+                          setDraft({ ...draft, lines: nextLines, estimatedTotal: recalcSaleTotal(nextLines, draft.taxMode) });
+                        }}
+                        placeholder="سعر"
+                        className={`w-full min-h-[38px] px-2 rounded-[8px] border border-[var(--bd)] text-[12px] ${
+                          isSalePriceLocked ? 'bg-[var(--surface-2)] text-[var(--mu)] cursor-not-allowed' : 'bg-[var(--card)]'
+                        }`}
+                      />
+                      <div className="text-left text-[12px] font-bold text-[var(--tx)] truncate">
+                        {formatSar(l.qty * l.price, currency)}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
               <input
                 type="text"
                 value={draft.memo}
-                onChange={(e) => setDraft({ ...draft, memo: e.target.value })}
+                onChange={(e) => {
+                  markReviewed('memo');
+                  setDraft({ ...draft, memo: e.target.value });
+                }}
                 placeholder="ملاحظة الفاتورة"
-                className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12px]"
+                className={inputCls('memo', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12px]')}
               />
             </>
           )}
@@ -1283,15 +2172,21 @@ function DraftConfirmationCard({
               <input
                 type="text"
                 value={draft.taskTitle}
-                onChange={(e) => setDraft({ ...draft, taskTitle: e.target.value })}
+                onChange={(e) => {
+                  markReviewed('taskTitle');
+                  setDraft({ ...draft, taskTitle: e.target.value });
+                }}
                 placeholder="عنوان المهمة"
-                className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12.5px]"
+                className={inputCls('taskTitle', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12.5px]')}
               />
               <input
                 type="date"
                 value={draft.date}
-                onChange={(e) => setDraft({ ...draft, date: e.target.value })}
-                className="w-full min-h-[38px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[12px]"
+                onChange={(e) => {
+                  markReviewed('date');
+                  setDraft({ ...draft, date: e.target.value });
+                }}
+                className={inputCls('date', 'w-full min-h-[40px] px-2.5 rounded-[10px] border text-[12px]')}
               />
             </>
           )}
@@ -1315,7 +2210,7 @@ function DraftConfirmationCard({
             <button
               type="button"
               disabled={busy}
-              onClick={handleApprove}
+              onClick={() => handleApprove(false)}
               className="flex-1 min-w-0 min-h-[44px] px-2.5 rounded-[12px] orvex-pri-grad text-[13.5px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 leading-tight"
             >
               <Check className="w-4 h-4 shrink-0" />
@@ -1344,7 +2239,7 @@ function DraftConfirmationCard({
             <button
               type="button"
               disabled={busy}
-              onClick={handleArchiveOnly}
+              onClick={() => handleArchiveOnly(false)}
               className="w-full min-h-[40px] px-3 py-1.5 rounded-[11px] bg-[var(--card)] border border-[var(--bd)] text-[var(--pri)] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer leading-snug"
             >
               <ScanLine className="w-4 h-4 shrink-0" />
@@ -1550,6 +2445,134 @@ function ScansArchiveView({
   );
 }
 
+const AUDIT_ACTION_LABELS: Record<string, string> = {
+  ai_chat: 'محادثة ذكية',
+  ai_image_scan: 'مسح صورة فاتورة',
+  fast_summary: 'ملخص سريع (SQL)',
+  period_comparison: 'مقارنة فترة (SQL)',
+  quota_exceeded: 'تجاوز الحصة الشهرية',
+};
+
+const AUDIT_STATUS_META: Record<string, { label: string; cls: string }> = {
+  ok: { label: 'ناجح', cls: 'bg-[var(--success-soft)] text-[var(--ok)]' },
+  error: { label: 'خطأ', cls: 'bg-[var(--error-soft)] text-[var(--er)]' },
+  timeout: { label: 'مهلة منتهية', cls: 'bg-[var(--warning-soft)] text-[var(--wa)]' },
+  blocked_quota: { label: 'حصة منتهية', cls: 'bg-[var(--error-soft)] text-[var(--er)]' },
+  in_progress: { label: 'قيد التنفيذ', cls: 'bg-[var(--primary-soft)] text-[var(--pri)]' },
+};
+
+function AssistantAuditView({ ctx }: { ctx: AppCtx }) {
+  const [logs, setLogs] = useState<AssistantAuditLogRow[]>([]);
+  const [quota, setQuota] = useState<AssistantQuotaInfo | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [errMsg, setErrMsg] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setErrMsg('');
+    try {
+      const qs = statusFilter === 'all' ? '' : `?status=${encodeURIComponent(statusFilter)}&limit=60`;
+      const res = await apiFetch<{ logs: AssistantAuditLogRow[]; quota?: AssistantQuotaInfo }>(
+        `/api/assistant/audit${qs || '?limit=60'}`,
+      );
+      setLogs(Array.isArray(res.logs) ? res.logs : []);
+      if (res.quota) setQuota(res.quota);
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'تعذر تحميل سجل التدقيق.');
+    } finally {
+      setLoading(false);
+    }
+  }, [statusFilter]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const filters = [
+    { key: 'all', label: 'الكل' },
+    { key: 'ok', label: 'ناجح' },
+    { key: 'error', label: 'خطأ' },
+    { key: 'timeout', label: 'مهلة' },
+    { key: 'blocked_quota', label: 'حصة منتهية' },
+  ];
+
+  return (
+    <div className="flex-1 flex flex-col overflow-hidden bg-[var(--bg)]">
+      <div className="shrink-0 px-3 py-2.5 bg-[var(--card)] border-b border-[var(--bd)] space-y-2">
+        {quota && (
+          <div className="flex items-center justify-between text-[12.5px] font-bold text-[var(--tx)]">
+            <span>حصتك لشهر {quota.monthKey}</span>
+            <span className="text-[var(--pri)] tabular-nums">
+              {quota.used} / {quota.limit} (المتبقي {quota.remaining})
+            </span>
+          </div>
+        )}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          {filters.map((f) => (
+            <button
+              key={f.key}
+              type="button"
+              onClick={() => setStatusFilter(f.key)}
+              className={`shrink-0 px-3 py-1.5 rounded-full text-[12px] font-bold cursor-pointer ${
+                statusFilter === f.key
+                  ? 'orvex-pri-grad'
+                  : 'bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)]'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-3 space-y-2">
+        {loading ? (
+          <div className="text-center text-[13px] font-semibold text-[var(--mu)] py-8">جاري تحميل سجل التدقيق...</div>
+        ) : errMsg ? (
+          <div className="rounded-[12px] bg-[var(--error-soft)] border border-[var(--error-bd)] text-[var(--er)] px-3 py-2.5 text-[13px] font-semibold">
+            {errMsg}
+          </div>
+        ) : logs.length === 0 ? (
+          <div className="text-center text-[13px] font-semibold text-[var(--mu)] py-8">لا توجد سجلات مطابقة حالياً.</div>
+        ) : (
+          logs.map((row) => {
+            const meta = AUDIT_STATUS_META[row.status] || { label: row.status, cls: 'bg-[var(--surface-2)] text-[var(--mu)]' };
+            return (
+              <div
+                key={row.id}
+                className="rounded-[13px] bg-[var(--card)] border border-[var(--bd)] p-2.5 space-y-1 text-[12.5px]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-[var(--tx)] truncate">
+                    {AUDIT_ACTION_LABELS[row.actionType] || row.actionType}
+                  </span>
+                  <span className={`shrink-0 px-2 py-0.5 rounded-full text-[11px] font-bold ${meta.cls}`}>
+                    {meta.label}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[var(--mu)]">
+                  <span className="truncate">{row.userName || row.userId}</span>
+                  <span dir="ltr" className="shrink-0 tabular-nums text-[11.5px]">
+                    {row.createdAt.slice(0, 16).replace('T', ' ')}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--mu)]">
+                  <span>الشهر: {row.monthKey}</span>
+                  <span className="tabular-nums">
+                    {row.durationMs > 0 ? `${row.durationMs}ms` : ''}
+                    {row.errorCode ? ` • ${row.errorCode}` : ''}
+                  </span>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function SmartAssistantSheet({
   ctx,
   open,
@@ -1560,6 +2583,12 @@ export function SmartAssistantSheet({
   onClose: () => void;
 }) {
   const storageKey = `orvex_assistant_history:${ctx.user.tenantId}:${ctx.user.id}`;
+  const orv078Perms = ctx.user.perms?.['ORV-078'] as string[] | undefined;
+  const canViewAudit =
+    ctx.user.roleKey === 'owner' ||
+    Boolean((ctx.user.perms?.['*'] as string[] | undefined)?.includes('*')) ||
+    Boolean(orv078Perms?.includes('*') || orv078Perms?.includes('view'));
+
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
     try {
       const raw = window.localStorage.getItem(storageKey);
@@ -1572,7 +2601,7 @@ export function SmartAssistantSheet({
     }
     return [];
   });
-  const [activeTab, setActiveTab] = useState<'chat' | 'scans'>('chat');
+  const [activeTab, setActiveTab] = useState<'chat' | 'scans' | 'audit'>('chat');
   const [scanRefreshKey, setScanRefreshKey] = useState(0);
   const [input, setInput] = useState('');
   const [showAllPrompts, setShowAllPrompts] = useState(false);
@@ -1584,12 +2613,50 @@ export function SmartAssistantSheet({
   const [listening, setListening] = useState(false);
   const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
   const [lastFailedImage, setLastFailedImage] = useState<PendingImage | null>(null);
+  const [quota, setQuota] = useState<AssistantQuotaInfo | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
+  const [reconnectedNotice, setReconnectedNotice] = useState(false);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const scanImagesRef = useRef<Map<string, { mimeType: string; base64: string }>>(new Map());
+  const sendingRef = useRef(false);
+
+  const fetchQuota = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ quota: AssistantQuotaInfo }>('/api/assistant/quota');
+      if (res.quota) setQuota(res.quota);
+    } catch {
+      // keep previous quota snapshot quietly when offline
+    }
+  }, []);
+
+  useEffect(() => {
+    if (open && isOnline) {
+      void fetchQuota();
+    }
+  }, [open, isOnline, fetchQuota]);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      setReconnectedNotice(true);
+      void fetchQuota();
+      window.setTimeout(() => setReconnectedNotice(false), 3500);
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      setReconnectedNotice(false);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [fetchQuota]);
 
   useEffect(() => {
     try {
@@ -1667,8 +2734,25 @@ export function SmartAssistantSheet({
   async function sendMessage(rawText: string, attached?: PendingImage | null) {
     const imgToSend = attached === undefined ? pendingImage : attached;
     const text = rawText.trim() || (imgToSend ? 'سوي سكان لهذه الفاتورة واستخرج كامل بياناتها' : '');
-    if (!text || loading) return;
+    if (!text || loading || sendingRef.current) return;
 
+    // Never send or lose user text when offline; no fake success or duplicate queuing
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setIsOnline(false);
+      setLastFailedPrompt(text);
+      setLastFailedImage(imgToSend || null);
+      if (rawText.trim()) setInput(rawText);
+      ctx.notify('انقطع الاتصال بالإنترنت — سؤالك محفوظ وجاهز للإرسال عند عودة الاتصال.', 'warn');
+      return;
+    }
+
+    if (quota && quota.remaining <= 0) {
+      ctx.notify(`انتهت حصتك الشهرية (${quota.limit} سؤال لشهر ${quota.monthKey}). تتجدد بداية الشهر القادم.`, 'warn');
+      return;
+    }
+
+    sendingRef.current = true;
+    const requestId = makeClientOpId();
     setLastFailedPrompt(null);
     setLastFailedImage(null);
     const userMsg: ChatMessage = {
@@ -1689,6 +2773,8 @@ export function SmartAssistantSheet({
     setLoading(true);
     setActiveTab('chat');
 
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const clientTimer = controller ? setTimeout(() => controller.abort(), 22_000) : undefined;
     try {
       const resp = await apiFetch<{
         reply: string;
@@ -1697,14 +2783,19 @@ export function SmartAssistantSheet({
         sources?: AssistantSourceLink[];
         drafts?: AssistantDraft[];
         whatsappActions?: AssistantWhatsAppAction[];
+        quota?: AssistantQuotaInfo;
       }>('/api/assistant/chat', {
         method: 'POST',
+        headers: { 'x-request-id': requestId },
+        signal: controller?.signal,
         body: JSON.stringify({
+          requestId,
           message: text,
           history: nextHistory.slice(0, -1),
           image: imgToSend ? { mimeType: imgToSend.mimeType, data: imgToSend.base64 } : undefined,
         }),
       });
+      if (resp.quota) setQuota(resp.quota);
       const drafts: DraftStateItem[] = Array.isArray(resp.drafts)
         ? resp.drafts.map((d, idx) => {
             const id = `d-${Date.now()}-${idx}`;
@@ -1729,9 +2820,18 @@ export function SmartAssistantSheet({
         },
       ]);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'تعذر الاتصال بالمساعد الذكي حالياً.';
+      const isAbort = err instanceof Error && (err.name === 'AbortError' || /aborted/i.test(err.message));
+      const msg = isAbort
+        ? 'انتهت المهلة (20 ثانية). اضغط إعادة المحاولة.'
+        : err instanceof Error
+          ? err.message
+          : 'تعذر الاتصال بالمساعد الذكي حالياً.';
+      // Preserve user's question text & attached image so nothing is lost on failure
       setLastFailedPrompt(text);
       setLastFailedImage(imgToSend || null);
+      setInput((prev) => (prev.trim() ? prev : text));
+      if (imgToSend) setPendingImage((prev) => prev || imgToSend);
+      void fetchQuota();
       setMessages((prev) => [
         ...prev,
         {
@@ -1743,6 +2843,8 @@ export function SmartAssistantSheet({
         },
       ]);
     } finally {
+      if (clientTimer !== undefined) clearTimeout(clientTimer);
+      sendingRef.current = false;
       setLoading(false);
     }
   }
@@ -1881,22 +2983,37 @@ export function SmartAssistantSheet({
             />
             <div className="min-w-0 flex-1">
               <div className="text-[17px] font-extrabold leading-tight">
-                {activeTab === 'scans' ? 'ملفات السكان' : 'المساعد الذكي'}
+                {activeTab === 'scans' ? 'ملفات السكان' : activeTab === 'audit' ? 'سجل التدقيق' : 'المساعد الذكي'}
               </div>
               <div className="text-[12.5px] font-medium opacity-95 leading-snug break-words mt-0.5">
                 {activeTab === 'scans'
                   ? 'أرشيف الفواتير الممسوحة ضوئياً (PDF / صور)'
-                  : 'سكان • توجيه ذكي • تنفيذ بعد تأكيدك'}
+                  : activeTab === 'audit'
+                    ? 'متابعة الاستخدام والحصة الشهرية بدون بيانات حساسة'
+                    : 'سكان • توجيه ذكي • تنفيذ بعد تأكيدك'}
               </div>
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            {canViewAudit && (
+              <button
+                type="button"
+                onClick={() => setActiveTab((t) => (t === 'audit' ? 'chat' : 'audit'))}
+                aria-label={activeTab === 'audit' ? 'العودة للمحادثة' : 'سجل تدقيق المساعد'}
+                title="سجل التدقيق"
+                className={`w-[38px] h-[38px] rounded-[12px] inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                  activeTab === 'audit' ? 'bg-white text-[var(--pri)]' : 'bg-white/15 active:bg-white/25 text-white'
+                }`}
+              >
+                <History className="w-[17px] h-[17px]" />
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setActiveTab((t) => (t === 'chat' ? 'scans' : 'chat'))}
+              onClick={() => setActiveTab((t) => (t === 'scans' ? 'chat' : 'scans'))}
               aria-label={activeTab === 'scans' ? 'العودة للمحادثة' : 'ملفات السكان المحفوظة'}
               title={activeTab === 'scans' ? 'العودة للمحادثة' : 'ملفات السكان'}
-              className={`h-[40px] px-2.5 rounded-[12px] inline-flex items-center gap-1 text-[13px] font-bold cursor-pointer transition-colors ${
+              className={`h-[38px] px-2.5 rounded-[12px] inline-flex items-center gap-1 text-[12.5px] font-bold cursor-pointer transition-colors ${
                 activeTab === 'scans' ? 'bg-white text-[var(--pri)]' : 'bg-white/15 active:bg-white/25 text-white'
               }`}
             >
@@ -1909,7 +3026,7 @@ export function SmartAssistantSheet({
                 onClick={handleClear}
                 aria-label="مسح المحادثة"
                 title="مسح المحادثة"
-                className="w-[40px] h-[40px] rounded-[12px] bg-white/15 active:bg-white/25 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                className="w-[38px] h-[38px] rounded-[12px] bg-white/15 active:bg-white/25 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
               >
                 <Trash2 className="w-[17px] h-[17px]" />
               </button>
@@ -1917,8 +3034,44 @@ export function SmartAssistantSheet({
           </div>
         </header>
 
+        {/* Connectivity status & monthly quota bar */}
+        {!isOnline && (
+          <div className="shrink-0 px-3 py-2 bg-[var(--warning-soft)] border-b border-[var(--wa)]/40 text-[var(--wa)] text-[12.5px] font-bold flex items-center gap-2">
+            <WifiOff className="w-4 h-4 shrink-0" />
+            <span>انقطع الاتصال بالإنترنت — سؤالك محفوظ وجاهز للإرسال عند عودة الاتصال.</span>
+          </div>
+        )}
+        {isOnline && reconnectedNotice && (
+          <div className="shrink-0 px-3 py-2 bg-[var(--success-soft)] border-b border-[var(--ok)]/35 text-[var(--ok)] text-[12.5px] font-bold flex items-center gap-2">
+            <Wifi className="w-4 h-4 shrink-0" />
+            <span>عاد الاتصال بالإنترنت بنجاح.</span>
+          </div>
+        )}
+        {activeTab === 'chat' && quota && (
+          <div
+            className={`shrink-0 px-3 py-1.5 border-b text-[12px] font-bold flex items-center justify-between gap-2 ${
+              quota.remaining <= 0
+                ? 'bg-[var(--error-soft)] border-[var(--error-bd)] text-[var(--er)]'
+                : quota.remaining <= 20
+                  ? 'bg-[var(--warning-soft)] border-[var(--wa)]/40 text-[var(--wa)]'
+                  : 'bg-[var(--card)] border-[var(--bd)] text-[var(--mu)]'
+            }`}
+          >
+            <span>
+              {quota.remaining <= 0
+                ? `انتهت الحصة الشهرية (${quota.limit} سؤال لشهر ${quota.monthKey})`
+                : `حصة ${quota.monthKey}: المستخدم ${quota.used} / ${quota.limit}`}
+            </span>
+            <span className="shrink-0 tabular-nums font-extrabold">
+              المتبقي: {quota.remaining}
+            </span>
+          </div>
+        )}
+
         {activeTab === 'scans' ? (
           <ScansArchiveView ctx={ctx} refreshKey={scanRefreshKey} />
+        ) : activeTab === 'audit' ? (
+          <AssistantAuditView ctx={ctx} />
         ) : (
           <>
             {/* Scrollable Chat Stream — maximized viewport area */}

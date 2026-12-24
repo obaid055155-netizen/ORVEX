@@ -1,7 +1,9 @@
 import { canPerm, db, nowIso, r2, todayIso, uid, writeAudit } from './db.js';
 import {
+  branchFilterSql,
   canAccessBranchRow,
   isBranchScopedRole,
+  isFieldRepUser,
   isMainBranchUser,
   resolveTargetBranchId,
 } from './authPolicy.js';
@@ -43,9 +45,260 @@ function canAccessScanCategory(category: unknown, createdBy: unknown, u: UserSes
   );
 }
 
+function normalizeDigitsLocal(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/٫/g, '.')
+    .replace(/٬/g, '');
+}
+
+function normalizeInvoiceNo(raw: unknown): string {
+  const cleaned = normalizeDigitsLocal(raw).trim().toUpperCase().replace(/\s+/g, '');
+  return cleaned.length >= 2 ? cleaned.slice(0, 60) : '';
+}
+
 function sanitizeIsoDate(raw: unknown): string {
-  const s = String(raw || '').trim();
+  const s = normalizeDigitsLocal(raw).trim().replace(/[/.]/g, '-');
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : todayIso();
+}
+
+function sanitizeOptionalIsoDate(raw: unknown): string {
+  const s = normalizeDigitsLocal(raw).trim().replace(/[/.]/g, '-');
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+}
+
+export interface DuplicateCheckInput {
+  kind?: string | null;
+  invoiceNumber?: string | null;
+  date?: string | null;
+  total?: number | null;
+  partyName?: string | null;
+  partyId?: string | null;
+  excludeDocId?: string | null;
+  excludeScanId?: string | null;
+}
+
+export interface DuplicateMatch {
+  source: 'doc' | 'scan';
+  id: string;
+  code: string;
+  invoiceNumber: string;
+  partyName: string;
+  date: string;
+  total: number;
+  confidence: 'high' | 'medium';
+  reason: string;
+}
+
+function canViewDocKind(u: UserSession, kind: string): boolean {
+  if (u.roleKey === 'owner') return true;
+  if (kind === 'sale') return canPerm(u.perms, 'ORV-012', 'view');
+  if (kind === 'purchase') return canPerm(u.perms, 'ORV-036', 'view');
+  if (kind === 'expense') return canPerm(u.perms, 'ORV-067', 'view');
+  if (kind === 'receipt') return canPerm(u.perms, 'ORV-026', 'view') || canPerm(u.perms, 'ORV-012', 'view');
+  return false;
+}
+
+function normalizePartyName(raw: unknown): string {
+  return String(raw || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function findDuplicateCandidates(u: UserSession, input: DuplicateCheckInput): DuplicateMatch[] {
+  const rawKind = String(input.kind || 'archive').trim();
+  const invNo = normalizeInvoiceNo(input.invoiceNumber);
+  const docDate = sanitizeOptionalIsoDate(input.date);
+  const totalNum = Number(input.total ?? 0);
+  const hasValidTotal = Number.isFinite(totalNum) && totalNum > 0;
+  const partyNameNorm = normalizePartyName(input.partyName);
+  const excludeDocId = input.excludeDocId ? String(input.excludeDocId).trim() : '';
+  const excludeScanId = input.excludeScanId ? String(input.excludeScanId).trim() : '';
+
+  if (!invNo && !(docDate && hasValidTotal)) {
+    return [];
+  }
+
+  const matches: DuplicateMatch[] = [];
+  const seenKeys = new Set<string>();
+  const pushMatch = (m: DuplicateMatch) => {
+    const key = `${m.source}:${m.id}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    matches.push(m);
+  };
+
+  // 1) Check posted/non-void documents in `docs` respecting tenant, branch, rep scope, and RBAC view permissions
+  const allKinds = ['sale', 'purchase', 'expense', 'receipt'];
+  const requestedKinds = allKinds.includes(rawKind) ? [rawKind] : allKinds;
+  const allowedDocKinds = requestedKinds.filter((k) => canViewDocKind(u, k));
+
+  if (allowedDocKinds.length > 0) {
+    const bf = branchFilterSql('d.branch_id', u);
+    const kindPlaceholders = allowedDocKinds.map(() => '?').join(', ');
+    let baseSql = `
+      SELECT d.id, d.kind, d.code, d.date, d.supplier_invoice_no, d.party_id,
+             COALESCE(p.name, '') AS party_name,
+             COALESCE(d.total, d.base_total, 0) AS doc_total
+      FROM docs d
+      LEFT JOIN parties p ON p.id = d.party_id AND p.tenant_id = d.tenant_id
+      WHERE d.tenant_id = ?
+        AND COALESCE(d.status, 'posted') != 'void'
+        AND d.kind IN (${kindPlaceholders})
+        ${bf.clause}
+    `;
+    const baseParams: unknown[] = [u.tenantId, ...allowedDocKinds, ...bf.params];
+    if (isFieldRepUser(u)) {
+      baseSql += ' AND (d.rep_id = ? OR d.created_by = ?)';
+      baseParams.push(u.repId || '', u.id);
+    }
+    if (excludeDocId) {
+      baseSql += ' AND d.id != ?';
+      baseParams.push(excludeDocId);
+    }
+
+    if (invNo) {
+      const invRows = db
+        .prepare(
+          `${baseSql}
+           AND (
+             UPPER(REPLACE(TRIM(COALESCE(d.supplier_invoice_no, '')), ' ', '')) = ?
+             OR UPPER(REPLACE(TRIM(COALESCE(d.code, '')), ' ', '')) = ?
+           )
+           ORDER BY d.date DESC
+           LIMIT 5`,
+        )
+        .all(...baseParams, invNo, invNo) as Array<Record<string, unknown>>;
+
+      for (const r of invRows) {
+        const storedInv = String(r.supplier_invoice_no || '').trim();
+        const storedCode = String(r.code || '').trim();
+        const rowParty = String(r.party_name || '').trim();
+        const matchedRef = storedInv && normalizeInvoiceNo(storedInv) === invNo ? storedInv : storedCode;
+        pushMatch({
+          source: 'doc',
+          id: String(r.id),
+          code: storedCode,
+          invoiceNumber: storedInv,
+          partyName: rowParty,
+          date: String(r.date || ''),
+          total: r2(Number(r.doc_total || 0)),
+          confidence: 'high',
+          reason: `تطابق رقم الفاتورة (${matchedRef}) مع مستند مسجل`,
+        });
+      }
+    }
+
+    if (docDate && hasValidTotal) {
+      const amtRows = db
+        .prepare(
+          `${baseSql}
+           AND d.date = ?
+           AND ABS(COALESCE(d.total, d.base_total, 0) - ?) <= 0.05
+           ORDER BY d.date DESC
+           LIMIT 5`,
+        )
+        .all(...baseParams, docDate, r2(totalNum)) as Array<Record<string, unknown>>;
+
+      for (const r of amtRows) {
+        const rowParty = String(r.party_name || '').trim();
+        const sameParty =
+          Boolean(partyNameNorm && rowParty && normalizePartyName(rowParty) === partyNameNorm) ||
+          Boolean(input.partyId && r.party_id && String(r.party_id) === String(input.partyId));
+        pushMatch({
+          source: 'doc',
+          id: String(r.id),
+          code: String(r.code || ''),
+          invoiceNumber: String(r.supplier_invoice_no || ''),
+          partyName: rowParty,
+          date: String(r.date || ''),
+          total: r2(Number(r.doc_total || 0)),
+          confidence: sameParty ? 'high' : 'medium',
+          reason: sameParty
+            ? 'نفس التاريخ والمبلغ والجهة لمستند مسجل'
+            : 'نفس التاريخ والمبلغ لمستند مسجل',
+        });
+      }
+    }
+  }
+
+  // 2) Check `scanned_docs` respecting tenant, branch filter, and category/creator permission
+  const sbf = scansBranchFilter(u);
+  let scanSql = `
+    SELECT id, category, created_by, title, doc_code, vendor_or_party, invoice_number, doc_date, total
+    FROM scanned_docs
+    WHERE tenant_id = ?
+      ${sbf.clause}
+  `;
+  const scanParams: unknown[] = [u.tenantId, ...sbf.params];
+  if (excludeScanId) {
+    scanSql += ' AND id != ?';
+    scanParams.push(excludeScanId);
+  }
+
+  if (invNo) {
+    const scanInvRows = db
+      .prepare(
+        `${scanSql}
+         AND UPPER(REPLACE(TRIM(COALESCE(invoice_number, '')), ' ', '')) = ?
+         ORDER BY created_at DESC
+         LIMIT 8`,
+      )
+      .all(...scanParams, invNo) as Array<Record<string, unknown>>;
+
+    for (const r of scanInvRows) {
+      if (!canAccessScanCategory(r.category, r.created_by, u)) continue;
+      const storedInv = String(r.invoice_number || '').trim();
+      pushMatch({
+        source: 'scan',
+        id: String(r.id),
+        code: String(r.doc_code || r.title || 'سكان'),
+        invoiceNumber: storedInv,
+        partyName: String(r.vendor_or_party || '').trim(),
+        date: String(r.doc_date || ''),
+        total: r2(Number(r.total || 0)),
+        confidence: 'high',
+        reason: `تطابق رقم الفاتورة (${storedInv}) مع ملف في أرشيف السكان`,
+      });
+    }
+  }
+
+  if (docDate && hasValidTotal) {
+    const scanAmtRows = db
+      .prepare(
+        `${scanSql}
+         AND doc_date = ?
+         AND ABS(COALESCE(total, 0) - ?) <= 0.05
+         ORDER BY created_at DESC
+         LIMIT 8`,
+      )
+      .all(...scanParams, docDate, r2(totalNum)) as Array<Record<string, unknown>>;
+
+    for (const r of scanAmtRows) {
+      if (!canAccessScanCategory(r.category, r.created_by, u)) continue;
+      const rowParty = String(r.vendor_or_party || '').trim();
+      const sameParty = Boolean(partyNameNorm && rowParty && normalizePartyName(rowParty) === partyNameNorm);
+      pushMatch({
+        source: 'scan',
+        id: String(r.id),
+        code: String(r.doc_code || r.title || 'سكان'),
+        invoiceNumber: String(r.invoice_number || '').trim(),
+        partyName: rowParty,
+        date: String(r.doc_date || ''),
+        total: r2(Number(r.total || 0)),
+        confidence: sameParty ? 'high' : 'medium',
+        reason: sameParty
+          ? 'نفس التاريخ والمبلغ والجهة لملف في أرشيف السكان'
+          : 'نفس التاريخ والمبلغ لملف في أرشيف السكان',
+      });
+    }
+  }
+
+  matches.sort((a, b) => {
+    if (a.confidence !== b.confidence) return a.confidence === 'high' ? -1 : 1;
+    return b.date.localeCompare(a.date);
+  });
+
+  return matches.slice(0, 5);
 }
 
 function parseCleanImage(mimeRaw: unknown, dataRaw: unknown): { mimeType: string; data: string } {
@@ -202,6 +455,16 @@ export function createScannedDoc(u: UserSession, rawBody: unknown) {
   }
   const extractedJson = JSON.stringify(b.extracted && typeof b.extracted === 'object' ? b.extracted : {}).slice(0, 15_000);
 
+  // Re-check duplicates right before saving (non-blocking warning, strictly isolated to user's scope)
+  const duplicateWarnings = findDuplicateCandidates(u, {
+    kind: category,
+    invoiceNumber,
+    date: docDate,
+    total,
+    partyName: vendorOrParty,
+    excludeDocId: docId,
+  });
+
   const id = uid();
   const createdAt = nowIso();
   const branchId = resolveTargetBranchId(u, typeof b.branchId === 'string' ? b.branchId : undefined);
@@ -255,6 +518,7 @@ export function createScannedDoc(u: UserSession, rawBody: unknown) {
     currency,
     mimeType,
     createdAt,
+    ...(duplicateWarnings.length > 0 ? { duplicateWarnings } : {}),
   };
 }
 

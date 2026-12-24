@@ -90,14 +90,18 @@ export async function apiFetch<T = Record<string, unknown>>(
       (typeof navigator !== 'undefined' && !navigator.onLine) ||
       (err instanceof TypeError && /fetch|network|load/i.test(err.message));
     if (isNetworkErr && method === 'POST' && QUEUEABLE_ENDPOINTS.has(url) && tenantId && init.body) {
-      const opId = crypto.randomUUID();
       const payload = JSON.parse(String(init.body)) as Record<string, unknown>;
+      const providedOpId =
+        (typeof payload.opId === 'string' && payload.opId.trim()) ||
+        headers.get('x-op-id')?.trim() ||
+        '';
+      const opId = providedOpId || crypto.randomUUID();
       const queued: OutboxItem = {
         id: opId,
         tenantId,
         endpoint: url,
         method: 'POST',
-        payload,
+        payload: { ...payload, opId },
         label: offlineLabel || `عملية (${String(payload.kind || payload.type || payload.title || 'عملية')})`,
         status: 'pending',
         tries: 0,

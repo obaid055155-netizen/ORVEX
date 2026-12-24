@@ -47,8 +47,8 @@ import {
 } from './server/dashboardProjector.js';
 import { ensureDemoSeed, resetDemoWorkspace, TEST_ACCOUNTS } from './server/seed.js';
 import { getTenantTargetsBundle, resolvePeriodBounds } from './server/targets.js';
-import { handleAssistantChat } from './server/assistant.js';
-import { createScannedDoc, deleteScannedDoc, getScannedDocById, listScannedDocs } from './server/scans.js';
+import { getAssistantQuota, handleAssistantChat, listAssistantAuditLogs } from './server/assistant.js';
+import { createScannedDoc, deleteScannedDoc, findDuplicateCandidates, getScannedDocById, listScannedDocs } from './server/scans.js';
 import { buildOrvexProjectZip } from './server/zip.js';
 import { ARAB_COUNTRIES, CORE_ROLE_KEYS, INDEPENDENT_SALES_PERMS } from './src/shared/catalog.js';
 import type { PermissionAction, PermissionMap, RoleKey, TargetMetric, TargetPeriod, TargetReturnPolicy, TargetScope, UserSession } from './src/shared/types.js';
@@ -5092,12 +5092,58 @@ app.get('/api/project/download-zip', requireAuth, requirePerm('ORV-138', 'view')
 
 app.post('/api/assistant/chat', requireAuth, forbidPlatformFinancial, async (req: AuthRequest, res: Response) => {
   try {
-    const result = await handleAssistantChat(req.sessionUser!, req.body);
+    const headerReqId = typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'] : undefined;
+    const result = await handleAssistantChat(req.sessionUser!, req.body, headerReqId);
+    res.json(result);
+  } catch (err) {
+    const typedErr = err as { status?: number; quota?: unknown };
+    const status = typedErr?.status || 500;
+    const message = err instanceof Error ? err.message : 'تعذر التواصل مع المساعد الذكي حالياً.';
+    res.status(status).json({ error: message, ...(typedErr?.quota ? { quota: typedErr.quota } : {}) });
+  }
+});
+
+app.get('/api/assistant/quota', requireAuth, forbidPlatformFinancial, (req: AuthRequest, res: Response) => {
+  try {
+    res.json({ quota: getAssistantQuota(req.sessionUser!) });
+  } catch (err) {
+    const status = (err as { status?: number })?.status || 500;
+    res.status(status).json({ error: err instanceof Error ? err.message : 'تعذر تحميل حالة الحصة الشهرية.' });
+  }
+});
+
+app.get('/api/assistant/audit', requireAuth, forbidPlatformFinancial, (req: AuthRequest, res: Response) => {
+  try {
+    const result = listAssistantAuditLogs(req.sessionUser!, {
+      monthKey: typeof req.query.monthKey === 'string' ? req.query.monthKey : undefined,
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      userId: typeof req.query.userId === 'string' ? req.query.userId : undefined,
+      limit: typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined,
+    });
     res.json(result);
   } catch (err) {
     const status = (err as { status?: number })?.status || 500;
-    const message = err instanceof Error ? err.message : 'تعذر التواصل مع المساعد الذكي حالياً.';
-    res.status(status).json({ error: message });
+    res.status(status).json({ error: err instanceof Error ? err.message : 'تعذر تحميل سجل التدقيق.' });
+  }
+});
+
+app.post('/api/assistant/check-duplicate', requireAuth, forbidPlatformFinancial, (req: AuthRequest, res: Response) => {
+  try {
+    const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const duplicates = findDuplicateCandidates(req.sessionUser!, {
+      kind: typeof b.kind === 'string' ? b.kind.slice(0, 30) : undefined,
+      invoiceNumber: typeof b.invoiceNumber === 'string' ? b.invoiceNumber.slice(0, 60) : undefined,
+      date: typeof b.date === 'string' ? b.date.slice(0, 20) : undefined,
+      total: Number.isFinite(Number(b.total)) ? Number(b.total) : undefined,
+      partyName: typeof b.partyName === 'string' ? b.partyName.slice(0, 120) : undefined,
+      partyId: typeof b.partyId === 'string' ? b.partyId.slice(0, 80) : undefined,
+      excludeDocId: typeof b.excludeDocId === 'string' ? b.excludeDocId.slice(0, 80) : undefined,
+      excludeScanId: typeof b.excludeScanId === 'string' ? b.excludeScanId.slice(0, 80) : undefined,
+    });
+    res.json({ duplicates });
+  } catch (err) {
+    const status = (err as { status?: number })?.status || 500;
+    res.status(status).json({ error: err instanceof Error ? err.message : 'تعذر فحص التكرار حالياً.' });
   }
 });
 

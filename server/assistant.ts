@@ -10,14 +10,34 @@ import {
   getTrialBalance,
 } from './accounting.js';
 import { branchFilterSql, canAccessWarehouseLoc, getUserWarehouseScopeIds, isBranchScopedRole, isFieldRepUser } from './authPolicy.js';
-import { canPerm, db, r2, todayIso } from './db.js';
-import type { UserSession } from '../src/shared/types.js';
+import { canPerm, db, nowIso, r2, todayIso, uid } from './db.js';
+import { findDuplicateCandidates, type DuplicateMatch } from './scans.js';
+import { DEFAULT_ROLE_PERMS } from '../src/shared/catalog.js';
+import type { RoleKey, UserSession } from '../src/shared/types.js';
+
+export type { DuplicateMatch };
 
 const DEFAULT_ASSISTANT_MODEL = 'gemini-3.5-flash-lite';
 function resolveAssistantModel(): string {
   const raw = (process.env.ORVEX_ASSISTANT_MODEL || process.env.GEMINI_ASSISTANT_MODEL || '').trim();
   return raw || DEFAULT_ASSISTANT_MODEL;
 }
+
+const DEFAULT_MONTHLY_QUOTA = 300;
+export function resolveAssistantMonthlyLimit(): number {
+  const raw = String(process.env.ORVEX_ASSISTANT_MONTHLY_LIMIT || '').trim();
+  if (!raw) return DEFAULT_MONTHLY_QUOTA;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 1 || parsed > 1_000_000) return DEFAULT_MONTHLY_QUOTA;
+  return parsed;
+}
+
+export function resolveMonthKey(dateIso?: string): string {
+  const s = String(dateIso || todayIso()).trim();
+  if (/^\d{4}-\d{2}/.test(s)) return s.slice(0, 7);
+  return todayIso().slice(0, 7);
+}
+
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_IMAGE_BASE64_LEN = 2_400_000; // ~1.8 MB decoded binary
 
@@ -67,6 +87,7 @@ const SCREEN_GUIDE: Array<{ code: string; label: string; hint: string }> = [
   { code: 'ORV-100', label: 'أعمار الديون', hint: 'تحليل الديون المتأخرة والتحصيلات' },
   { code: 'ORV-109', label: 'الأهداف والعمولات', hint: 'أهداف المبيعات والتحصيل ونسب الإنجاز' },
   { code: 'ORV-110', label: 'الإعدادات العامة', hint: 'بيانات المنشأة والحساب البنكي والقواعد' },
+  { code: 'ORV-111', label: 'المنشأة والفروع', hint: 'إدارة بيانات المنشأة وفروعها' },
   { code: 'ORV-112', label: 'إعدادات الضرائب', hint: 'الرقم الضريبي ونسبة الضريبة' },
   { code: 'ORV-117', label: 'النسخ الاحتياطي', hint: 'أخذ نسخة احتياطية واستعادتها' },
   { code: 'ORV-119', label: 'المزامنة دون اتصال', hint: 'طابور العمليات المحلية والمزامنة' },
@@ -99,6 +120,8 @@ export interface AssistantDraftExpense {
   date: string;
   memo: string;
   note?: string;
+  unclearFields?: string[];
+  duplicateMatches?: DuplicateMatch[];
 }
 
 export interface AssistantDraftReceipt {
@@ -111,6 +134,8 @@ export interface AssistantDraftReceipt {
   date: string;
   memo: string;
   note?: string;
+  unclearFields?: string[];
+  duplicateMatches?: DuplicateMatch[];
 }
 
 export interface AssistantDraftSaleLine {
@@ -135,6 +160,9 @@ export interface AssistantDraftSale {
   lines: AssistantDraftSaleLine[];
   estimatedTotal: number;
   note?: string;
+  unclearFields?: string[];
+  duplicateMatches?: DuplicateMatch[];
+  priceLocked?: boolean;
 }
 
 export interface AssistantDraftPurchaseLine {
@@ -163,6 +191,8 @@ export interface AssistantDraftPurchase {
   taxAmount: number;
   estimatedTotal: number;
   note?: string;
+  unclearFields?: string[];
+  duplicateMatches?: DuplicateMatch[];
 }
 
 export interface AssistantDraftScanArchive {
@@ -178,6 +208,8 @@ export interface AssistantDraftScanArchive {
   memo: string;
   itemsSummary: Array<{ name: string; qty: number; price: number }>;
   note?: string;
+  unclearFields?: string[];
+  duplicateMatches?: DuplicateMatch[];
 }
 
 export interface AssistantDraftTask {
@@ -186,6 +218,7 @@ export interface AssistantDraftTask {
   taskTitle: string;
   date: string;
   note?: string;
+  unclearFields?: string[];
 }
 
 export type AssistantDraft =
@@ -203,6 +236,28 @@ export interface AssistantWhatsAppAction {
   text: string;
 }
 
+export interface AssistantQuotaInfo {
+  monthKey: string;
+  limit: number;
+  used: number;
+  remaining: number;
+}
+
+export interface AssistantAuditLogRow {
+  id: string;
+  branchId: string | null;
+  userId: string;
+  userName: string;
+  roleKey: string;
+  actionType: string;
+  status: string;
+  httpStatus: number;
+  durationMs: number;
+  monthKey: string;
+  errorCode: string;
+  createdAt: string;
+}
+
 export interface AssistantChatResult {
   reply: string;
   details?: string;
@@ -210,6 +265,7 @@ export interface AssistantChatResult {
   sources: AssistantSourceLink[];
   drafts: AssistantDraft[];
   whatsappActions: AssistantWhatsAppAction[];
+  quota?: AssistantQuotaInfo;
 }
 
 interface HistoryTurn {
@@ -333,6 +389,40 @@ function checkInvoiceTotalsMismatch(opts: {
 
   if (issues.length === 0) return null;
   return `تنبيه عدم تطابق الأرقام: ${issues.join('، ')}. يرجى المراجعة قبل الاعتماد.`;
+}
+
+const ALLOWED_UNCLEAR_FIELDS = new Set([
+  'vendorOrParty',
+  'partyName',
+  'invoiceNumber',
+  'date',
+  'subtotal',
+  'taxAmount',
+  'total',
+  'amount',
+  'memo',
+  'lines',
+  'expenseItem',
+  'title',
+  'category',
+  'payMethod',
+  'source',
+  'taxMode',
+  'taskTitle',
+]);
+
+export function sanitizeUnclearFields(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of raw) {
+    const key = String(entry ?? '').trim();
+    if (!key || !ALLOWED_UNCLEAR_FIELDS.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+    if (out.length >= 10) break;
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 function sanitizePhoneDigits(raw: string): string {
@@ -512,8 +602,8 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
   };
 
   const warehouses = (db
-    .prepare('SELECT id, name, kind FROM warehouses WHERE tenant_id = ?')
-    .all(tId) as Array<{ id: string; name: string; kind: string }>)
+    .prepare(`SELECT id, name, kind, branch_id FROM warehouses WHERE tenant_id = ?${bf.clause} ORDER BY name ASC`)
+    .all(tId, ...bf.params) as Array<{ id: string; name: string; kind: string; branch_id?: string | null }>)
     .filter((w) => canAccessWarehouseLoc(w.id, u));
   const defaultWarehouse = warehouses[0] || null;
 
@@ -655,16 +745,23 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
   }
 
   if (canSeeCustomers || canSeeSuppliers) {
+    // Match GET /api/parties scope exactly: branch-scoped roles see (branch_id IS NULL OR branch_id = ?)
+    const partyBranchClause = scopedBranch ? ' AND (branch_id IS NULL OR branch_id = ?)' : '';
+    const partyBranchParams = scopedBranch ? [u.branchId] : [];
     const repPartyClause = isFieldRep ? ' AND (rep_id = ? OR rep_id IS NULL)' : '';
     const repPartyParams = isFieldRep ? [u.repId] : [];
-    const pRows = db
+    const allPartyRows = db
       .prepare(
-        `SELECT id, type, name, phone, credit_limit
+        `SELECT id, type, name, phone, credit_limit, active
          FROM parties
-         WHERE tenant_id = ? AND active = 1 ${bf.clause} ${repPartyClause}
+         WHERE tenant_id = ? ${partyBranchClause} ${repPartyClause}
          ORDER BY name ASC`,
       )
-      .all(tId, ...bf.params, ...repPartyParams) as Array<{ id: string; type: string; name: string; phone: string; credit_limit: number }>;
+      .all(tId, ...partyBranchParams, ...repPartyParams) as Array<{ id: string; type: string; name: string; phone: string; credit_limit: number; active: number }>;
+
+    const inactiveCustomerCount = allPartyRows.filter((p) => p.type === 'customer' && !p.active).length;
+    const inactiveSupplierCount = allPartyRows.filter((p) => p.type === 'supplier' && !p.active).length;
+    const pRows = allPartyRows.filter((p) => Boolean(p.active));
 
     const allCustomers: Array<{ id: string; name: string; balance: number; creditLimit: number; normPhone: string }> = [];
     const allSuppliers: Array<{ id: string; name: string; balance: number; normPhone: string }> = [];
@@ -726,7 +823,9 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
       for (const c of [...matchedCusts.slice(0, 12), ...topCusts]) mergedCusts.set(c.id, c);
 
       summary.customersSummary = {
-        totalCount: allCustomers.length,
+        totalCount: allCustomers.length + inactiveCustomerCount,
+        activeCount: allCustomers.length,
+        inactiveCount: inactiveCustomerCount,
         withBalanceCount: customersWithBalanceCount,
         ...(canSeeCustomerBal ? { totalReceivables: totalCustomerReceivables } : {}),
         sourceId: canView('ORV-022') ? 'report:ORV-022' : undefined,
@@ -773,7 +872,9 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
       for (const s of [...matchedSups.slice(0, 12), ...topSups]) mergedSups.set(s.id, s);
 
       summary.suppliersSummary = {
-        totalCount: allSuppliers.length,
+        totalCount: allSuppliers.length + inactiveSupplierCount,
+        activeCount: allSuppliers.length,
+        inactiveCount: inactiveSupplierCount,
         withBalanceCount: suppliersWithBalanceCount,
         ...(canSeeSupplierBal ? { totalPayables: totalSupplierPayables } : {}),
         sourceId: canView('ORV-030') ? 'report:ORV-030' : undefined,
@@ -1232,20 +1333,32 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
       allItemsFormatted.push({ row, matched, score, low: isLow, qty: totalQty, name: it.name });
     }
 
-    summary.warehouses = warehouses.map((w) => ({ id: w.id, name: w.name }));
+    const inactiveItemsCount = Number(
+      (db.prepare('SELECT COUNT(*) AS c FROM items WHERE tenant_id = ? AND active = 0').get(tId) as { c: number } | undefined)?.c || 0,
+    );
+    const totalItemsAll = itemRows.length + inactiveItemsCount;
+
+    summary.warehouses = warehouses.map((w) => ({ id: w.id, name: w.name, kind: w.kind }));
+    summary.warehousesSummary = {
+      totalCount: warehouses.length,
+      items: warehouses.map((w) => ({ id: w.id, name: w.name, kind: w.kind })),
+      sourceId: canView('ORV-046') ? 'report:ORV-046' : undefined,
+    };
     summary.inventorySummary = {
-      itemsTotalCount: itemRows.length,
+      itemsTotalCount: totalItemsAll,
+      activeItemsCount: itemRows.length,
+      inactiveItemsCount,
       totalStockUnits,
       lowStockCount,
       ...(canViewCost ? { totalInventoryValue, belowCostCount } : {}),
       sourceId: canView('ORV-046') ? 'report:ORV-046' : 'report:ORV-042',
     };
-    summary.itemsCount = itemRows.length;
+    summary.itemsCount = totalItemsAll;
     if (canView('ORV-046')) {
-      registerSource({ id: 'report:ORV-046', label: 'المخازن والمستودعات', screen: 'ORV-046', value: `${itemRows.length} صنف`, kind: 'report' });
+      registerSource({ id: 'report:ORV-046', label: 'المخازن والمستودعات', screen: 'ORV-046', value: `${warehouses.length} مستودع`, kind: 'report' });
     }
     if (canView('ORV-042')) {
-      registerSource({ id: 'report:ORV-042', label: 'المنتجات والمخزون', screen: 'ORV-042', value: `${totalStockUnits} وحدة`, kind: 'report' });
+      registerSource({ id: 'report:ORV-042', label: 'المنتجات والمخزون', screen: 'ORV-042', value: `${totalItemsAll} صنف`, kind: 'report' });
     }
     if (canView('ORV-049')) {
       registerSource({ id: 'report:ORV-049', label: 'تنبيهات إعادة الطلب', screen: 'ORV-049', value: `${lowStockCount} صنف منخفض`, kind: 'report' });
@@ -1293,6 +1406,109 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
     }
   } else {
     unauthorizedTopics.push('العهد النقدية وعهد البضائع');
+  }
+
+  // Warehouses standalone summary if user can view ORV-046 without full inventory view
+  if (!summary.warehousesSummary) {
+    if (canView('ORV-046')) {
+      summary.warehouses = warehouses.map((w) => ({ id: w.id, name: w.name, kind: w.kind }));
+      summary.warehousesSummary = {
+        totalCount: warehouses.length,
+        items: warehouses.map((w) => ({ id: w.id, name: w.name, kind: w.kind })),
+        sourceId: 'report:ORV-046',
+      };
+      registerSource({ id: 'report:ORV-046', label: 'المخازن والمستودعات', screen: 'ORV-046', value: `${warehouses.length} مستودع`, kind: 'report' });
+    } else if (u.roleKey !== 'owner') {
+      unauthorizedTopics.push('المستودعات وعددها');
+    }
+  }
+
+  // Branches — match GET /api/ops scope exactly (branch-scoped roles see only their assigned branch)
+  const canSeeBranches =
+    u.roleKey === 'owner' ||
+    canView('ORV-111') ||
+    canView('ORV-080') ||
+    canView('ORV-079') ||
+    canView('ORV-046') ||
+    canView('ORV-087');
+  if (canSeeBranches) {
+    const branchRows = (scopedBranch
+      ? db.prepare('SELECT id, name, city FROM branches WHERE tenant_id = ? AND id = ? ORDER BY name ASC').all(tId, u.branchId)
+      : db.prepare('SELECT id, name, city FROM branches WHERE tenant_id = ? ORDER BY name ASC').all(tId)) as Array<{
+      id: string;
+      name: string;
+      city: string;
+    }>;
+    summary.branchesSummary = {
+      totalCount: branchRows.length,
+      items: branchRows.map((b) => ({ id: b.id, name: b.name, city: b.city || '' })),
+      sourceId: canView('ORV-111') ? 'report:ORV-111' : undefined,
+    };
+    if (canView('ORV-111')) {
+      registerSource({ id: 'report:ORV-111', label: 'المنشأة والفروع', screen: 'ORV-111', value: `${branchRows.length} فرع`, kind: 'report' });
+    }
+  } else {
+    unauthorizedTopics.push('الفروع وعددها');
+  }
+
+  // Employees — EXACT same source & branch filter as ORV-079 (GET /api/ops -> employees table)
+  const canSeeEmployees = u.roleKey === 'owner' || canView('ORV-079');
+  if (canSeeEmployees) {
+    const empRows = db
+      .prepare(`SELECT id, name, job, branch_id, user_id, active FROM employees WHERE tenant_id = ?${bf.clause} ORDER BY name ASC`)
+      .all(tId, ...bf.params) as Array<{
+      id: string;
+      name: string;
+      job: string;
+      branch_id: string | null;
+      user_id: string | null;
+      active: number;
+    }>;
+    const ownerRow = db
+      .prepare("SELECT id, rep_id FROM users WHERE tenant_id = ? AND role_key = 'owner' LIMIT 1")
+      .get(tId) as { id: string; rep_id: string | null } | undefined;
+    const userRoleRows = db
+      .prepare('SELECT id, role_key, rep_id FROM users WHERE tenant_id = ?')
+      .all(tId) as Array<{ id: string; role_key: string; rep_id: string | null }>;
+    const roleByUserId = new Map<string, string>();
+    const roleByRepId = new Map<string, string>();
+    for (const ur of userRoleRows) {
+      roleByUserId.set(ur.id, ur.role_key);
+      if (ur.rep_id) roleByRepId.set(ur.rep_id, ur.role_key);
+    }
+
+    const ownerIncluded = Boolean(
+      ownerRow && empRows.some((e) => e.user_id === ownerRow.id || (ownerRow.rep_id && e.id === ownerRow.rep_id)),
+    );
+    const activeCount = empRows.filter((e) => Boolean(e.active)).length;
+    const inactiveCount = empRows.length - activeCount;
+
+    summary.employeesSummary = {
+      totalCount: empRows.length,
+      activeCount,
+      inactiveCount,
+      ownerIncluded,
+      ownerNote: ownerIncluded
+        ? 'المالك محسوب ضمن سجل الموظفين.'
+        : 'المالك غير محسوب ضمن عدد الموظفين (المالك مسجّل كحساب مستخدم فقط وليس في سجل الموظفين).',
+      sourceId: canView('ORV-079') ? 'report:ORV-079' : undefined,
+    };
+    summary.employees = empRows.slice(0, 40).map((e) => {
+      const linkedRoleKey = (e.user_id ? roleByUserId.get(e.user_id) : undefined) || roleByRepId.get(e.id);
+      const roleNameAr = linkedRoleKey ? (DEFAULT_ROLE_PERMS[linkedRoleKey as RoleKey]?.nameAr || linkedRoleKey) : undefined;
+      return {
+        name: e.name,
+        job: e.job || 'موظف',
+        ...(roleNameAr ? { role: roleNameAr } : {}),
+        active: Boolean(e.active),
+        branchId: e.branch_id || null,
+      };
+    });
+    if (canView('ORV-079')) {
+      registerSource({ id: 'report:ORV-079', label: 'قائمة الموظفين', screen: 'ORV-079', value: `${empRows.length} موظف`, kind: 'report' });
+    }
+  } else {
+    unauthorizedTopics.push('الموظفون وعددهم وأسماؤهم');
   }
 
   if (unauthorizedTopics.length > 0) summary.unauthorizedTopics = unauthorizedTopics;
@@ -1350,6 +1566,8 @@ function validateDrafts(
     const type = String(d.type || '').trim();
     if (!allowed.has(type)) continue;
 
+    const unclearFields = sanitizeUnclearFields(d.unclearFields);
+
     if (type === 'expense') {
       const amount = r2(parseLocalizedNumber(d.amount));
       if (!Number.isFinite(amount) || amount <= 0 || amount > 10_000_000) continue;
@@ -1359,15 +1577,24 @@ function validateDrafts(
       }
       if (source === 'custody' && !allowCustodyExpense) source = 'cash';
       const expenseItem = String(d.expenseItem || 'مصروف تشغيلي').trim().slice(0, 80);
+      const expenseDate = sanitizeIsoDate(d.date, today);
+      const expenseDups = findDuplicateCandidates(u, {
+        kind: 'expense',
+        date: expenseDate,
+        total: amount,
+        partyName: expenseItem,
+      });
       out.push({
         type: 'expense',
         title: String(d.title || 'مسودة مصروف جديد').trim().slice(0, 60),
         amount,
         expenseItem,
         source,
-        date: sanitizeIsoDate(d.date, today),
+        date: expenseDate,
         memo: String(d.memo || '').trim().slice(0, 200),
         note: d.note ? String(d.note).trim().slice(0, 140) : undefined,
+        ...(unclearFields ? { unclearFields } : {}),
+        ...(expenseDups.length > 0 ? { duplicateMatches: expenseDups } : {}),
       });
     } else if (type === 'receipt') {
       const amount = r2(parseLocalizedNumber(d.amount));
@@ -1381,6 +1608,14 @@ function validateDrafts(
       if (!ctx.settings.allowAdvanceCredit && amount > r2(party.balance + 0.01)) {
         noteParts.push(`تنبيه: المبلغ يتجاوز الرصيد المستحق على العميل (${party.balance}).`);
       }
+      const receiptDate = sanitizeIsoDate(d.date, today);
+      const receiptDups = findDuplicateCandidates(u, {
+        kind: 'receipt',
+        date: receiptDate,
+        total: amount,
+        partyId: party.id,
+        partyName: party.name,
+      });
       out.push({
         type: 'receipt',
         title: String(d.title || 'مسودة سند قبض').trim().slice(0, 60),
@@ -1388,9 +1623,11 @@ function validateDrafts(
         partyName: party.name,
         amount,
         payMethod,
-        date: sanitizeIsoDate(d.date, today),
+        date: receiptDate,
         memo: String(d.memo || `تحصيل دفعة من ${party.name}`).trim().slice(0, 200),
         note: noteParts.length ? noteParts.join(' — ') : undefined,
+        ...(unclearFields ? { unclearFields } : {}),
+        ...(receiptDups.length > 0 ? { duplicateMatches: receiptDups } : {}),
       });
     } else if (type === 'sale') {
       if (ctx.hasWarehouseScope && !ctx.defaultWarehouse) continue;
@@ -1441,6 +1678,15 @@ function validateDrafts(
         taxMode,
       });
       if (saleMismatch) saleNoteParts.push(saleMismatch);
+      const saleDate = sanitizeIsoDate(d.date, today);
+      const saleDups = findDuplicateCandidates(u, {
+        kind: 'sale',
+        invoiceNumber: d.invoiceNumber ? normalizeDigits(d.invoiceNumber).trim() : '',
+        date: saleDate,
+        total: estimatedTotal,
+        partyId: validParty?.id || null,
+        partyName: validParty?.name || '',
+      });
 
       out.push({
         type: 'sale',
@@ -1448,12 +1694,15 @@ function validateDrafts(
         partyId: validParty?.id || null,
         partyName: validParty?.name || 'عميل نقدي',
         payMethod,
-        date: sanitizeIsoDate(d.date, today),
+        date: saleDate,
         memo: String(d.memo || '').trim().slice(0, 200),
         taxMode,
         lines,
         estimatedTotal,
         note: saleNoteParts.length ? saleNoteParts.join(' — ') : undefined,
+        ...(unclearFields ? { unclearFields } : {}),
+        ...(saleDups.length > 0 ? { duplicateMatches: saleDups } : {}),
+        ...(priceLocked ? { priceLocked: true } : {}),
       });
     } else if (type === 'purchase') {
       if (ctx.hasWarehouseScope && !ctx.defaultWarehouse) continue;
@@ -1536,15 +1785,26 @@ function validateDrafts(
       });
       if (purchaseMismatch) noteParts.push(purchaseMismatch);
       if (hasNew) noteParts.push('سيتم إضافة الأصناف الجديدة تلقائياً للمخزون عند الاعتماد.');
+      const purchaseInvNo = d.invoiceNumber ? normalizeDigits(d.invoiceNumber).trim().slice(0, 50) : '';
+      const purchaseDate = sanitizeIsoDate(d.date, today);
+      const purchasePartyName = validSupplier?.name || String(d.vendorOrParty || 'مورد نقدي').trim().slice(0, 80);
+      const purchaseDups = findDuplicateCandidates(u, {
+        kind: 'purchase',
+        invoiceNumber: purchaseInvNo,
+        date: purchaseDate,
+        total: estimatedTotal,
+        partyId: validSupplier?.id || null,
+        partyName: purchasePartyName,
+      });
 
       out.push({
         type: 'purchase',
         title: String(d.title || 'مسودة فاتورة مشتريات وبضاعة').trim().slice(0, 60),
         partyId: validSupplier?.id || null,
-        partyName: validSupplier?.name || String(d.vendorOrParty || 'مورد نقدي').trim().slice(0, 80),
-        invoiceNumber: d.invoiceNumber ? normalizeDigits(d.invoiceNumber).trim().slice(0, 50) : undefined,
+        partyName: purchasePartyName,
+        invoiceNumber: purchaseInvNo || undefined,
         payMethod,
-        date: sanitizeIsoDate(d.date, today),
+        date: purchaseDate,
         memo: String(d.memo || '').trim().slice(0, 200),
         taxMode,
         lines,
@@ -1552,6 +1812,8 @@ function validateDrafts(
         taxAmount,
         estimatedTotal,
         note: noteParts.length ? noteParts.join(' — ') : undefined,
+        ...(unclearFields ? { unclearFields } : {}),
+        ...(purchaseDups.length > 0 ? { duplicateMatches: purchaseDups } : {}),
       });
     } else if (type === 'scan_archive') {
       const rawCat = String(d.category || 'archive').trim();
@@ -1594,20 +1856,32 @@ function validateDrafts(
         taxMode: archTaxMode,
       });
       if (archMismatch) archNoteParts.push(archMismatch);
+      const archVendor = String(d.vendorOrParty || '').trim().slice(0, 100);
+      const archInvNo = normalizeDigits(d.invoiceNumber || '').trim().slice(0, 60);
+      const archDate = sanitizeIsoDate(d.date, today);
+      const archDups = findDuplicateCandidates(u, {
+        kind: category,
+        invoiceNumber: archInvNo,
+        date: archDate,
+        total,
+        partyName: archVendor,
+      });
 
       out.push({
         type: 'scan_archive',
         title: String(d.title || 'ملف سكان جاهز للحفظ').trim().slice(0, 60),
         category,
-        vendorOrParty: String(d.vendorOrParty || '').trim().slice(0, 100),
-        invoiceNumber: normalizeDigits(d.invoiceNumber || '').trim().slice(0, 60),
-        date: sanitizeIsoDate(d.date, today),
+        vendorOrParty: archVendor,
+        invoiceNumber: archInvNo,
+        date: archDate,
         subtotal,
         taxAmount,
         total,
         memo: String(d.memo || '').trim().slice(0, 200),
         itemsSummary,
         note: archNoteParts.length ? archNoteParts.join(' — ') : undefined,
+        ...(unclearFields ? { unclearFields } : {}),
+        ...(archDups.length > 0 ? { duplicateMatches: archDups } : {}),
       });
     } else if (type === 'task') {
       const taskTitle = String(d.taskTitle || d.title || '').trim().slice(0, 160);
@@ -1618,6 +1892,7 @@ function validateDrafts(
         taskTitle,
         date: sanitizeIsoDate(d.date, today),
         note: d.note ? String(d.note).trim().slice(0, 140) : undefined,
+        ...(unclearFields ? { unclearFields } : {}),
       });
     }
   }
@@ -1721,16 +1996,367 @@ function buildQuickSources(
   return out;
 }
 
+function fmtShortCountReply(
+  label: string,
+  total: number,
+  active: number,
+  inactive: number,
+  sourceLine: string,
+  extraLines: string[] = [],
+): string {
+  const head = inactive > 0 ? `${fmtInt(total)} ${label} (نشط: ${fmtInt(active)}، معطل: ${fmtInt(inactive)})` : `${fmtInt(total)} ${label}`;
+  return [head, ...extraLines, sourceLine].filter(Boolean).join('\n');
+}
+
+function tryBuildDirectSqlReply(
+  rawMessage: string,
+  u: UserSession,
+  today: string,
+): { actionType: 'fast_summary'; result: AssistantChatResult } | null {
+  const q = normalizeArText(rawMessage).replace(/[!؟?.,،:]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!q || q.length > 90) return null;
+
+  const isDailySummary = /^(ملخص اليوم|تقرير اليوم|الملخص اليومي|وش صار اليوم|ايش صار اليوم|عطني ملخص اليوم|اعطني ملخص اليوم|كيف اليوم|وضع اليوم)$/.test(q);
+  const isEmployeesCount =
+    /(كم\s*(عندي|في|عدد|هم)?\s*(ال)?موظف|عندي\s*كم\s*موظف|عدد\s*(ال)?موظف|مين\s*(عندي|هم\s*)?(ال)?موظف|من\s*(عندي|هم\s*)?(ال)?موظف|اسماء\s*(ال)?موظف|قائم[هة]\s*(ال)?موظف|كم\s*(عندي|في|عدد)?\s*(ال)?عمال|عدد\s*(ال)?عمال)/.test(q) ||
+    /^(الموظفين|موظفين|موظفيني|العمال|عمالي|الموظفين كم|موظفين كم)$/.test(q);
+  const isCustomersCount =
+    /(كم\s*(عندي|في|عدد)?\s*(ال)?عملا|كم\s*عميل|عندي\s*كم\s*عميل|عدد\s*(ال)?عملا|قائم[هة]\s*(ال)?عملا)/.test(q) ||
+    /^(العملاء|عملاء|عملائي)$/.test(q);
+  const isSuppliersCount =
+    /(كم\s*(عندي|في|عدد)?\s*(ال)?مورد|كم\s*مورد|عندي\s*كم\s*مورد|عدد\s*(ال)?مورد|قائم[هة]\s*(ال)?مورد)/.test(q) ||
+    /^(الموردين|موردين|مورديني)$/.test(q);
+  const isItemsCount =
+    /(كم\s*(عندي|في|عدد)?\s*(ال)?اصناف|كم\s*صنف|عندي\s*كم\s*صنف|عدد\s*(ال)?اصناف|كم\s*(عندي|في|عدد)?\s*(ال)?منتجات|كم\s*منتج|عدد\s*(ال)?منتجات)/.test(q) ||
+    /^(الاصناف|اصناف|المنتجات|منتجات)$/.test(q);
+  const isBranchesCount =
+    /(كم\s*(عندي|في|عدد)?\s*(ال)?فروع|كم\s*فرع|عندي\s*كم\s*فرع|عدد\s*(ال)?فروع|قائم[هة]\s*(ال)?فروع|اسماء\s*(ال)?فروع)/.test(q) ||
+    /^(الفروع|فروع|فروعي)$/.test(q);
+  const isWarehousesCount =
+    /(كم\s*(عندي|في|عدد)?\s*(ال)?مستودع|كم\s*(عندي|في|عدد)?\s*(ال)?مخازن|كم\s*مستودع|كم\s*مخزن|عدد\s*(ال)?مستودع|عدد\s*(ال)?مخازن)/.test(q) ||
+    /^(المستودعات|مستودعات|المخازن|مخازن)$/.test(q);
+
+  if (!isDailySummary && !isEmployeesCount && !isCustomersCount && !isSuppliersCount && !isItemsCount && !isBranchesCount && !isWarehousesCount) {
+    return null;
+  }
+
+  const tId = u.tenantId;
+  const canView = (code: string) => canPerm(u.perms, code, 'view');
+  const canAdd = (code: string) => canPerm(u.perms, code, 'add');
+  const bf = branchFilterSql('branch_id', u);
+  const scopedBranch = isBranchScopedRole(u);
+  const isFieldRep = isFieldRepUser(u);
+
+  if (isEmployeesCount) {
+    if (!(u.roleKey === 'owner' || canView('ORV-079'))) {
+      return {
+        actionType: 'fast_summary',
+        result: { reply: 'غير مصرح لك بعرض الموظفين.', details: '', actions: [], sources: [], drafts: [], whatsappActions: [] },
+      };
+    }
+    const empRows = db
+      .prepare(`SELECT id, name, job, user_id, active FROM employees WHERE tenant_id = ?${bf.clause} ORDER BY name ASC`)
+      .all(tId, ...bf.params) as Array<{ id: string; name: string; job: string; user_id: string | null; active: number }>;
+    if (!Array.isArray(empRows)) {
+      return {
+        actionType: 'fast_summary',
+        result: { reply: 'ما لقيتها.', details: '', actions: [], sources: [], drafts: [], whatsappActions: [] },
+      };
+    }
+    const ownerRow = db
+      .prepare("SELECT id, rep_id FROM users WHERE tenant_id = ? AND role_key = 'owner' LIMIT 1")
+      .get(tId) as { id: string; rep_id: string | null } | undefined;
+    const userRoleRows = db
+      .prepare('SELECT id, role_key, rep_id FROM users WHERE tenant_id = ?')
+      .all(tId) as Array<{ id: string; role_key: string; rep_id: string | null }>;
+    const roleByUserId = new Map<string, string>();
+    const roleByRepId = new Map<string, string>();
+    for (const ur of userRoleRows) {
+      roleByUserId.set(ur.id, ur.role_key);
+      if (ur.rep_id) roleByRepId.set(ur.rep_id, ur.role_key);
+    }
+    const ownerIncluded = Boolean(ownerRow && empRows.some((e) => e.user_id === ownerRow.id || (ownerRow.rep_id && e.id === ownerRow.rep_id)));
+    const total = empRows.length;
+    const active = empRows.filter((e) => Boolean(e.active)).length;
+    const inactive = total - active;
+    const ownerNote = ownerIncluded ? 'المالك محسوب' : 'المالك غير محسوب';
+    const unit = total === 1 ? 'موظف' : 'موظفين';
+    const statusParts = inactive > 0 ? [`نشط: ${fmtInt(active)}`, `معطل: ${fmtInt(inactive)}`, ownerNote] : [ownerNote];
+    const header = `${fmtInt(total)} ${unit} (${statusParts.join(' · ')})${total > 0 ? ':' : ''}`;
+    const listLines = empRows.map((e) => {
+      const rk = (e.user_id ? roleByUserId.get(e.user_id) : undefined) || roleByRepId.get(e.id);
+      const rn = rk ? (DEFAULT_ROLE_PERMS[rk as RoleKey]?.nameAr || rk) : '';
+      const rolePart = rn && rn !== e.job ? `${e.job || 'موظف'} — ${rn}` : (e.job || 'موظف');
+      return `- ${e.name} (${rolePart})${e.active ? '' : ' [معطل]'}`;
+    });
+    const visibleList = listLines.slice(0, 15);
+    const sourceLine = 'المصدر: شاشة الموظفين (ORV-079)';
+    const reply = [header, ...visibleList, sourceLine].join('\n');
+    const sources: AssistantSourceLink[] = canView('ORV-079')
+      ? [{ id: 'report:ORV-079', label: 'قائمة الموظفين', screen: 'ORV-079', value: `${total} موظف`, kind: 'report' }]
+      : [];
+    return {
+      actionType: 'fast_summary',
+      result: {
+        reply,
+        details: listLines.length > 15 ? listLines.slice(15).join('\n') : '',
+        actions: [],
+        sources,
+        drafts: [],
+        whatsappActions: [],
+      },
+    };
+  }
+
+  if (isCustomersCount || isSuppliersCount) {
+    const isCust = isCustomersCount;
+    const allowed = isCust
+      ? canView('ORV-022') || canView('ORV-025') || canView('ORV-027') || canAdd('ORV-013') || canAdd('ORV-026')
+      : canView('ORV-030') || canView('ORV-033') || canView('ORV-036') || canAdd('ORV-037') || canAdd('ORV-034');
+    if (!allowed) {
+      return {
+        actionType: 'fast_summary',
+        result: { reply: `غير مصرح لك بعرض ${isCust ? 'العملاء' : 'الموردين'}.`, details: '', actions: [], sources: [], drafts: [], whatsappActions: [] },
+      };
+    }
+    const partyBranchClause = scopedBranch ? ' AND (branch_id IS NULL OR branch_id = ?)' : '';
+    const partyBranchParams = scopedBranch ? [u.branchId] : [];
+    const repPartyClause = isFieldRep ? ' AND (rep_id = ? OR rep_id IS NULL)' : '';
+    const repPartyParams = isFieldRep ? [u.repId] : [];
+    const rows = db
+      .prepare(`SELECT active FROM parties WHERE tenant_id = ? AND type = ?${partyBranchClause}${repPartyClause}`)
+      .all(tId, isCust ? 'customer' : 'supplier', ...partyBranchParams, ...repPartyParams) as Array<{ active: number }>;
+    if (!Array.isArray(rows)) {
+      return {
+        actionType: 'fast_summary',
+        result: { reply: 'ما لقيتها.', details: '', actions: [], sources: [], drafts: [], whatsappActions: [] },
+      };
+    }
+    const total = rows.length;
+    const active = rows.filter((r) => Boolean(r.active)).length;
+    const inactive = total - active;
+    const label = isCust ? (total === 1 ? 'عميل' : 'عملاء') : (total === 1 ? 'مورد' : 'موردين');
+    const scr = isCust ? 'ORV-022' : 'ORV-030';
+    const scrName = isCust ? 'قائمة العملاء (ORV-022)' : 'قائمة الموردين (ORV-030)';
+    return {
+      actionType: 'fast_summary',
+      result: {
+        reply: fmtShortCountReply(label, total, active, inactive, `المصدر: ${scrName}`),
+        details: '',
+        actions: [],
+        sources: canView(scr) ? [{ id: `report:${scr}`, label: isCust ? 'قائمة العملاء' : 'قائمة الموردين', screen: scr, value: `${total}`, kind: 'report' }] : [],
+        drafts: [],
+        whatsappActions: [],
+      },
+    };
+  }
+
+  if (isItemsCount) {
+    const allowed = canView('ORV-042') || canView('ORV-046') || canView('ORV-142') || canAdd('ORV-013') || canAdd('ORV-037');
+    if (!allowed) {
+      return {
+        actionType: 'fast_summary',
+        result: { reply: 'غير مصرح لك بعرض الأصناف.', details: '', actions: [], sources: [], drafts: [], whatsappActions: [] },
+      };
+    }
+    const rows = db.prepare('SELECT active FROM items WHERE tenant_id = ?').all(tId) as Array<{ active: number }>;
+    const total = rows.length;
+    const active = rows.filter((r) => Boolean(r.active)).length;
+    const inactive = total - active;
+    const label = total === 1 ? 'صنف' : 'أصناف';
+    return {
+      actionType: 'fast_summary',
+      result: {
+        reply: fmtShortCountReply(label, total, active, inactive, 'المصدر: المنتجات والمخزون (ORV-042)'),
+        details: '',
+        actions: [],
+        sources: canView('ORV-042') ? [{ id: 'report:ORV-042', label: 'المنتجات والمخزون', screen: 'ORV-042', value: `${total} صنف`, kind: 'report' }] : [],
+        drafts: [],
+        whatsappActions: [],
+      },
+    };
+  }
+
+  if (isBranchesCount) {
+    const allowed = u.roleKey === 'owner' || canView('ORV-111') || canView('ORV-080') || canView('ORV-079') || canView('ORV-046') || canView('ORV-087');
+    if (!allowed) {
+      return {
+        actionType: 'fast_summary',
+        result: { reply: 'غير مصرح لك بعرض الفروع.', details: '', actions: [], sources: [], drafts: [], whatsappActions: [] },
+      };
+    }
+    const branchRows = (scopedBranch
+      ? db.prepare('SELECT id, name, city FROM branches WHERE tenant_id = ? AND id = ? ORDER BY name ASC').all(tId, u.branchId)
+      : db.prepare('SELECT id, name, city FROM branches WHERE tenant_id = ? ORDER BY name ASC').all(tId)) as Array<{ id: string; name: string; city: string }>;
+    const total = branchRows.length;
+    const label = total === 1 ? 'فرع' : 'فروع';
+    const names = branchRows.slice(0, 15).map((b) => `- ${b.name}${b.city ? ` (${b.city})` : ''}`);
+    return {
+      actionType: 'fast_summary',
+      result: {
+        reply: [`${fmtInt(total)} ${label}${total > 0 ? ':' : ''}`, ...names, 'المصدر: المنشأة والفروع (ORV-111)'].join('\n'),
+        details: branchRows.length > 15 ? branchRows.slice(15).map((b) => `- ${b.name}`).join('\n') : '',
+        actions: [],
+        sources: canView('ORV-111') ? [{ id: 'report:ORV-111', label: 'المنشأة والفروع', screen: 'ORV-111', value: `${total} فرع`, kind: 'report' }] : [],
+        drafts: [],
+        whatsappActions: [],
+      },
+    };
+  }
+
+  if (isWarehousesCount) {
+    const allowed = u.roleKey === 'owner' || canView('ORV-046') || canView('ORV-042') || canView('ORV-142') || canAdd('ORV-013') || canAdd('ORV-037');
+    if (!allowed) {
+      return {
+        actionType: 'fast_summary',
+        result: { reply: 'غير مصرح لك بعرض المستودعات.', details: '', actions: [], sources: [], drafts: [], whatsappActions: [] },
+      };
+    }
+    const whRows = (db
+      .prepare(`SELECT id, name, kind FROM warehouses WHERE tenant_id = ?${bf.clause} ORDER BY name ASC`)
+      .all(tId, ...bf.params) as Array<{ id: string; name: string; kind: string }>)
+      .filter((w) => canAccessWarehouseLoc(w.id, u));
+    const total = whRows.length;
+    const label = total === 1 ? 'مستودع' : 'مستودعات';
+    const kindLabel = (k: string) => (k === 'damaged' ? 'تالف' : k === 'van' || k === 'rep' ? 'عهدة' : k === 'sub' ? 'فرعي' : 'رئيسي');
+    const names = whRows.slice(0, 15).map((w) => `- ${w.name} (${kindLabel(w.kind)})`);
+    return {
+      actionType: 'fast_summary',
+      result: {
+        reply: [`${fmtInt(total)} ${label}${total > 0 ? ':' : ''}`, ...names, 'المصدر: المخازن والمستودعات (ORV-046)'].join('\n'),
+        details: whRows.length > 15 ? whRows.slice(15).map((w) => `- ${w.name}`).join('\n') : '',
+        actions: [],
+        sources: canView('ORV-046') ? [{ id: 'report:ORV-046', label: 'المخازن والمستودعات', screen: 'ORV-046', value: `${total} مستودع`, kind: 'report' }] : [],
+        drafts: [],
+        whatsappActions: [],
+      },
+    };
+  }
+
+  // Fast SQL-only Daily Summary ("ملخص اليوم") — skips heavy full-DB context!
+  const settings = getTenantSettings(tId);
+  const currency = settings.currency || 'SAR';
+  const hasSalesPerm = canView('ORV-012') || canView('ORV-013') || u.roleKey === 'owner';
+  const hasPurchasePerm = canView('ORV-036') || canView('ORV-037') || u.roleKey === 'owner';
+  const hasExpensePerm = canView('ORV-067') || canView('ORV-068') || u.roleKey === 'owner';
+  const hasReceiptPerm = canView('ORV-026') || canView('ORV-027') || u.roleKey === 'owner';
+
+  const allowedDocKinds: string[] = [];
+  if (canView('ORV-012')) allowedDocKinds.push('sale', 'sale_return');
+  if (canView('ORV-036')) allowedDocKinds.push('purchase', 'purchase_return');
+  if (canView('ORV-067')) allowedDocKinds.push('expense');
+  if (canView('ORV-026') || canView('ORV-027') || canView('ORV-022') || canView('ORV-012')) allowedDocKinds.push('receipt');
+  if (canView('ORV-034') || canView('ORV-030') || canView('ORV-036')) allowedDocKinds.push('payment');
+
+  let salesTotal = 0; let salesCount = 0; let returnsTotal = 0;
+  let purchasesTotal = 0; let purchasesCount = 0;
+  let receiptsTotal = 0; let receiptsCount = 0;
+  let paymentsTotal = 0; let expensesTotal = 0;
+  if (allowedDocKinds.length > 0) {
+    const ph = allowedDocKinds.map(() => '?').join(', ');
+    const repDocClause = isFieldRep ? ' AND (rep_id = ? OR created_by = ?)' : '';
+    const repDocParams = isFieldRep ? [u.repId, u.id] : [];
+    const rows = db
+      .prepare(
+        `SELECT kind, COUNT(*) AS cnt, COALESCE(SUM(COALESCE(NULLIF(base_total, 0), total)), 0) AS total_amt
+         FROM docs
+         WHERE tenant_id = ? AND status = 'posted' AND kind IN (${ph}) ${bf.clause} ${repDocClause} AND date = ?
+         GROUP BY kind`,
+      )
+      .all(tId, ...allowedDocKinds, ...bf.params, ...repDocParams, today) as Array<{ kind: string; cnt: number; total_amt: number }>;
+    for (const r of rows) {
+      const amt = r2(r.total_amt || 0);
+      const cnt = Number(r.cnt || 0);
+      if (r.kind === 'sale') { salesCount = cnt; salesTotal = amt; }
+      else if (r.kind === 'sale_return') { returnsTotal = amt; }
+      else if (r.kind === 'purchase') { purchasesCount = cnt; purchasesTotal = amt; }
+      else if (r.kind === 'receipt') { receiptsCount = cnt; receiptsTotal = amt; }
+      else if (r.kind === 'payment') { paymentsTotal = amt; }
+      else if (r.kind === 'expense') { expensesTotal = amt; }
+    }
+  }
+
+  const canSeeTenantFin = !scopedBranch && !isFieldRep;
+  const canSeeIncome = canSeeTenantFin && (canView('ORV-087') || canView('ORV-093') || canView('ORV-094'));
+  const canSeeCash = canSeeTenantFin && (canView('ORV-087') || canView('ORV-093') || canView('ORV-094') || canView('ORV-071'));
+  const todayInc = canSeeIncome ? getIncomeStatement(tId, today, today) : null;
+  const cashBal = canSeeCash ? getAccountBalance(tId, '1000') : null;
+  const bankBal = canSeeCash ? getAccountBalance(tId, '1010') : null;
+  const totalCashAndBanks = cashBal !== null && bankBal !== null ? r2(cashBal + bankBal) : null;
+
+  const topLines: string[] = [];
+  const sources: AssistantSourceLink[] = [];
+  const addSrc = (s: AssistantSourceLink) => {
+    if (!sources.some((x) => x.id === s.id)) sources.push(s);
+  };
+
+  if (allowedDocKinds.length > 0 && hasSalesPerm && topLines.length < 5) {
+    topLines.push(`- مبيعات اليوم: ${fmtAmt(salesTotal, currency)}`);
+    addSrc({ id: 'report:ORV-012', label: 'فواتير المبيعات', screen: 'ORV-012', value: formatMoneyForSource(salesTotal, currency), kind: 'report' });
+  }
+  if (allowedDocKinds.length > 0 && hasReceiptPerm && topLines.length < 5) {
+    topLines.push(`- تحصيلات اليوم: ${fmtAmt(receiptsTotal, currency)}`);
+  }
+  if (allowedDocKinds.length > 0 && hasExpensePerm && topLines.length < 5) {
+    topLines.push(`- مصروفات اليوم: ${fmtAmt(expensesTotal, currency)}`);
+    addSrc({ id: 'report:ORV-067', label: 'سجل المصروفات', screen: 'ORV-067', value: formatMoneyForSource(expensesTotal, currency), kind: 'report' });
+  }
+  if (todayInc && topLines.length < 5) {
+    topLines.push(`- صافي ربح اليوم: ${fmtAmt(todayInc.profit, currency)}`);
+    const incScr = canView('ORV-093') ? 'ORV-093' : 'ORV-087';
+    addSrc({ id: `report:${incScr}`, label: 'قائمة الدخل', screen: incScr, value: formatMoneyForSource(todayInc.profit, currency), kind: 'report' });
+  }
+  if (totalCashAndBanks !== null && topLines.length < 5) {
+    topLines.push(`- السيولة المتاحة: ${fmtAmt(totalCashAndBanks, currency)}`);
+    const trScr = canView('ORV-071') ? 'ORV-071' : 'ORV-094';
+    addSrc({ id: `report:${trScr}`, label: 'الصندوق والبنوك', screen: trScr, value: formatMoneyForSource(totalCashAndBanks, currency), kind: 'report' });
+  }
+
+  if (topLines.length === 0) {
+    return {
+      actionType: 'fast_summary',
+      result: { reply: 'غير مصرح لك بعرض مؤشرات ملخص اليوم.', details: '', actions: [], sources: [], drafts: [], whatsappActions: [] },
+    };
+  }
+
+  const detailLines: string[] = [];
+  if (hasSalesPerm) {
+    detailLines.push(`- فواتير المبيعات: ${fmtInt(salesCount)}`);
+    detailLines.push(`- مرتجعات المبيعات: ${fmtAmt(returnsTotal, currency)}`);
+  }
+  if (hasPurchasePerm) detailLines.push(`- مشتريات اليوم (${fmtInt(purchasesCount)}): ${fmtAmt(purchasesTotal, currency)}`);
+  if (hasReceiptPerm) detailLines.push(`- سندات القبض: ${fmtInt(receiptsCount)}`);
+  if (hasExpensePerm) detailLines.push(`- مدفوعات الموردين: ${fmtAmt(paymentsTotal, currency)}`);
+  if (cashBal !== null && bankBal !== null) {
+    detailLines.push(`- الصندوق: ${fmtAmt(cashBal, currency)}`);
+    detailLines.push(`- البنك: ${fmtAmt(bankBal, currency)}`);
+  }
+
+  return {
+    actionType: 'fast_summary',
+    result: {
+      reply: `ملخص اليوم:\n${topLines.join('\n')}\nالمصدر: العمليات اليومية والمركز المالي`,
+      details: detailLines.length ? `تفاصيل (${today}):\n${detailLines.join('\n')}` : '',
+      actions: [],
+      sources: sources.slice(0, 6),
+      drafts: [],
+      whatsappActions: [],
+    },
+  };
+}
+
 function tryBuildFastQuickReply(
   rawMessage: string,
   ctx: ReturnType<typeof buildBusinessContext>,
   u: UserSession,
   today: string,
 ): AssistantChatResult | null {
+  const direct = tryBuildDirectSqlReply(rawMessage, u, today);
+  if (direct) return direct.result;
+
   const q = normalizeArText(rawMessage).replace(/[!؟?.,،:]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!q || q.length > 90) return null;
 
-  const isDailySummary = /^(ملخص اليوم|تقرير اليوم|الملخص اليومي|وش صار اليوم|ايش صار اليوم|عطني ملخص اليوم|اعطني ملخص اليوم)$/.test(q);
   const isTreasury = /^(حاله الخزينه|الخزينه|رصيد الصندوق|الصندوق والبنك|السيوله|حاله السيوله)$/.test(q);
   const isOverdue = /^(الفواتير المتاخره|المتاخرات|الديون المتاخره|فواتير متاخره)$/.test(q);
   const isLowStock = /^(مخزون منخفض|المخزون المنخفض|النواقص|الاصناف الناقصه|اصناف ناقصه)$/.test(q);
@@ -1742,10 +2368,9 @@ function tryBuildFastQuickReply(
   const reqPeriod = detectRequestedPeriod(rawMessage, today);
   const isPeriodCompare =
     Boolean(reqPeriod) &&
-    !isDailySummary &&
     /(قارن|مقارن|الفرق|مبيعات.*مصروف|مصروف.*مبيعات|مبيعات.*مشتري|مشتري.*مبيعات|كم المبيعات|كم المصروف|ملخص|تقرير)/.test(q);
 
-  if (!isDailySummary && !isTreasury && !isOverdue && !isLowStock && !isRadar && !isHealth && !isLiquidityForecast && !isWhatsAppReminder && !isPeriodCompare) {
+  if (!isTreasury && !isOverdue && !isLowStock && !isRadar && !isHealth && !isLiquidityForecast && !isWhatsAppReminder && !isPeriodCompare) {
     return null;
   }
 
@@ -1760,11 +2385,9 @@ function tryBuildFastQuickReply(
   const overdueInvoices = Array.isArray(s.overdueInvoices) ? (s.overdueInvoices as Array<Record<string, any>>) : [];
   const invSummary = s.inventorySummary as Record<string, any> | undefined;
   const lowStockItems = Array.isArray(s.lowStockItems) ? (s.lowStockItems as Array<Record<string, any>>) : [];
-  const custodyTotals = s.custodyTotals as Record<string, any> | undefined;
   const anomalies = Array.isArray(s.anomalyRadar) ? (s.anomalyRadar as Array<Record<string, any>>) : [];
   const arAging = s.receivablesAging as Record<string, any> | undefined;
   const apAging = s.payablesAging as Record<string, any> | undefined;
-  const notifs = Array.isArray(s.notifications) ? (s.notifications as Array<Record<string, any>>) : [];
 
   const hasTodayProfit = fin && typeof fin.todayNetProfit === 'number';
   const hasCash = fin && typeof fin.totalCashAndBanks === 'number';
@@ -1772,7 +2395,6 @@ function tryBuildFastQuickReply(
   const hasSalesPerm = canView('ORV-012') || canView('ORV-013') || u.roleKey === 'owner';
   const hasPurchasePerm = canView('ORV-036') || canView('ORV-037') || u.roleKey === 'owner';
   const hasExpensePerm = canView('ORV-067') || canView('ORV-068') || u.roleKey === 'owner';
-  const hasReceiptPerm = canView('ORV-026') || canView('ORV-027') || u.roleKey === 'owner';
 
   const pushSourceIf = (arr: string[], id: string | undefined) => {
     if (id && !arr.includes(id)) arr.push(id);
@@ -1852,113 +2474,7 @@ function tryBuildFastQuickReply(
     };
   }
 
-  if (isDailySummary) {
-    const topLines: string[] = [];
-    const srcIds: string[] = [];
-    if (todayOps && hasSalesPerm && topLines.length < 5) {
-      topLines.push(`- مبيعات اليوم: ${fmtAmt(todayOps.salesTotal, currency)}`);
-      pushSourceIf(srcIds, 'report:ORV-012');
-    }
-    if (todayOps && hasReceiptPerm && topLines.length < 5) {
-      topLines.push(`- تحصيلات اليوم: ${fmtAmt(todayOps.receiptsTotal, currency)}`);
-    }
-    if (todayOps && hasExpensePerm && topLines.length < 5) {
-      topLines.push(`- مصروفات اليوم: ${fmtAmt(todayOps.expensesTotal, currency)}`);
-      pushSourceIf(srcIds, 'report:ORV-067');
-    }
-    if (hasTodayProfit && topLines.length < 5) {
-      topLines.push(`- صافي ربح اليوم: ${fmtAmt(fin.todayNetProfit, currency)}`);
-      pushSourceIf(srcIds, fin.sources?.income || 'report:ORV-093');
-    }
-    if (hasCash && topLines.length < 5) {
-      topLines.push(`- السيولة المتاحة: ${fmtAmt(fin.totalCashAndBanks, currency)}`);
-      pushSourceIf(srcIds, fin.sources?.treasury || 'report:ORV-071');
-    }
-    if (overdueSummary && topLines.length < 5) {
-      topLines.push(`- المتأخرات: ${fmtAmt(overdueSummary.totalRemaining, currency)}`);
-      pushSourceIf(srcIds, overdueSummary.sourceId);
-    }
-    if (invSummary && topLines.length < 5) {
-      topLines.push(`- أصناف منخفضة: ${fmtInt(invSummary.lowStockCount)}`);
-      pushSourceIf(srcIds, canView('ORV-049') ? 'report:ORV-049' : invSummary.sourceId);
-    }
-    if (custodyTotals && topLines.length < 5) {
-      topLines.push(`- رصيد العهدة: ${fmtAmt(custodyTotals.totalCash, currency)}`);
-      pushSourceIf(srcIds, custodyTotals.sourceId || 'report:ORV-058');
-    }
-
-    if (topLines.length === 0) {
-      return {
-        reply: 'ملخص اليوم:\nغير مصرح لك بعرض مؤشرات ملخص اليوم حسب صلاحياتك الحالية.',
-        details: '',
-        actions: [],
-        sources: [],
-        drafts: [],
-        whatsappActions: [],
-      };
-    }
-
-    const detailSections: string[] = [];
-    if (todayOps) {
-      const lines: string[] = [];
-      if (hasSalesPerm) {
-        lines.push(`- عدد فواتير المبيعات: ${fmtInt(todayOps.salesCount)}`);
-        lines.push(`- مرتجعات المبيعات: ${fmtAmt(todayOps.returnsTotal, currency)}`);
-      }
-      if (hasPurchasePerm) {
-        lines.push(`- مشتريات اليوم: ${fmtAmt(todayOps.purchasesTotal, currency)}`);
-        lines.push(`- عدد فواتير المشتريات: ${fmtInt(todayOps.purchasesCount)}`);
-        pushSourceIf(srcIds, 'report:ORV-036');
-      }
-      if (hasReceiptPerm) lines.push(`- عدد سندات القبض: ${fmtInt(todayOps.receiptsCount)}`);
-      if (hasExpensePerm) lines.push(`- مدفوعات الموردين: ${fmtAmt(todayOps.paymentsTotal, currency)}`);
-      if (lines.length) detailSections.push(`عمليات اليوم (${today}):\n${lines.join('\n')}`);
-    }
-    if (fin) {
-      const lines = [
-        `- الصندوق: ${fmtAmt(fin.cashBox, currency)}`,
-        `- البنك: ${fmtAmt(fin.bankBalance, currency)}`,
-      ];
-      if (typeof fin.receivablesAR === 'number') lines.push(`- مستحقات العملاء: ${fmtAmt(fin.receivablesAR, currency)}`);
-      if (typeof fin.payablesAP === 'number') lines.push(`- مستحقات الموردين: ${fmtAmt(fin.payablesAP, currency)}`);
-      if (typeof fin.vatNetDue === 'number') {
-        lines.push(`- صافي الضريبة المستحقة: ${fmtAmt(fin.vatNetDue, currency)}`);
-        pushSourceIf(srcIds, fin.sources?.balanceSheetAndVat || 'report:ORV-094');
-      }
-      if (typeof fin.netProfit === 'number') lines.push(`- صافي الربح التراكمي: ${fmtAmt(fin.netProfit, currency)}`);
-      detailSections.push(`الوضع المالي:\n${lines.join('\n')}`);
-    }
-    if (overdueSummary) {
-      detailSections.push(
-        `الفواتير المتأخرة:\n- عدد الفواتير المتأخرة: ${fmtInt(overdueSummary.totalCount)}\n- إجمالي المتبقي المتأخر: ${fmtAmt(overdueSummary.totalRemaining, currency)}`,
-      );
-      pushSourceIf(srcIds, overdueSummary.sourceId);
-    }
-    if (invSummary) {
-      detailSections.push(
-        `المخزون:\n- إجمالي الأصناف: ${fmtInt(invSummary.itemsTotalCount)}\n- أصناف منخفضة: ${fmtInt(invSummary.lowStockCount)}`,
-      );
-      pushSourceIf(srcIds, canView('ORV-049') ? 'report:ORV-049' : invSummary.sourceId);
-    }
-    if (notifs.length > 0) {
-      const cleanNotifs = notifs
-        .slice(0, 3)
-        .map((n) => String(n.text || '').replace(/\s*\[[A-Z_]+:[^\]]+\]/g, '').trim())
-        .filter(Boolean);
-      if (cleanNotifs.length) {
-        detailSections.push(`آخر التنبيهات:\n${cleanNotifs.map((t) => `- ${t}`).join('\n')}`);
-      }
-    }
-
-    return {
-      reply: `ملخص اليوم:\n${topLines.join('\n')}`,
-      details: detailSections.join('\n\n'),
-      actions: [],
-      sources: buildQuickSources(srcIds, ctx.sourceRegistry),
-      drafts: [],
-      whatsappActions: [],
-    };
-  }
+  // isDailySummary is handled earlier by tryBuildDirectSqlReply before buildBusinessContext.
 
   if (isTreasury) {
     if (!fin) {
@@ -2217,7 +2733,223 @@ function tryBuildFastQuickReply(
   return null;
 }
 
-export async function handleAssistantChat(u: UserSession, rawBody: unknown): Promise<AssistantChatResult> {
+function sanitizeRequestId(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s || s.length < 6 || s.length > 100) return '';
+  return /^[A-Za-z0-9_.:-]+$/.test(s) ? s : '';
+}
+
+export function getAssistantQuota(u: Pick<UserSession, 'tenantId' | 'id'>, monthKeyOverride?: string): AssistantQuotaInfo {
+  const monthKey = monthKeyOverride && /^\d{4}-\d{2}$/.test(monthKeyOverride) ? monthKeyOverride : resolveMonthKey();
+  const limit = resolveAssistantMonthlyLimit();
+  const row = db
+    .prepare(
+      'SELECT used_count FROM assistant_quota_usage WHERE tenant_id = ? AND user_id = ? AND month_key = ?',
+    )
+    .get(u.tenantId, u.id, monthKey) as { used_count: number } | undefined;
+  const used = Math.max(0, Number(row?.used_count || 0));
+  return { monthKey, limit, used, remaining: Math.max(0, limit - used) };
+}
+
+export function reserveAssistantQuotaAndAudit(
+  u: UserSession,
+  opts: { actionType: string; requestId?: string; monthKeyOverride?: string },
+): { allowed: boolean; duplicate?: boolean; auditId?: string; quota: AssistantQuotaInfo } {
+  const monthKey =
+    opts.monthKeyOverride && /^\d{4}-\d{2}$/.test(opts.monthKeyOverride)
+      ? opts.monthKeyOverride
+      : resolveMonthKey();
+  const limit = resolveAssistantMonthlyLimit();
+  const cleanReqId = sanitizeRequestId(opts.requestId);
+  const now = nowIso();
+
+  const tx = db.transaction(() => {
+    // 1) Idempotency check: prevent duplicate processing or double quota charge for the same requestId
+    if (cleanReqId) {
+      const prev = db
+        .prepare(
+          'SELECT id, status FROM assistant_audit_logs WHERE tenant_id = ? AND user_id = ? AND request_id = ?',
+        )
+        .get(u.tenantId, u.id, cleanReqId) as { id: string; status: string } | undefined;
+      if (prev) {
+        const qRow = db
+          .prepare('SELECT used_count FROM assistant_quota_usage WHERE tenant_id = ? AND user_id = ? AND month_key = ?')
+          .get(u.tenantId, u.id, monthKey) as { used_count: number } | undefined;
+        const used = Math.max(0, Number(qRow?.used_count || 0));
+        return {
+          allowed: false,
+          duplicate: true,
+          quota: { monthKey, limit, used, remaining: Math.max(0, limit - used) },
+        };
+      }
+    }
+
+    // 2) Ensure row exists for (tenant, user, month) and atomically increment ONLY if used_count < limit
+    db.prepare(
+      'INSERT OR IGNORE INTO assistant_quota_usage (tenant_id, user_id, month_key, used_count, updated_at) VALUES (?, ?, ?, 0, ?)',
+    ).run(u.tenantId, u.id, monthKey, now);
+
+    const upd = db
+      .prepare(
+        `UPDATE assistant_quota_usage
+         SET used_count = used_count + 1, updated_at = ?
+         WHERE tenant_id = ? AND user_id = ? AND month_key = ? AND used_count < ?`,
+      )
+      .run(now, u.tenantId, u.id, monthKey, limit);
+
+    const qRow = db
+      .prepare('SELECT used_count FROM assistant_quota_usage WHERE tenant_id = ? AND user_id = ? AND month_key = ?')
+      .get(u.tenantId, u.id, monthKey) as { used_count: number } | undefined;
+    const used = Math.max(0, Number(qRow?.used_count || 0));
+
+    if (upd.changes === 0) {
+      const blockedId = uid();
+      db.prepare(
+        `INSERT INTO assistant_audit_logs (
+          id, tenant_id, branch_id, user_id, user_name, role_key, request_id,
+          action_type, status, http_status, duration_ms, month_key, error_code, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'quota_exceeded', 'blocked_quota', 429, 0, ?, 'QUOTA_EXCEEDED', ?)`,
+      ).run(blockedId, u.tenantId, u.branchId || null, u.id, u.name || '', u.roleKey || '', cleanReqId || null, monthKey, now);
+      return {
+        allowed: false,
+        auditId: blockedId,
+        quota: { monthKey, limit, used, remaining: 0 },
+      };
+    }
+
+    const auditId = uid();
+    db.prepare(
+      `INSERT INTO assistant_audit_logs (
+        id, tenant_id, branch_id, user_id, user_name, role_key, request_id,
+        action_type, status, http_status, duration_ms, month_key, error_code, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'in_progress', 200, 0, ?, '', ?)`,
+    ).run(
+      auditId,
+      u.tenantId,
+      u.branchId || null,
+      u.id,
+      u.name || '',
+      u.roleKey || '',
+      cleanReqId || null,
+      opts.actionType.slice(0, 40),
+      monthKey,
+      now,
+    );
+
+    return {
+      allowed: true,
+      auditId,
+      quota: { monthKey, limit, used, remaining: Math.max(0, limit - used) },
+    };
+  });
+
+  // BEGIN IMMEDIATE prevents concurrent transactions from reading the same used_count and exceeding the limit
+  return tx.immediate();
+}
+
+export function finalizeAssistantAudit(opts: {
+  auditId: string;
+  tenantId: string;
+  userId: string;
+  monthKey: string;
+  actionType: string;
+  status: 'ok' | 'error' | 'timeout';
+  httpStatus: number;
+  durationMs: number;
+  errorCode?: string;
+  refundQuota?: boolean;
+}): AssistantQuotaInfo {
+  const tx = db.transaction(() => {
+    db.prepare(
+      `UPDATE assistant_audit_logs
+       SET action_type = ?, status = ?, http_status = ?, duration_ms = ?, error_code = ?
+       WHERE id = ? AND tenant_id = ?`,
+    ).run(
+      opts.actionType.slice(0, 40),
+      opts.status,
+      Math.max(100, Math.min(599, Math.round(opts.httpStatus || 200))),
+      Math.max(0, Math.round(opts.durationMs || 0)),
+      String(opts.errorCode || '').slice(0, 40),
+      opts.auditId,
+      opts.tenantId,
+    );
+    if (opts.refundQuota) {
+      db.prepare(
+        `UPDATE assistant_quota_usage
+         SET used_count = MAX(0, used_count - 1), updated_at = ?
+         WHERE tenant_id = ? AND user_id = ? AND month_key = ?`,
+      ).run(nowIso(), opts.tenantId, opts.userId, opts.monthKey);
+    }
+    return getAssistantQuota({ tenantId: opts.tenantId, id: opts.userId }, opts.monthKey);
+  });
+  return tx.immediate();
+}
+
+const ALLOWED_AUDIT_STATUSES = new Set(['ok', 'error', 'timeout', 'blocked_quota', 'in_progress']);
+
+export function listAssistantAuditLogs(
+  u: UserSession,
+  filters: { monthKey?: string; status?: string; userId?: string; limit?: number } = {},
+): { logs: AssistantAuditLogRow[]; quota: AssistantQuotaInfo } {
+  const canView = u.roleKey === 'owner' || canPerm(u.perms, 'ORV-078', 'view');
+  if (!canView) {
+    const err = new Error('لا تملك صلاحية عرض سجل تدقيق المساعد الذكي.') as Error & { status?: number };
+    err.status = 403;
+    throw err;
+  }
+
+  const bf = branchFilterSql('branch_id', u);
+  let sql = `
+    SELECT id, branch_id, user_id, user_name, role_key, action_type, status, http_status,
+           duration_ms, month_key, error_code, created_at
+    FROM assistant_audit_logs
+    WHERE tenant_id = ?
+      ${bf.clause}
+  `;
+  const params: unknown[] = [u.tenantId, ...bf.params];
+
+  if (filters.monthKey && /^\d{4}-\d{2}$/.test(filters.monthKey)) {
+    sql += ' AND month_key = ?';
+    params.push(filters.monthKey);
+  }
+  if (filters.status && ALLOWED_AUDIT_STATUSES.has(filters.status)) {
+    sql += ' AND status = ?';
+    params.push(filters.status);
+  }
+  if (filters.userId && String(filters.userId).trim()) {
+    sql += ' AND user_id = ?';
+    params.push(String(filters.userId).trim().slice(0, 100));
+  }
+
+  const lim = Math.max(1, Math.min(100, Math.round(Number(filters.limit) || 50)));
+  sql += ' ORDER BY created_at DESC LIMIT ?';
+  params.push(lim);
+
+  const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+  const logs: AssistantAuditLogRow[] = rows.map((r) => ({
+    id: String(r.id),
+    branchId: r.branch_id ? String(r.branch_id) : null,
+    userId: String(r.user_id || ''),
+    userName: String(r.user_name || ''),
+    roleKey: String(r.role_key || ''),
+    actionType: String(r.action_type || ''),
+    status: String(r.status || ''),
+    httpStatus: Number(r.http_status || 200),
+    durationMs: Number(r.duration_ms || 0),
+    monthKey: String(r.month_key || ''),
+    errorCode: String(r.error_code || ''),
+    createdAt: String(r.created_at || ''),
+  }));
+
+  return { logs, quota: getAssistantQuota(u) };
+}
+
+export async function handleAssistantChat(
+  u: UserSession,
+  rawBody: unknown,
+  headerRequestId?: string,
+): Promise<AssistantChatResult> {
+  const startedAt = Date.now();
   const body = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as Record<string, unknown>;
   const image = parseImagePayload(body.image);
   const rawMessage = typeof body.message === 'string' ? body.message.trim() : '';
@@ -2234,59 +2966,102 @@ export async function handleAssistantChat(u: UserSession, rawBody: unknown): Pro
     throw err;
   }
 
-  const rawHistory = Array.isArray(body.history) ? body.history : [];
-  const history: HistoryTurn[] = rawHistory
-    .slice(-10)
-    .filter((h): h is HistoryTurn => {
-      if (!h || typeof h !== 'object') return false;
-      const r = (h as { role?: unknown }).role;
-      const t = (h as { text?: unknown }).text;
-      return (r === 'user' || r === 'assistant') && typeof t === 'string' && t.trim().length > 0;
-    })
-    .map((h) => ({ role: h.role, text: h.text.trim().slice(0, 1200) }));
+  const requestId = sanitizeRequestId(body.requestId || headerRequestId);
+  const initialActionType = image ? 'ai_image_scan' : 'ai_chat';
+  const monthKey = resolveMonthKey();
 
-  const ctx = buildBusinessContext(u, message);
-  const today = todayIso();
-  if (!image) {
-    const fast = tryBuildFastQuickReply(message, ctx, u, today);
-    if (fast) return fast;
+  // Atomically check idempotency and reserve 1 monthly quota unit on the server
+  const reservation = reserveAssistantQuotaAndAudit(u, {
+    actionType: initialActionType,
+    requestId,
+    monthKeyOverride: monthKey,
+  });
+  if (reservation.duplicate) {
+    const err = new Error('هذا الطلب قيد المعالجة أو تم تنفيذه بالفعل. لا داعي لإعادة إرساله.') as Error & { status?: number };
+    err.status = 409;
+    throw err;
+  }
+  if (!reservation.allowed || !reservation.auditId) {
+    const err = new Error(
+      `انتهت حصتك الشهرية من المساعد الذكي (${reservation.quota.limit} سؤال لشهر ${reservation.quota.monthKey}). تتجدد الحصة تلقائياً بداية الشهر القادم.`,
+    ) as Error & { status?: number; quota?: AssistantQuotaInfo };
+    err.status = 429;
+    err.quota = reservation.quota;
+    throw err;
   }
 
-  const ai = getGeminiClient();
-  const allowedScreenSet = new Set(ctx.permittedScreens.map((s) => s.code));
+  const auditId = reservation.auditId;
+  let finalActionType = initialActionType;
+
+  try {
+    const rawHistory = Array.isArray(body.history) ? body.history : [];
+    const history: HistoryTurn[] = rawHistory
+      .slice(-10)
+      .filter((h): h is HistoryTurn => {
+        if (!h || typeof h !== 'object') return false;
+        const r = (h as { role?: unknown }).role;
+        const t = (h as { text?: unknown }).text;
+        return (r === 'user' || r === 'assistant') && typeof t === 'string' && t.trim().length > 0;
+      })
+      .map((h) => ({ role: h.role, text: h.text.trim().slice(0, 1200) }));
+
+    const today = todayIso();
+    if (!image) {
+      const directSql = tryBuildDirectSqlReply(message, u, today);
+      if (directSql) {
+        finalActionType = directSql.actionType;
+        const qInfo = finalizeAssistantAudit({
+          auditId,
+          tenantId: u.tenantId,
+          userId: u.id,
+          monthKey,
+          actionType: finalActionType,
+          status: 'ok',
+          httpStatus: 200,
+          durationMs: Date.now() - startedAt,
+        });
+        return { ...directSql.result, quota: qInfo };
+      }
+    }
+
+    const ctx = buildBusinessContext(u, message);
+    if (!image) {
+      const fast = tryBuildFastQuickReply(message, ctx, u, today);
+      if (fast) {
+        finalActionType = fast.reply.includes('الفرق (المبيعات − المصروفات)') ? 'period_comparison' : 'fast_summary';
+        const qInfo = finalizeAssistantAudit({
+          auditId,
+          tenantId: u.tenantId,
+          userId: u.id,
+          monthKey,
+          actionType: finalActionType,
+          status: 'ok',
+          httpStatus: 200,
+          durationMs: Date.now() - startedAt,
+        });
+        return { ...fast, quota: qInfo };
+      }
+    }
+
+    const ai = getGeminiClient();
+    const allowedScreenSet = new Set(ctx.permittedScreens.map((s) => s.code));
 
   const systemInstruction = [
-    'أنت «المساعد الذكي» الرسمي داخل منصة ORVEX | أورفكس لإدارة الأعمال والمحاسبة (السوق السعودي).',
-    'تتحدث باللغة العربية الواضحة والمختصرة والودودة، وتفهم الفصحى واللهجة السعودية والخليجية واليمنية بسلاسة تامة.',
-    'تعمل بمبدأ التأكيد البشري (Human-in-the-Loop): لا تنفّذ أي عملية مباشرة، بل تُجهّز «مسودات تأكيد» في حقل drafts يراجعها المستخدم ويضغط اعتماد أو تعديل أو إلغاء.',
+    'أنت المساعد الذكي لمنصة ORVEX | أورفكس. ترد بالعربية المختصرة المباشرة بدون مقدمات أو مجاملات أو شرح مطوّل.',
+    'لا تنفذ عمليات مباشرة؛ جهز مسودات تأكيد في drafts فقط عند طلب إنشاء/تسجيل/مسح عملية.',
     '',
     'القواعد الصارمة:',
-    '1. ممنوع منعاً باتاً جمع أو طرح أو حساب أو تقدير أي رقم بنفسك. اعرض فقط الأرقام الجاهزة المحسوبة في SQL على الخادم داخل البيانات المرفقة.',
-    '2. إذا سأل المستخدم عن معلومة أو عميل أو صنف أو فاتورة غير موجودة في البيانات المرفقة وليست ضمن الأقسام غير المصرح بها، قل بوضوح: «ما لقيتها» ولا تخمّن أي رقم أو اسم.',
-    '3. إذا سأل المستخدم عن قسم أو رقم وارد في unauthorizedTopics، قل بوضوح إنه غير مصرح له بعرض هذه البيانات حسب صلاحياته (ولا تقل «ما لقيتها»).',
-    '4. مصادر الأرقام (sources): مع كل رقم تذكره في إجابتك، أدرج مصدره المطابق في حقل sources باستخدام المعرّف id الموجود حرفياً في «المصادر المتاحة» أدناه (مثل report:ORV-093 أو doc:... أو party:... أو item:...) مع value مختصرة ليظهر للمستخدم زر يفتح الفاتورة أو كشف الحساب أو التقرير مباشرة. لا تخترع أي id غير موجود.',
-    '5. إذا سأل المستخدم كيف يستخدم ميزة في التطبيق، اشرح له خطوة بخطوة بوضوح وأضف زر الشاشة المناسبة في actions.',
-    '6. ترتيب الرد للجوال (إلزامي في كل رد):',
-    '   - ضع عنواناً واضحاً لكل قسم في سطر مستقل ينتهي بنقطتين (مثال: المبيعات: أو الفواتير المتأخرة:).',
-    '   - ضع كل رقم في سطر مستقل بصيغة «- الاسم: الرقم» ولا تجمع رقمين في سطر واحد أو داخل فقرة متصلة.',
-    '   - اترك سطراً فارغاً بين كل قسم وآخر لتكون فواصل الأسطر ظاهرة بوضوح.',
-    '   - ممنوع جداول Markdown أو رموز ** أو #.',
-    '   - عند طلب «ملخص اليوم» (أو تقرير اليوم / وش صار اليوم): اجعل reply يحتوي فقط على عنوان «ملخص اليوم:» وتحته 5 أرقام كحد أقصى (أهم 5 أرقام مسموحة للمستخدم)، وضع باقي الأرقام والأقسام والتنبيهات داخل حقل details لتظهر تحت زر «التفاصيل». في بقية الأسئلة اترك details فارغاً "" إلا إذا كان الرد طويلاً ويحتاج تفصيلاً إضافياً.',
-    '   - عند عرض ربح اليوم استخدم الحقل todayNetProfit وسمّه «صافي ربح اليوم» فقط عندما يسأل المستخدم عن اليوم، ولا تعرضه إطلاقاً عند السؤال عن أمس أو هذا الشهر أو الشهر الماضي أو أي فترة أخرى.',
-    '   - عند مقارنة أو السؤال عن فترة محددة (اليوم/أمس/هذا الشهر/الشهر الماضي/تاريخ): اكتب الفترة والتاريخ في العنوان، واجعل جميع أرقام الرد من نفس الفترة داخل requestedPeriodOperations، واستخدم salesMinusExpenses المحسوب في الخادم وسمّه «الفرق (المبيعات − المصروفات)» وليس «صافي الربح» (لأن الربح يشمل تكلفة البضاعة).',
-    '7. المسح الضوئي وتوجيه الفواتير (Scan & Smart Routing) — استخدم فقط الأنواع المسموحة في allowedDraftKinds:',
-    '   - إذا أرفق المستخدم صورة وقال «سوي سكان» أو «احفظها ملف / أرشيف» فقط بدون تحديد قسم محاسبي: جهّز draft من نوع scan_archive.',
-    '   - إذا أرفق صورة وقال «حطها في المشتريات» أو «سجلها في البضاعة / المخزون» أو ظهرت كفاتورة شراء بضاعة بأصناف: جهّز draft من نوع purchase.',
-    '   - إذا أرفق صورة أو طلب «حطها في المبيعات / فاتورة بيع»: جهّز draft من نوع sale مع itemId الحقيقي.',
-    '   - إذا أرفق صورة إيصال مصروف أو قال «سجل مصروف»: جهّز draft من نوع expense.',
-    '   - إذا طلب تسجيل سند قبض/تحصيل من عميل: جهّز draft من نوع receipt.',
-    '   - إذا طلب إضافة مهمة أو تذكير: جهّز draft من نوع task.',
-    '   - إذا أرفق صورة بدون تحديد القسم: استخرج كامل البيانات بوضوح في reply وجهّز المسودة الأنسب.',
-    '8. رادار الأخطاء والسيولة: استخدم anomalyRadar وtreasuryAndFinance وreceivablesAging وoverdueSummary وoverdueInvoices وlowStockItems.',
-    '9. تذكيرات واتساب الذكية (whatsappActions): جهّز رسائل عربية مهذبة للعملاء المتأخرين باستخدام أرقام الهاتف الموجودة حرفياً فقط.',
-    '10. أزرار الوصول السريع (actions): حتى 4 أزرار من أكواد الشاشات المسموحة فقط.',
-    '11. لا تطلب مفاتيح API ولا تذكر تفاصيل تقنية داخلية.',
-    '12. أعد دائماً JSON مطابق للـ schema المطلوب.',
+    '1. ممنوع حساب أو تقدير أي رقم؛ اعرض الأرقام المحسوبة في SQL فقط.',
+    '2. إذا غابت المعلومة وليست في unauthorizedTopics قل: «ما لقيتها.» ولا تخمّن.',
+    '3. إذا كانت ضمن unauthorizedTopics قل: «غير مصرح لك بعرض هذه البيانات.»',
+    '4. أسلوب الرد: الجواب المختصر المباشر أولاً (الرقم أو النتيجة)، ثم سطر واحد للمصدر إذا لزم (مثال: المصدر: ...)، مع ربط المعرّف في sources. لا تشرح الأسباب ولا تطل الحديث إلا إذا طلب المستخدم ذلك.',
+    '5. ضع كل رقم في سطر مستقل بصيغة «- الاسم: الرقم». ممنوع جداول Markdown أو ** أو #.',
+    '6. عند سؤال «ملخص اليوم» اعرض حتى 5 أرقام رئيسية فقط وضع الباقي في details.',
+    '7. «صافي ربح اليوم» (todayNetProfit) يُعرض لليوم فقط، وللمقارنات استخدم requestedPeriodOperations وsalesMinusExpenses باسم «الفرق (المبيعات − المصروفات)».',
+    '8. المسح الضوئي وتوجيه الفواتير (استخدم allowedDraftKinds فقط): «سكان/أرشيف» -> scan_archive؛ «مشتريات/مخزون» -> purchase؛ «مبيعات» -> sale مع itemId؛ «مصروف» -> expense؛ «سند قبض» -> receipt؛ «مهمة» -> task. أدرج الحقول الضبابية أو غير المؤكدة في unclearFields.',
+    '9. رادار الأخطاء والسيولة: استخدم anomalyRadar وtreasuryAndFinance وreceivablesAging وoverdueSummary وoverdueInvoices وlowStockItems.',
+    '10. تذكيرات واتساب (whatsappActions): أرقام الهاتف الموجودة حرفياً فقط.',
+    '11. أزرار الوصول السريع (actions): حتى 4 أزرار من الشاشات المسموحة فقط. أعد JSON مطابقاً للـ schema المطلوب.',
   ].join('\n');
 
   const sourceListText = Array.from(ctx.sourceRegistry.values())
@@ -2315,8 +3090,7 @@ export async function handleAssistantChat(u: UserSession, rawBody: unknown): Pro
       ]
     : promptText;
 
-  try {
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<never>((_resolve, reject) => {
       timeoutHandle = setTimeout(() => {
         const te = new Error('ASSISTANT_TIMEOUT_20S') as Error & { status?: number; code?: string };
@@ -2375,6 +3149,11 @@ export async function handleAssistantChat(u: UserSession, rawBody: unknown): Pro
                   memo: { type: 'string' },
                   taskTitle: { type: 'string' },
                   note: { type: 'string' },
+                  unclearFields: {
+                    type: 'array',
+                    description: 'مفاتيح الحقول غير الواضحة أو المشكوك فيها عند قراءة الصورة (مثل invoiceNumber, date, vendorOrParty, subtotal, taxAmount, total, amount, lines, memo).',
+                    items: { type: 'string' },
+                  },
                   lines: {
                     type: 'array',
                     items: {
@@ -2445,7 +3224,17 @@ export async function handleAssistantChat(u: UserSession, rawBody: unknown): Pro
     try {
       parsed = JSON.parse(rawText);
     } catch {
-      return { reply: rawText, details: '', actions: [], sources: [], drafts: [], whatsappActions: [] };
+      const qInfo = finalizeAssistantAudit({
+        auditId,
+        tenantId: u.tenantId,
+        userId: u.id,
+        monthKey,
+        actionType: finalActionType,
+        status: 'ok',
+        httpStatus: 200,
+        durationMs: Date.now() - startedAt,
+      });
+      return { reply: rawText, details: '', actions: [], sources: [], drafts: [], whatsappActions: [], quota: qInfo };
     }
 
     const reply = String(parsed.reply || rawText).trim();
@@ -2467,7 +3256,17 @@ export async function handleAssistantChat(u: UserSession, rawBody: unknown): Pro
     const drafts = validateDrafts(parsed.drafts, ctx, u, today);
     const whatsappActions = validateWhatsAppActions(parsed.whatsappActions, ctx.phoneByNormalized);
 
-    return { reply, details, actions: dedupedActions, sources, drafts, whatsappActions };
+    const qInfo = finalizeAssistantAudit({
+      auditId,
+      tenantId: u.tenantId,
+      userId: u.id,
+      monthKey,
+      actionType: finalActionType,
+      status: 'ok',
+      httpStatus: 200,
+      durationMs: Date.now() - startedAt,
+    });
+    return { reply, details, actions: dedupedActions, sources, drafts, whatsappActions, quota: qInfo };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err || '');
     const status = (err as { status?: number })?.status;
@@ -2480,19 +3279,74 @@ export async function handleAssistantChat(u: UserSession, rawBody: unknown): Pro
       name === 'AbortError' ||
       /ASSISTANT_TIMEOUT_20S|aborted|timed?\s*out/i.test(msg)
     ) {
-      const e = new Error('استغرق رد المساعد وقتاً أطول من 20 ثانية ولم يكتمل. يرجى الضغط على «إعادة المحاولة».') as Error & { status?: number };
+      const qAfter = finalizeAssistantAudit({
+        auditId,
+        tenantId: u.tenantId,
+        userId: u.id,
+        monthKey,
+        actionType: finalActionType,
+        status: 'timeout',
+        httpStatus: 504,
+        durationMs: Date.now() - startedAt,
+        errorCode: 'TIMEOUT',
+        refundQuota: true,
+      });
+      const e = new Error('انتهت المهلة (20 ثانية). اضغط إعادة المحاولة.') as Error & { status?: number; quota?: AssistantQuotaInfo };
       e.status = 504;
+      e.quota = qAfter;
       throw e;
     }
     if (status === 429 || /RESOURCE_EXHAUSTED|quota|429/i.test(msg)) {
-      const e = new Error('تم الوصول مؤقتاً إلى حد الاستخدام. يرجى المحاولة بعد قليل.') as Error & { status?: number };
+      const qAfter = finalizeAssistantAudit({
+        auditId,
+        tenantId: u.tenantId,
+        userId: u.id,
+        monthKey,
+        actionType: finalActionType,
+        status: 'error',
+        httpStatus: 429,
+        durationMs: Date.now() - startedAt,
+        errorCode: 'AI_QUOTA',
+        refundQuota: true,
+      });
+      const e = new Error('تم الوصول مؤقتاً إلى حد الاستخدام. يرجى المحاولة بعد قليل.') as Error & { status?: number; quota?: AssistantQuotaInfo };
       e.status = 429;
+      e.quota = qAfter;
       throw e;
     }
     if (status === 401 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED|403|401/i.test(msg)) {
-      const e = new Error('تعذر التحقق من مفتاح خدمة الذكاء الاصطناعي. يرجى مراجعة Settings > Secrets.') as Error & { status?: number };
+      const qAfter = finalizeAssistantAudit({
+        auditId,
+        tenantId: u.tenantId,
+        userId: u.id,
+        monthKey,
+        actionType: finalActionType,
+        status: 'error',
+        httpStatus: 502,
+        durationMs: Date.now() - startedAt,
+        errorCode: 'AI_AUTH',
+        refundQuota: true,
+      });
+      const e = new Error('تعذر التحقق من مفتاح خدمة الذكاء الاصطناعي. يرجى مراجعة Settings > Secrets.') as Error & { status?: number; quota?: AssistantQuotaInfo };
       e.status = 502;
+      e.quota = qAfter;
       throw e;
+    }
+    const errStatus = status && status >= 400 && status <= 599 ? status : 500;
+    const qAfter = finalizeAssistantAudit({
+      auditId,
+      tenantId: u.tenantId,
+      userId: u.id,
+      monthKey,
+      actionType: finalActionType,
+      status: 'error',
+      httpStatus: errStatus,
+      durationMs: Date.now() - startedAt,
+      errorCode: 'AI_ERROR',
+      refundQuota: true,
+    });
+    if (err && typeof err === 'object') {
+      (err as { quota?: AssistantQuotaInfo }).quota = qAfter;
     }
     throw err;
   }

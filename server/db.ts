@@ -882,6 +882,45 @@ export function runMigrations(): void {
         ensureColumn('docs', 'discount_amount', 'REAL DEFAULT 0');
       },
     },
+    {
+      version: 15,
+      name: 'create_assistant_quota_and_audit_tables',
+      run: () => {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS assistant_quota_usage (
+            tenant_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            month_key TEXT NOT NULL,
+            used_count INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, user_id, month_key)
+          );
+          CREATE INDEX IF NOT EXISTS idx_assistant_quota_month ON assistant_quota_usage(tenant_id, month_key);
+
+          CREATE TABLE IF NOT EXISTS assistant_audit_logs (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            branch_id TEXT,
+            user_id TEXT NOT NULL,
+            user_name TEXT NOT NULL DEFAULT '',
+            role_key TEXT NOT NULL DEFAULT '',
+            request_id TEXT,
+            action_type TEXT NOT NULL,
+            status TEXT NOT NULL,
+            http_status INTEGER NOT NULL DEFAULT 200,
+            duration_ms INTEGER NOT NULL DEFAULT 0,
+            month_key TEXT NOT NULL,
+            error_code TEXT DEFAULT '',
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_assistant_audit_tenant_at ON assistant_audit_logs(tenant_id, created_at DESC);
+          CREATE INDEX IF NOT EXISTS idx_assistant_audit_tenant_branch ON assistant_audit_logs(tenant_id, branch_id, created_at DESC);
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_assistant_audit_req_uniq
+            ON assistant_audit_logs(tenant_id, user_id, request_id)
+            WHERE request_id IS NOT NULL AND request_id != '';
+        `);
+      },
+    },
   ];
 
   for (const m of migrations) {
