@@ -883,6 +883,13 @@ export function runMigrations(): void {
       },
     },
     {
+      version: 16,
+      name: 'add_password_reset_attempt_limit',
+      run: () => {
+        ensureColumn('password_resets', 'attempt_count', 'INTEGER NOT NULL DEFAULT 0');
+      },
+    },
+    {
       version: 15,
       name: 'create_assistant_quota_and_audit_tables',
       run: () => {
