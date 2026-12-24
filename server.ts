@@ -754,7 +754,8 @@ app.post('/api/auth/forgot-password', async (req: Request, res: Response) => {
     }
   } catch (error) {
     console.error('[password-reset] Email delivery failed:', error instanceof Error ? error.message : 'unknown error');
-    res.status(503).json({ error: 'تعذر إرسال رسالة الاستعادة حالياً. يرجى المحاولة لاحقاً.' });
+    // Do not reveal whether the email belongs to an account when delivery fails.
+    res.status(202).json({ ok: true, message: 'إذا كان البريد مسجلاً، فستصلك رسالة تتضمن تعليمات الاستعادة.' });
     return;
   }
 
