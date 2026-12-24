@@ -921,6 +921,13 @@ export function runMigrations(): void {
         `);
       },
     },
+    {
+      version: 16,
+      name: 'add_password_reset_attempt_limit',
+      run: () => {
+        ensureColumn('password_resets', 'attempt_count', 'INTEGER NOT NULL DEFAULT 0');
+      },
+    },
   ];
 
   for (const m of migrations) {

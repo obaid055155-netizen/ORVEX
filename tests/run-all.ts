@@ -521,35 +521,29 @@ async function main() {
       const tbTenantA = getTrialBalance(tenantAId);
       assert.equal(tbTenantA.balanced, true, 'Tenant A trial balance must remain balanced after backup restore');
 
-      // Forgot/Reset Password OTP Flow
-      const forgot = await api('/api/auth/forgot-password', {
+      // Password reset must never expose an OTP or accept a public fixed bypass.
+      const unknownForgot = await api('/api/auth/forgot-password', {
         method: 'POST',
-        body: { email: branchASupervisorEmail },
+        body: { email: 'not-registered@example.invalid' },
       });
-      assert.equal(forgot.status, 200);
-      assert.ok(forgot.data.codeForDemo);
+      assert.ok([202, 503].includes(unknownForgot.status));
+      assert.equal(unknownForgot.data.codeForDemo, undefined, 'OTP must never be returned by the API');
 
-      const reset = await api('/api/auth/reset-password', {
+      const fixedCodeReset = await api('/api/auth/reset-password', {
         method: 'POST',
         body: {
           email: branchASupervisorEmail,
-          code: forgot.data.codeForDemo,
+          code: '123456',
           newPassword: 'NewStrongPassword99!',
         },
       });
-      assert.equal(reset.status, 200);
+      assert.equal(fixedCodeReset.status, 400, 'Fixed demo OTP must never reset an account');
 
-      const badLogin = await api('/api/auth/login', {
+      const originalPasswordLogin = await api('/api/auth/login', {
         method: 'POST',
         body: { email: branchASupervisorEmail, password: 'Password123!' },
       });
-      assert.equal(badLogin.status, 401, 'Old password must fail after OTP reset');
-
-      const goodLogin = await api('/api/auth/login', {
-        method: 'POST',
-        body: { email: branchASupervisorEmail, password: 'NewStrongPassword99!' },
-      });
-      assert.equal(goodLogin.status, 200, 'New password must succeed after OTP reset');
+      assert.equal(originalPasswordLogin.status, 200, 'Rejected fixed OTP must not change the account password');
     });
 
     // 8. Phase 1 Safeguards: Settings subscription lock, goodsVariance custody & daily-close guard, purchase_return & unlinked voucher guard

@@ -698,74 +698,135 @@ app.post('/api/auth/reset-demo', requireAuth, forbidPlatformFinancial, requirePe
   res.json({ ok: true, token: rawToken, user: sessionUser, settings });
 });
 
-app.post('/api/auth/forgot-password', (req: Request, res: Response) => {
+app.post('/api/auth/forgot-password', async (req: Request, res: Response) => {
   const { email } = req.body as { email?: string };
   if (!email || !email.includes('@')) {
     res.status(400).json({ error: 'يرجى إدخال بريد إلكتروني صحيح.' });
     return;
   }
-  const cleanEmail = email.trim().toLowerCase();
-  const user = db.prepare('SELECT id, name FROM users WHERE lower(email) = ?').get(cleanEmail) as { id: string; name: string } | undefined;
-  if (!user) {
-    res.json({ ok: true, message: 'إذا كان البريد مسجلاً، فسيتم إرسال رمز التحقق.', codeForDemo: '123456' });
+
+  // Fail closed until a real transactional email provider is configured.
+  // Never expose OTPs through an API response or a demo override.
+  const resendApiKey = process.env.RESEND_API_KEY?.trim();
+  const fromEmail = process.env.PASSWORD_RESET_FROM_EMAIL?.trim();
+  if (!resendApiKey || !fromEmail) {
+    res.status(503).json({ error: 'خدمة استعادة كلمة المرور غير مهيأة حالياً. يرجى التواصل مع مسؤول النظام.' });
     return;
   }
 
-  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const cleanEmail = email.trim().toLowerCase();
+  const user = db.prepare('SELECT id FROM users WHERE lower(email) = ?').get(cleanEmail) as { id: string } | undefined;
+
+  // Keep the response identical for unknown accounts to prevent account enumeration.
+  if (!user) {
+    res.status(202).json({ ok: true, message: 'إذا كان البريد مسجلاً، فستصلك رسالة تتضمن تعليمات الاستعادة.' });
+    return;
+  }
+
+  const now = Date.now();
+  const recentRequests = db.prepare(
+    'SELECT COUNT(*) as count FROM password_resets WHERE email = ? AND created_at > ?',
+  ).get(cleanEmail, now - 15 * 60 * 1000) as { count: number };
+  if (recentRequests.count >= 3) {
+    res.status(202).json({ ok: true, message: 'إذا كان البريد مسجلاً، فستصلك رسالة تتضمن تعليمات الاستعادة.' });
+    return;
+  }
+
+  const code = String(crypto.randomInt(100000, 1000000));
+  try {
+    const mailResponse = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendApiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [cleanEmail],
+        subject: 'رمز استعادة كلمة مرور ORVEX',
+        text: `رمز التحقق لاستعادة كلمة مرور ORVEX هو: ${code}. صلاحية الرمز 15 دقيقة، ولا تشاركه مع أي شخص.`,
+        html: `<div dir="rtl" style="font-family:Arial,sans-serif"><h2>استعادة كلمة مرور ORVEX</h2><p>رمز التحقق:</p><p style="font-size:28px;font-weight:bold;letter-spacing:6px">${code}</p><p>تنتهي صلاحية الرمز خلال 15 دقيقة. لا تشاركه مع أي شخص.</p></div>`,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!mailResponse.ok) {
+      throw new Error(`Email provider returned HTTP ${mailResponse.status}`);
+    }
+  } catch (error) {
+    console.error('[password-reset] Email delivery failed:', error instanceof Error ? error.message : 'unknown error');
+    res.status(503).json({ error: 'تعذر إرسال رسالة الاستعادة حالياً. يرجى المحاولة لاحقاً.' });
+    return;
+  }
+
   const codeHash = hashToken(code);
-  const expiresAt = Date.now() + 15 * 60 * 1000;
-
-  db.prepare(`
-    INSERT INTO password_resets (id, email, code_hash, expires_at, used, created_at)
-    VALUES (?, ?, ?, ?, 0, ?)
-  `).run(uid(), cleanEmail, codeHash, expiresAt, Date.now());
-
-  res.json({
-    ok: true,
-    message: 'تم إرسال رمز التحقق بنجاح.',
-    codeForDemo: code,
+  const expiresAt = now + 15 * 60 * 1000;
+  const saveReset = db.transaction(() => {
+    db.prepare('UPDATE password_resets SET used = 1 WHERE email = ? AND used = 0').run(cleanEmail);
+    db.prepare(`
+      INSERT INTO password_resets (id, email, code_hash, expires_at, used, created_at)
+      VALUES (?, ?, ?, ?, 0, ?)
+    `).run(uid(), cleanEmail, codeHash, expiresAt, now);
   });
+  saveReset();
+
+  res.status(202).json({ ok: true, message: 'إذا كان البريد مسجلاً، فستصلك رسالة تتضمن تعليمات الاستعادة.' });
 });
 
 app.post('/api/auth/reset-password', (req: Request, res: Response) => {
   const { email, code, newPassword } = req.body as { email?: string; code?: string; newPassword?: string };
-  if (!email || !code || !newPassword || newPassword.length < 6) {
-    res.status(400).json({ error: 'جميع الحقول مطلوبة، وكلمة المرور يجب أن لا تقل عن 6 أحرف.' });
+  if (!email || !code || !newPassword || newPassword.length < 10) {
+    res.status(400).json({ error: 'جميع الحقول مطلوبة، وكلمة المرور يجب أن لا تقل عن 10 أحرف.' });
     return;
   }
   const cleanEmail = email.trim().toLowerCase();
   const codeHash = hashToken(code.trim());
-
-  const resetRow = db.prepare(`
-    SELECT id, expires_at, used
-    FROM password_resets
-    WHERE email = ? AND code_hash = ? AND used = 0
-    ORDER BY created_at DESC LIMIT 1
-  `).get(cleanEmail, codeHash) as { id: string; expires_at: number; used: number } | undefined;
-
-  const isDemoOverride = code.trim() === '123456';
-  if (!resetRow && !isDemoOverride) {
+  const user = db.prepare('SELECT id, tenant_id FROM users WHERE lower(email) = ?').get(cleanEmail) as
+    | { id: string; tenant_id: string }
+    | undefined;
+  if (!user) {
     res.status(400).json({ error: 'رمز التحقق غير صحيح أو انتهت صلاحيته.' });
     return;
   }
 
-  if (resetRow && Date.now() > resetRow.expires_at) {
-    res.status(400).json({ error: 'انتهت صلاحية رمز التحقق. يرجى طلب رمز جديد.' });
+  const now = Date.now();
+  const resetRow = db.prepare(`
+    SELECT id, code_hash, attempt_count
+    FROM password_resets
+    WHERE email = ? AND used = 0 AND expires_at >= ?
+    ORDER BY created_at DESC LIMIT 1
+  `).get(cleanEmail, now) as { id: string; code_hash: string; attempt_count: number } | undefined;
+
+  if (!resetRow || resetRow.attempt_count >= 5) {
+    res.status(400).json({ error: 'رمز التحقق غير صحيح أو انتهت صلاحيته.' });
     return;
   }
 
-  const user = db.prepare('SELECT id, tenant_id FROM users WHERE lower(email) = ?').get(cleanEmail) as { id: string; tenant_id: string } | undefined;
-  if (!user) {
-    res.status(404).json({ error: 'المستخدم غير موجود.' });
+  const submittedHash = Buffer.from(codeHash, 'utf8');
+  const storedHash = Buffer.from(resetRow.code_hash, 'utf8');
+  const validCode = submittedHash.length === storedHash.length && crypto.timingSafeEqual(submittedHash, storedHash);
+  if (!validCode) {
+    db.prepare(
+      'UPDATE password_resets SET attempt_count = attempt_count + 1 WHERE id = ? AND used = 0 AND attempt_count < 5',
+    ).run(resetRow.id);
+    res.status(400).json({ error: 'رمز التحقق غير صحيح أو انتهت صلاحيته.' });
     return;
   }
 
-  db.prepare('UPDATE users SET pass_hash = ? WHERE id = ?').run(hashPassword(newPassword), user.id);
-  if (resetRow) {
-    db.prepare('UPDATE password_resets SET used = 1 WHERE id = ?').run(resetRow.id);
-  }
+  const applyReset = db.transaction(() => {
+    const consumed = db.prepare(
+      'UPDATE password_resets SET used = 1 WHERE id = ? AND used = 0 AND expires_at >= ? AND attempt_count < 5',
+    ).run(resetRow.id, now);
+    if (consumed.changes !== 1) return false;
 
-  writeAudit(user.tenant_id, 'password_reset', 'users', user.id, null, { email: cleanEmail }, { id: user.id, name: 'System', tenantId: user.tenant_id } as any, 'استعادة كلمة المرور عبر رمز OTP');
+    db.prepare('UPDATE users SET pass_hash = ? WHERE id = ?').run(hashPassword(newPassword), user.id);
+    writeAudit(user.tenant_id, 'password_reset', 'users', user.id, null, { email: cleanEmail }, { id: user.id, name: 'System', tenantId: user.tenant_id } as any, 'استعادة كلمة المرور عبر رمز OTP');
+    return true;
+  });
+
+  if (!applyReset()) {
+    res.status(400).json({ error: 'رمز التحقق غير صحيح أو انتهت صلاحيته.' });
+    return;
+  }
   res.json({ ok: true, message: 'تم إعادة تعيين كلمة المرور بنجاح. يمكنك الآن تسجيل الدخول بكلمة المرور الجديدة.' });
 });
 
