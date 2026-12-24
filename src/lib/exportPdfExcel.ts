@@ -127,8 +127,21 @@ export function exportRowsXLSX(
   });
   if (metaLines.length > 0) aoa.push([]);
   aoa.push(headers);
+  // Safe outbound-only usage of SheetJS: Prototype pollution (GHSA-4r6h-8v6p-xvw6) only affects XLSX.read/readFile.
+  // We also neutralize formula injection (OWASP CSV/Formula Injection: =, +, -, @) on text cells.
   rows.forEach((r) => {
-    aoa.push(r.map((cell) => (cell === null || cell === undefined ? '' : cell)));
+    aoa.push(
+      r.map((cell) => {
+        if (cell === null || cell === undefined) return '';
+        if (typeof cell === 'string') {
+          const trimmed = cell.trim();
+          if (trimmed.startsWith('=') || trimmed.startsWith('+') || trimmed.startsWith('-') || trimmed.startsWith('@')) {
+            return `'${cell}`;
+          }
+        }
+        return cell;
+      }),
+    );
   });
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);

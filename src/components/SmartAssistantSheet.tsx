@@ -7,8 +7,10 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Download,
   Edit3,
   FileText,
@@ -31,6 +33,16 @@ import type { AppCtx } from '../lib/appTypes';
 interface AssistantAction {
   label: string;
   screen: string;
+  params?: Record<string, string>;
+}
+
+interface AssistantSourceLink {
+  id: string;
+  label: string;
+  screen: string;
+  params?: Record<string, string>;
+  value?: string;
+  kind: 'doc' | 'party' | 'report' | 'item';
 }
 
 interface AssistantDraftExpense {
@@ -160,8 +172,10 @@ interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  details?: string;
   hasImage?: boolean;
   actions?: AssistantAction[];
+  sources?: AssistantSourceLink[];
   drafts?: DraftStateItem[];
   whatsappActions?: AssistantWhatsAppAction[];
   at: string;
@@ -253,7 +267,7 @@ const SCAN_CATEGORY_LABELS: Record<string, string> = {
 };
 
 function renderCleanLines(text: string): React.ReactNode {
-  const cleaned = text.replace(/\*\*/g, '');
+  const cleaned = text.replace(/\*\*/g, '').replace(/\r\n/g, '\n');
   const lines = cleaned.split('\n');
   return lines.map((line, i) => (
     <React.Fragment key={i}>
@@ -261,6 +275,115 @@ function renderCleanLines(text: string): React.ReactNode {
       {i < lines.length - 1 && <br />}
     </React.Fragment>
   ));
+}
+
+function splitReplyAndDetails(replyText: string, explicitDetails?: string): { main: string; details: string } {
+  const cleanMain = String(replyText || '').replace(/\r\n/g, '\n').trim();
+  const cleanExplicit = String(explicitDetails || '').replace(/\r\n/g, '\n').trim();
+  if (cleanExplicit) return { main: cleanMain, details: cleanExplicit };
+
+  const markerMatch = cleanMain.match(/\n(?:\s*(?:#{1,3}\s*)?(?:\*\*)?التفاصيل(?:\*\*)?\s*:?\s*)\n/);
+  if (markerMatch && markerMatch.index !== undefined) {
+    const main = cleanMain.slice(0, markerMatch.index).trim();
+    const details = cleanMain.slice(markerMatch.index + markerMatch[0].length).trim();
+    if (main && details) return { main, details };
+  }
+  return { main: cleanMain, details: '' };
+}
+
+function isSectionHeading(line: string): boolean {
+  if (/^#{1,3}\s+\S/.test(line)) return true;
+  if (/^[-•*]\s/.test(line) || /^\d+[.)]\s/.test(line)) return false;
+  if (line.length <= 52 && /:\s*$/.test(line) && !/\d/.test(line)) return true;
+  return false;
+}
+
+function parseMetricLine(rawLine: string): { label: string; value: string } | null {
+  const stripped = rawLine.replace(/^[-•*]\s+/, '').trim();
+  const colonIdx = stripped.indexOf(':');
+  if (colonIdx <= 0 || colonIdx >= stripped.length - 1) return null;
+  const label = stripped.slice(0, colonIdx).trim();
+  const value = stripped.slice(colonIdx + 1).trim();
+  if (!label || !value || label.length > 42 || value.length > 42) return null;
+  if (!/[0-9٠-٩]/.test(value)) return null;
+  return { label, value };
+}
+
+function renderStructuredReply(text: string): React.ReactNode {
+  const cleaned = String(text || '').replace(/\*\*/g, '').replace(/\r\n/g, '\n').trim();
+  if (!cleaned) return null;
+
+  const blocks = cleaned
+    .split(/\n{2,}/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+
+  return (
+    <div className="space-y-3.5">
+      {blocks.map((block, bIdx) => {
+        const lines = block
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(Boolean);
+
+        return (
+          <div key={bIdx} className="space-y-1.5">
+            {lines.map((line, lIdx) => {
+              if (isSectionHeading(line)) {
+                const headingText = line.replace(/^#{1,3}\s+/, '').replace(/:\s*$/, '').trim();
+                return (
+                  <div
+                    key={lIdx}
+                    className={`flex items-center gap-2 text-[14.5px] font-extrabold text-[var(--tx)] pb-1 border-b border-[var(--bd)]/65 ${
+                      lIdx > 0 ? 'pt-2.5' : ''
+                    }`}
+                  >
+                    <span className="w-1.5 h-4 rounded-full bg-[var(--pri)] shrink-0" />
+                    <span className="leading-snug">{headingText}</span>
+                  </div>
+                );
+              }
+
+              const metric = parseMetricLine(line);
+              if (metric) {
+                return (
+                  <div
+                    key={lIdx}
+                    className="flex items-baseline justify-between gap-3 py-1 px-2.5 rounded-[10px] bg-[var(--surface-2)]/75 border border-[var(--bd)]/45"
+                  >
+                    <span className="text-[14px] font-semibold text-[var(--mu)] leading-snug min-w-0 break-words">
+                      {metric.label}
+                    </span>
+                    <span className="text-[14.5px] font-extrabold text-[var(--tx)] tabular-nums shrink-0 text-left">
+                      {metric.value}
+                    </span>
+                  </div>
+                );
+              }
+
+              if (/^[-•*]\s+/.test(line) || /^\d+[.)]\s+/.test(line)) {
+                const isNumbered = /^\d+[.)]\s+/.test(line);
+                const prefix = isNumbered ? line.match(/^\d+[.)]/)?.[0] : '•';
+                const body = line.replace(/^(?:[-•*]|\d+[.)])\s+/, '').trim();
+                return (
+                  <div key={lIdx} className="flex items-start gap-2 pr-0.5 text-[14.5px] leading-[1.65] text-[var(--tx)]">
+                    <span className="text-[var(--pri)] font-extrabold shrink-0 mt-[1px]">{prefix}</span>
+                    <span className="min-w-0 break-words">{body}</span>
+                  </div>
+                );
+              }
+
+              return (
+                <div key={lIdx} className="text-[15px] leading-[1.7] text-[var(--tx)] break-words">
+                  {line}
+                </div>
+              );
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 function formatSar(val: number, currency?: string): string {
@@ -1176,35 +1299,35 @@ function DraftConfirmationCard({
       )}
 
       {errMsg && (
-        <div className="text-[12.5px] font-medium text-[var(--er)] bg-[var(--error-soft)] border border-[var(--error-bd)] rounded-[10px] px-2.5 py-1.5">
+        <div className="text-[13px] font-semibold text-[var(--er)] bg-[var(--error-soft)] border border-[var(--error-bd)] rounded-[10px] px-3 py-2 leading-relaxed">
           {errMsg}
         </div>
       )}
 
       {!isDone && (
         <>
-          <div className="text-[12px] font-medium text-[var(--mu)]">
+          <div className="text-[12.5px] font-medium text-[var(--mu)] leading-relaxed">
             {draft.type === 'scan_archive'
               ? 'يُحفظ كملف سكان نظيف داخل أرشيفك وتقدر تحمّله PDF أو صورة بأي وقت.'
               : 'لن تُرحّل العملية إلى الدفاتر إلا بعد ضغطك على «اعتماد».'}
           </div>
-          <div className="flex items-center gap-1.5 pt-0.5">
+          <div className="flex items-stretch gap-1.5 pt-1">
             <button
               type="button"
               disabled={busy}
               onClick={handleApprove}
-              className="flex-1 min-h-[40px] px-3 rounded-[11px] orvex-pri-grad text-[13px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+              className="flex-1 min-w-0 min-h-[44px] px-2.5 rounded-[12px] orvex-pri-grad text-[13.5px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 leading-tight"
             >
-              <Check className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{busy ? 'جاري التنفيذ...' : approveLabel}</span>
+              <Check className="w-4 h-4 shrink-0" />
+              <span className="break-words">{busy ? 'جاري التنفيذ...' : approveLabel}</span>
             </button>
             <button
               type="button"
               disabled={busy}
               onClick={() => setEditing((v) => !v)}
-              className="min-h-[40px] px-3 rounded-[11px] bg-[var(--card)] border border-[var(--bd)] text-[var(--tx)] text-[13px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+              className="min-h-[44px] px-3 rounded-[12px] bg-[var(--card)] border border-[var(--bd)] text-[var(--tx)] text-[13.5px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 active:bg-[var(--surface-2)]"
             >
-              <Edit3 className="w-3.5 h-3.5" />
+              <Edit3 className="w-4 h-4 shrink-0" />
               <span>{editing ? 'تم' : 'تعديل'}</span>
             </button>
             <button
@@ -1212,7 +1335,7 @@ function DraftConfirmationCard({
               disabled={busy}
               onClick={handleDiscard}
               aria-label="إلغاء المسودة"
-              className="min-h-[40px] w-[40px] rounded-[11px] bg-[var(--card)] border border-[var(--bd)] text-[var(--mu)] hover:text-[var(--er)] inline-flex items-center justify-center cursor-pointer shrink-0"
+              className="min-h-[44px] w-[44px] rounded-[12px] bg-[var(--card)] border border-[var(--bd)] text-[var(--mu)] hover:text-[var(--er)] active:bg-[var(--error-soft)] inline-flex items-center justify-center cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -1222,9 +1345,9 @@ function DraftConfirmationCard({
               type="button"
               disabled={busy}
               onClick={handleArchiveOnly}
-              className="w-full min-h-[36px] px-2.5 rounded-[10px] bg-[var(--card)] border border-[var(--bd)] text-[var(--pri)] text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              className="w-full min-h-[40px] px-3 py-1.5 rounded-[11px] bg-[var(--card)] border border-[var(--bd)] text-[var(--pri)] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer leading-snug"
             >
-              <ScanLine className="w-3.5 h-3.5" />
+              <ScanLine className="w-4 h-4 shrink-0" />
               <span>حفظ صورة السكان في الأرشيف فقط بدون ترحيل</span>
             </button>
           )}
@@ -1452,13 +1575,18 @@ export function SmartAssistantSheet({
   const [activeTab, setActiveTab] = useState<'chat' | 'scans'>('chat');
   const [scanRefreshKey, setScanRefreshKey] = useState(0);
   const [input, setInput] = useState('');
+  const [showAllPrompts, setShowAllPrompts] = useState(false);
+  const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
+  const [expandedSources, setExpandedSources] = useState<Record<string, boolean>>({});
   const [pendingImage, setPendingImage] = useState<PendingImage | null>(null);
   const [filtering, setFiltering] = useState(false);
   const [loading, setLoading] = useState(false);
   const [listening, setListening] = useState(false);
   const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
+  const [lastFailedImage, setLastFailedImage] = useState<PendingImage | null>(null);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const scanImagesRef = useRef<Map<string, { mimeType: string; base64: string }>>(new Map());
@@ -1470,6 +1598,44 @@ export function SmartAssistantSheet({
       // ignore storage errors
     }
   }, [messages, storageKey]);
+
+  // Keep assistant sheet above the mobile soft keyboard using visualViewport
+  useEffect(() => {
+    if (!open) return;
+    const vv = window.visualViewport;
+    const applyViewport = () => {
+      const el = sheetRef.current;
+      if (!el) return;
+      if (vv) {
+        el.style.height = `${Math.round(vv.height)}px`;
+        el.style.transform = vv.offsetTop > 0 ? `translateY(${Math.round(vv.offsetTop)}px)` : '';
+      } else {
+        el.style.height = '';
+        el.style.transform = '';
+      }
+      if (activeTab === 'chat' && scrollRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      }
+    };
+    applyViewport();
+    if (vv) {
+      vv.addEventListener('resize', applyViewport);
+      vv.addEventListener('scroll', applyViewport);
+      return () => {
+        vv.removeEventListener('resize', applyViewport);
+        vv.removeEventListener('scroll', applyViewport);
+      };
+    }
+  }, [open, activeTab]);
+
+  // Auto-resize multiline input between 2 lines (~54px) and 6 lines (~148px)
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextH = Math.min(148, Math.max(54, el.scrollHeight));
+    el.style.height = `${nextH}px`;
+  }, [input, open, activeTab]);
 
   useEffect(() => {
     if (!open) {
@@ -1492,6 +1658,9 @@ export function SmartAssistantSheet({
 
   if (!open) return null;
 
+  const visiblePrompts = showAllPrompts ? QUICK_PROMPTS : QUICK_PROMPTS.slice(0, 4);
+  const hiddenPromptsCount = Math.max(0, QUICK_PROMPTS.length - 4);
+
   const BackIcon = ctx.lang === 'ar' ? ArrowRight : ArrowLeft;
   const DirChevron = ctx.lang === 'ar' ? ChevronLeft : ChevronRight;
 
@@ -1501,6 +1670,7 @@ export function SmartAssistantSheet({
     if (!text || loading) return;
 
     setLastFailedPrompt(null);
+    setLastFailedImage(null);
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
@@ -1522,7 +1692,9 @@ export function SmartAssistantSheet({
     try {
       const resp = await apiFetch<{
         reply: string;
+        details?: string;
         actions?: AssistantAction[];
+        sources?: AssistantSourceLink[];
         drafts?: AssistantDraft[];
         whatsappActions?: AssistantWhatsAppAction[];
       }>('/api/assistant/chat', {
@@ -1548,7 +1720,9 @@ export function SmartAssistantSheet({
           id: `a-${Date.now()}`,
           role: 'assistant',
           text: resp.reply,
+          details: typeof resp.details === 'string' ? resp.details : '',
           actions: Array.isArray(resp.actions) ? resp.actions : [],
+          sources: Array.isArray(resp.sources) ? resp.sources : [],
           drafts,
           whatsappActions: Array.isArray(resp.whatsappActions) ? resp.whatsappActions : [],
           at: new Date().toISOString(),
@@ -1557,6 +1731,7 @@ export function SmartAssistantSheet({
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'تعذر الاتصال بالمساعد الذكي حالياً.';
       setLastFailedPrompt(text);
+      setLastFailedImage(imgToSend || null);
       setMessages((prev) => [
         ...prev,
         {
@@ -1678,20 +1853,24 @@ export function SmartAssistantSheet({
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex justify-center bg-[var(--backdrop)] backdrop-blur-[2px] no-print"
+      dir="rtl"
+      className="fixed inset-0 z-[60] flex justify-center items-start bg-[var(--backdrop)] backdrop-blur-[2px] no-print overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-label="المساعد الذكي"
     >
-      <div className="w-full max-w-[460px] h-dvh flex flex-col bg-[var(--bg)] text-[var(--tx)] border-x border-[var(--bd)]/70 shadow-[var(--shadow-drawer)] orvex-sheet-enter">
-        {/* Header */}
-        <header className="shrink-0 pt-[max(0.5rem,env(safe-area-inset-top))] px-3.5 pb-2.5 bg-[var(--hero)] text-[var(--herotx)] flex items-center justify-between gap-2 shadow-sm">
-          <div className="flex items-center gap-2.5 min-w-0">
+      <div
+        ref={sheetRef}
+        className="w-full max-w-[460px] h-dvh flex flex-col bg-[var(--bg)] text-[var(--tx)] border-x border-[var(--bd)]/70 shadow-[var(--shadow-drawer)] orvex-sheet-enter overflow-hidden"
+      >
+        {/* Header — full untruncated subtitle on narrow mobile screens */}
+        <header className="shrink-0 pt-[max(0.5rem,env(safe-area-inset-top))] px-3 pb-2.5 bg-[var(--hero)] text-[var(--herotx)] flex items-center justify-between gap-2 shadow-sm">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <button
               type="button"
               onClick={onClose}
               aria-label="رجوع"
-              className="w-[40px] h-[40px] rounded-[12px] bg-white/12 active:bg-white/20 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+              className="w-[40px] h-[40px] rounded-[12px] bg-white/15 active:bg-white/25 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
             >
               <BackIcon className="w-5 h-5" />
             </button>
@@ -1700,12 +1879,14 @@ export function SmartAssistantSheet({
               alt="المساعد الذكي"
               className="w-9 h-9 rounded-full object-cover border border-white/35 shrink-0"
             />
-            <div className="min-w-0">
-              <div className="text-[16px] font-bold leading-tight truncate">
+            <div className="min-w-0 flex-1">
+              <div className="text-[17px] font-extrabold leading-tight">
                 {activeTab === 'scans' ? 'ملفات السكان' : 'المساعد الذكي'}
               </div>
-              <div className="text-[12px] font-medium opacity-90 truncate">
-                {activeTab === 'scans' ? 'أرشيف الفواتير الممسوحة ضوئياً (PDF / صور)' : 'سكان • توجيه ذكي • تنفيذ بعد تأكيدك'}
+              <div className="text-[12.5px] font-medium opacity-95 leading-snug break-words mt-0.5">
+                {activeTab === 'scans'
+                  ? 'أرشيف الفواتير الممسوحة ضوئياً (PDF / صور)'
+                  : 'سكان • توجيه ذكي • تنفيذ بعد تأكيدك'}
               </div>
             </div>
           </div>
@@ -1715,11 +1896,11 @@ export function SmartAssistantSheet({
               onClick={() => setActiveTab((t) => (t === 'chat' ? 'scans' : 'chat'))}
               aria-label={activeTab === 'scans' ? 'العودة للمحادثة' : 'ملفات السكان المحفوظة'}
               title={activeTab === 'scans' ? 'العودة للمحادثة' : 'ملفات السكان'}
-              className={`h-[40px] px-2.5 rounded-[12px] inline-flex items-center gap-1 text-[12.5px] font-bold cursor-pointer transition-colors ${
+              className={`h-[40px] px-2.5 rounded-[12px] inline-flex items-center gap-1 text-[13px] font-bold cursor-pointer transition-colors ${
                 activeTab === 'scans' ? 'bg-white text-[var(--pri)]' : 'bg-white/15 active:bg-white/25 text-white'
               }`}
             >
-              <FolderOpen className="w-4 h-4" />
+              <FolderOpen className="w-4 h-4 shrink-0" />
               <span>{activeTab === 'scans' ? 'المحادثة' : 'السكان'}</span>
             </button>
             {activeTab === 'chat' && (
@@ -1728,7 +1909,7 @@ export function SmartAssistantSheet({
                 onClick={handleClear}
                 aria-label="مسح المحادثة"
                 title="مسح المحادثة"
-                className="w-[40px] h-[40px] rounded-[12px] bg-white/12 active:bg-white/20 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                className="w-[40px] h-[40px] rounded-[12px] bg-white/15 active:bg-white/25 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
               >
                 <Trash2 className="w-[17px] h-[17px]" />
               </button>
@@ -1740,42 +1921,47 @@ export function SmartAssistantSheet({
           <ScansArchiveView ctx={ctx} refreshKey={scanRefreshKey} />
         ) : (
           <>
-            {/* Scrollable Chat Stream */}
-            <div ref={scrollRef} className="flex-1 overflow-y-auto px-3.5 py-3.5 space-y-3">
-              {/* Welcome Card */}
-              <div className="rounded-[20px] bg-[var(--card)] border border-[var(--bd)] shadow-[var(--shadow-sm)] p-4 space-y-3">
-                <div className="flex items-center gap-2.5">
-                  <span className="w-9 h-9 rounded-full bg-[var(--primary-soft)] text-[var(--pri)] inline-flex items-center justify-center shrink-0">
-                    <Sparkles className="w-[18px] h-[18px]" />
+            {/* Scrollable Chat Stream — maximized viewport area */}
+            <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-3 overscroll-contain">
+              {/* Compact 2-line Welcome Card + 4 Quick Prompts with More Toggle */}
+              <div className="rounded-[18px] bg-[var(--card)] border border-[var(--bd)] shadow-[var(--shadow-sm)] p-3 space-y-2.5">
+                <div className="flex items-start gap-2.5">
+                  <span className="w-8 h-8 rounded-full bg-[var(--primary-soft)] text-[var(--pri)] inline-flex items-center justify-center shrink-0 mt-0.5">
+                    <Sparkles className="w-4 h-4" />
                   </span>
-                  <div className="text-[15.5px] font-bold text-[var(--tx)]">
-                    سكان الفواتير ومساعد أورفكس الذكي
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-[15px] font-extrabold text-[var(--tx)] leading-snug">
+                      مساعد أورفكس وسكان الفواتير
+                    </div>
+                    <p className="text-[13.5px] font-medium text-[var(--mu)] leading-snug">
+                      اسأل عن أرقامك أو صوّر أي فاتورة، وكل عملية تُراجع قبل اعتمادها.
+                    </p>
                   </div>
                 </div>
-                <ul className="space-y-1.5 text-[13.5px] font-medium text-[var(--tx)] leading-relaxed">
-                  <li>📷 <strong>سكان وحفظ ملف:</strong> صوّر أي فاتورة وأحسّن وضوحها كسكان ألوان أو أبيض وأسود وأحفظها PDF/صورة في <em>«السكان»</em>.</li>
-                  <li>📦 <strong>توجيه تلقائي للأقسام:</strong> قل <em>«حطها في المشتريات»</em> أو <em>«في البضاعة»</em> أو <em>«في المبيعات»</em> أو <em>«سجلها مصروف»</em>.</li>
-                  <li>✅ <strong>تنفيذ بالتأكيد البشري:</strong> كل فاتورة أو مصروف أو سند يظهر لك ككرت <strong>اعتماد / تعديل / إلغاء</strong> قبل الترحيل.</li>
-                  <li>🛡️ <strong>رادار الأخطاء وواتساب:</strong> يفحص التكرارات والسيولة ويجهّز رسائل تذكير للعملاء المتأخرين.</li>
-                </ul>
 
-                <div className="pt-2 border-t border-[var(--bd)]/70">
-                  <div className="text-[12.5px] font-bold text-[var(--mu)] mb-2">
-                    طلبات سريعة جاهزة:
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {QUICK_PROMPTS.map((q) => (
+                <div className="pt-2 border-t border-[var(--bd)]/70 space-y-2">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {visiblePrompts.map((q) => (
                       <button
                         key={q}
                         type="button"
                         disabled={loading}
                         onClick={() => sendMessage(q, null)}
-                        className="min-h-[40px] px-3 py-1.5 rounded-[13px] border border-[var(--pri)]/25 bg-[var(--primary-soft)]/55 active:bg-[var(--primary-soft)] text-[var(--pri)] text-[12px] font-bold text-center cursor-pointer transition-colors disabled:opacity-50"
+                        className="min-h-[42px] px-2.5 py-1.5 rounded-[12px] border border-[var(--pri)]/25 bg-[var(--primary-soft)]/60 active:bg-[var(--primary-soft)] text-[var(--pri)] text-[13.5px] font-bold text-center leading-snug cursor-pointer transition-colors disabled:opacity-50"
                       >
                         {q}
                       </button>
                     ))}
                   </div>
+                  {hiddenPromptsCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllPrompts((v) => !v)}
+                      className="w-full min-h-[38px] px-3 rounded-[11px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] text-[13px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer active:border-[var(--pri)]"
+                    >
+                      <span>{showAllPrompts ? 'إظهار أقل' : `المزيد (${hiddenPromptsCount})`}</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1783,7 +1969,7 @@ export function SmartAssistantSheet({
               {messages.map((m) => (
                 <div key={m.id} className={`flex ${m.role === 'user' ? 'justify-start' : 'justify-end'}`}>
                   <div
-                    className={`max-w-[92%] rounded-[18px] px-3.5 py-2.5 text-[13px] leading-[1.65] space-y-2.5 ${
+                    className={`${m.drafts && m.drafts.length > 0 ? 'w-[96%]' : 'max-w-[94%]'} rounded-[18px] px-3.5 py-3 text-[15px] leading-[1.7] space-y-2.5 ${
                       m.role === 'user'
                         ? 'orvex-pri-grad rounded-tr-[6px]'
                         : m.isError
@@ -1794,20 +1980,52 @@ export function SmartAssistantSheet({
                     {m.isError ? (
                       <div className="space-y-2">
                         <div className="flex items-start gap-2">
-                          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                          <span>{m.text}</span>
+                          <AlertCircle className="w-4 h-4 shrink-0 mt-1" />
+                          <span className="leading-relaxed">{m.text}</span>
                         </div>
                         {lastFailedPrompt && (
                           <button
                             type="button"
-                            onClick={() => sendMessage(lastFailedPrompt, null)}
-                            className="min-h-[36px] px-3 rounded-[10px] bg-[var(--card)] border border-[var(--error-bd)] text-[var(--er)] text-[12px] font-bold cursor-pointer"
+                            onClick={() => sendMessage(lastFailedPrompt, lastFailedImage)}
+                            className="min-h-[40px] px-3.5 rounded-[11px] bg-[var(--card)] border border-[var(--error-bd)] text-[var(--er)] text-[13.5px] font-bold cursor-pointer"
                           >
                             إعادة المحاولة
                           </button>
                         )}
                       </div>
-                    ) : (
+                    ) : m.role === 'assistant' ? (() => {
+                      const split = splitReplyAndDetails(m.text, m.details);
+                      const isExpanded = Boolean(expandedDetails[m.id]);
+                      return (
+                        <div className="space-y-2.5 break-words">
+                          {renderStructuredReply(split.main)}
+                          {split.details && (
+                            <div className="pt-1 space-y-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedDetails((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
+                                }
+                                aria-expanded={isExpanded}
+                                className="w-full min-h-[42px] px-3 py-2 rounded-[12px] bg-[var(--surface-2)] border border-[var(--bd)] active:border-[var(--pri)] text-[var(--pri)] text-[13.5px] font-bold flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                              >
+                                <span>{isExpanded ? 'إخفاء التفاصيل' : 'التفاصيل'}</span>
+                                {isExpanded ? (
+                                  <ChevronUp className="w-4 h-4 shrink-0" />
+                                ) : (
+                                  <ChevronDown className="w-4 h-4 shrink-0" />
+                                )}
+                              </button>
+                              {isExpanded && (
+                                <div className="pt-2 border-t border-[var(--bd)]/65">
+                                  {renderStructuredReply(split.details)}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })() : (
                       <div className="break-words">{renderCleanLines(m.text)}</div>
                     )}
 
@@ -1839,45 +2057,110 @@ export function SmartAssistantSheet({
                               href={href}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="w-full min-h-[38px] px-3 py-1.5 rounded-[12px] bg-[var(--success-soft)] border border-[var(--ok)]/30 text-[var(--ok)] text-[12px] font-bold inline-flex items-center justify-between gap-2 no-underline"
+                              className="w-full min-h-[44px] px-3 py-2 rounded-[12px] bg-[var(--success-soft)] border border-[var(--ok)]/35 text-[var(--ok)] text-[13.5px] font-bold inline-flex items-center justify-between gap-2 no-underline"
                             >
-                              <span className="inline-flex items-center gap-1.5 truncate">
+                              <span className="inline-flex items-center gap-2 min-w-0">
                                 <MessageCircle className="w-4 h-4 shrink-0" />
-                                <span className="truncate">{wa.label}</span>
+                                <span className="break-words">{wa.label}</span>
                               </span>
-                              <DirChevron className="w-3.5 h-3.5 shrink-0" />
+                              <DirChevron className="w-4 h-4 shrink-0" />
                             </a>
                           );
                         })}
                       </div>
                     )}
 
-                    {/* Quick Screen Navigation */}
-                    {m.actions && m.actions.length > 0 && (
-                      <div className="pt-0.5 flex flex-wrap gap-1.5">
-                        {m.actions.map((act) => (
+                    {/* Verified Numeric Source Buttons — collapsed under a clean toggle */}
+                    {m.sources && m.sources.length > 0 && (() => {
+                      const srcOpen = Boolean(expandedSources[m.id]);
+                      return (
+                        <div className="pt-1.5 border-t border-[var(--bd)]/70 space-y-1.5">
                           <button
-                            key={`${m.id}-${act.screen}`}
                             type="button"
-                            onClick={() => {
-                              ctx.go(act.screen);
-                              onClose();
-                            }}
-                            className="min-h-[36px] px-3 py-1 rounded-[10px] bg-[var(--primary-soft)] border border-[var(--pri)]/30 text-[var(--pri)] text-[12.5px] font-bold inline-flex items-center gap-1 cursor-pointer active:scale-[0.98]"
+                            onClick={() =>
+                              setExpandedSources((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
+                            }
+                            aria-expanded={srcOpen}
+                            className="w-full min-h-[42px] px-3 py-2 rounded-[12px] bg-[var(--surface-2)] border border-[var(--bd)] active:border-[var(--pri)] text-[var(--mu)] text-[13.5px] font-bold flex items-center justify-between gap-2 cursor-pointer transition-colors"
                           >
-                            <span>{act.label}</span>
-                            <DirChevron className="w-3.5 h-3.5" />
+                            <span className="inline-flex items-center gap-2">
+                              <FileText className="w-4 h-4 text-[var(--pri)] shrink-0" />
+                              <span>مصادر الأرقام ({m.sources.length})</span>
+                            </span>
+                            {srcOpen ? (
+                              <ChevronUp className="w-4 h-4 shrink-0" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4 shrink-0" />
+                            )}
                           </button>
-                        ))}
-                      </div>
-                    )}
+                          {srcOpen && (
+                            <div className="flex flex-col gap-1.5 pt-0.5">
+                              {m.sources.map((src) => (
+                                <button
+                                  key={`${m.id}-src-${src.id}`}
+                                  type="button"
+                                  onClick={() => {
+                                    ctx.go(src.screen, src.params || null);
+                                    onClose();
+                                  }}
+                                  className="w-full min-h-[44px] px-3 py-2 rounded-[12px] bg-[var(--surface-2)] border border-[var(--bd)] active:border-[var(--pri)] text-[var(--tx)] text-[13.5px] font-bold flex items-center justify-between gap-2 text-right cursor-pointer transition-colors"
+                                >
+                                  <span className="inline-flex items-center gap-2 min-w-0 flex-1">
+                                    <FileText className="w-4 h-4 text-[var(--pri)] shrink-0" />
+                                    <span className="break-words leading-snug">{src.label}</span>
+                                  </span>
+                                  <span className="inline-flex items-center gap-1 shrink-0">
+                                    {src.value && (
+                                      <span className="text-[13px] font-extrabold text-[var(--pri)] tabular-nums">
+                                        {src.value}
+                                      </span>
+                                    )}
+                                    <DirChevron className="w-4 h-4 text-[var(--mu)] shrink-0" />
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {/* Quick Screen Navigation — deduplicated against source buttons */}
+                    {m.actions && m.actions.length > 0 && (() => {
+                      const sourceScreens = new Set((m.sources || []).map((s) => s.screen));
+                      const seenActionScreens = new Set<string>();
+                      const uniqueActions = m.actions.filter((act) => {
+                        if (sourceScreens.has(act.screen) || seenActionScreens.has(act.screen)) return false;
+                        seenActionScreens.add(act.screen);
+                        return true;
+                      });
+                      if (uniqueActions.length === 0) return null;
+                      return (
+                        <div className="pt-0.5 flex flex-wrap gap-1.5">
+                          {uniqueActions.map((act) => (
+                            <button
+                              key={`${m.id}-${act.screen}`}
+                              type="button"
+                              onClick={() => {
+                                ctx.go(act.screen, act.params || null);
+                                onClose();
+                              }}
+                              className="min-h-[40px] px-3 py-1.5 rounded-[11px] bg-[var(--primary-soft)] border border-[var(--pri)]/35 text-[var(--pri)] text-[13.5px] font-bold inline-flex items-center gap-1 cursor-pointer active:scale-[0.98]"
+                            >
+                              <span>{act.label}</span>
+                              <DirChevron className="w-4 h-4 shrink-0" />
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               ))}
 
               {loading && (
                 <div className="flex justify-end">
-                  <div className="rounded-[18px] rounded-tl-[6px] bg-[var(--card)] border border-[var(--bd)] px-4 py-3 text-[12.5px] font-semibold text-[var(--mu)] inline-flex items-center gap-2 shadow-[var(--shadow-sm)]">
+                  <div className="rounded-[18px] rounded-tl-[6px] bg-[var(--card)] border border-[var(--bd)] px-4 py-3 text-[14px] font-semibold text-[var(--mu)] inline-flex items-center gap-2 shadow-[var(--shadow-sm)]">
                     <Sparkles className="w-4 h-4 text-[var(--pri)] animate-pulse" />
                     <span>جاري مسح الفاتورة وتحليل البيانات...</span>
                   </div>
@@ -1896,11 +2179,11 @@ export function SmartAssistantSheet({
                       className="w-12 h-14 rounded-[10px] object-cover border border-[var(--pri)]/40 bg-white shrink-0"
                     />
                     <div className="min-w-0 space-y-1">
-                      <div className="text-[12px] font-bold text-[var(--tx)] flex items-center gap-1">
-                        <ScanLine className="w-3.5 h-3.5 text-[var(--pri)]" />
+                      <div className="text-[13px] font-bold text-[var(--tx)] flex items-center gap-1">
+                        <ScanLine className="w-4 h-4 text-[var(--pri)]" />
                         <span>صورة جاهزة للسكان</span>
                       </div>
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-1 flex-wrap">
                         {([
                           ['enhanced', 'سكان ملون'],
                           ['bw', 'أبيض وأسود'],
@@ -1911,7 +2194,7 @@ export function SmartAssistantSheet({
                             type="button"
                             disabled={filtering}
                             onClick={() => switchScanFilter(mode)}
-                            className={`px-2.5 py-0.5 rounded-full text-[12px] font-bold cursor-pointer ${
+                            className={`px-2.5 py-1 rounded-full text-[12.5px] font-bold cursor-pointer ${
                               pendingImage.filter === mode
                                 ? 'orvex-pri-grad'
                                 : 'bg-[var(--card)] border border-[var(--bd)] text-[var(--tx)]'
@@ -1927,7 +2210,7 @@ export function SmartAssistantSheet({
                     type="button"
                     onClick={() => setPendingImage(null)}
                     aria-label="إزالة الصورة"
-                    className="w-8 h-8 rounded-full bg-[var(--card)] border border-[var(--bd)] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                    className="w-9 h-9 rounded-full bg-[var(--card)] border border-[var(--bd)] inline-flex items-center justify-center shrink-0 cursor-pointer"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -1941,7 +2224,7 @@ export function SmartAssistantSheet({
                       type="button"
                       disabled={loading || filtering}
                       onClick={() => sendMessage(sa.prompt, pendingImage)}
-                      className="shrink-0 min-h-[38px] px-3.5 rounded-full bg-[var(--card)] border border-[var(--pri)]/40 text-[var(--pri)] text-[12px] font-bold cursor-pointer active:bg-[var(--primary-soft)] shadow-sm"
+                      className="shrink-0 min-h-[40px] px-3.5 rounded-full bg-[var(--card)] border border-[var(--pri)]/40 text-[var(--pri)] text-[13px] font-bold cursor-pointer active:bg-[var(--primary-soft)] shadow-sm"
                     >
                       {sa.label}
                     </button>
@@ -1950,13 +2233,13 @@ export function SmartAssistantSheet({
               </div>
             )}
 
-            {/* Bottom Input Bar */}
+            {/* Bottom Input Bar — multiline auto-expanding textarea (2 to 6 lines) kept above keyboard */}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 sendMessage(input);
               }}
-              className="shrink-0 bg-[var(--card)] border-t border-[var(--bd)] px-2.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex items-center gap-1.5"
+              className="shrink-0 bg-[var(--card)] border-t border-[var(--bd)] px-2.5 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-end gap-1.5"
             >
               <input
                 ref={fileRef}
@@ -1972,24 +2255,35 @@ export function SmartAssistantSheet({
                 onClick={() => fileRef.current?.click()}
                 aria-label="تصوير وسكان فاتورة"
                 title="تصوير وسكان فاتورة"
-                className="w-[44px] h-[44px] rounded-full bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] active:border-[var(--pri)] inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-45"
+                className="w-[44px] h-[44px] rounded-full bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] active:border-[var(--pri)] inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-45 mb-1"
               >
                 <Camera className="w-5 h-5" />
               </button>
-              <input
+              <textarea
                 ref={inputRef}
-                type="text"
+                rows={2}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
+                onFocus={() => {
+                  setTimeout(() => {
+                    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
+                  }, 180);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                    e.preventDefault();
+                    sendMessage(input);
+                  }
+                }}
                 placeholder={pendingImage ? 'قل مثلاً: حطها في المشتريات...' : 'صوّر فاتورة أو اكتب طلبك...'}
                 disabled={loading}
-                className="flex-1 min-w-0 min-h-[44px] px-3 rounded-[14px] bg-[var(--surface-2)] border border-[var(--bd)] focus:border-[var(--pri)] focus:outline-none text-[13px] text-[var(--tx)] placeholder:text-[var(--mu)]"
+                className="flex-1 min-w-0 min-h-[54px] max-h-[148px] px-3 py-2 rounded-[14px] bg-[var(--surface-2)] border border-[var(--bd)] focus:border-[var(--pri)] focus:outline-none text-[15px] leading-[1.5] text-[var(--tx)] placeholder:text-[var(--mu)] resize-none overflow-y-auto"
               />
               <button
                 type="button"
                 onClick={toggleVoice}
                 aria-label={listening ? 'إيقاف التسجيل الصوتي' : 'تحدث بصوتك'}
-                className={`w-[44px] h-[44px] rounded-full border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                className={`w-[44px] h-[44px] rounded-full border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors mb-1 ${
                   listening
                     ? 'bg-[var(--error-solid)] border-[var(--error-solid)] text-white animate-pulse'
                     : 'bg-[var(--surface-2)] border-[var(--bd)] text-[var(--tx)] active:border-[var(--pri)]'
@@ -2001,7 +2295,7 @@ export function SmartAssistantSheet({
                 type="submit"
                 disabled={loading || filtering || (!input.trim() && !pendingImage)}
                 aria-label="إرسال"
-                className="w-[44px] h-[44px] rounded-full orvex-pri-grad inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-45 active:scale-95 transition-transform"
+                className="w-[44px] h-[44px] rounded-full orvex-pri-grad inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-45 active:scale-95 transition-transform mb-1"
               >
                 <Send className="w-5 h-5" />
               </button>

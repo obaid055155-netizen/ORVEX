@@ -2503,6 +2503,34 @@ async function main() {
       assert.equal(tb.balanced, true, 'Trial balance must remain balanced');
     });
 
+    // 23. SQLite Database Integrity, Foreign Key & Pragma Health Verification
+    await test('23. SQLite PRAGMA integrity_check, foreign_key_check, WAL mode & balanced journals', async () => {
+      // a. Full SQLite integrity check
+      const integrityRows = db.pragma('integrity_check') as Array<{ integrity_check: string }>;
+      assert.equal(integrityRows.length, 1);
+      assert.equal(integrityRows[0]?.integrity_check, 'ok', 'SQLite integrity_check must return "ok"');
+
+      // b. Quick check
+      const quickRows = db.pragma('quick_check') as Array<{ quick_check: string }>;
+      assert.equal(quickRows[0]?.quick_check, 'ok', 'SQLite quick_check must return "ok"');
+
+      // c. Foreign key check across all tables
+      const fkViolations = db.pragma('foreign_key_check') as Array<unknown>;
+      assert.equal(fkViolations.length, 0, `SQLite foreign_key_check found violations: ${JSON.stringify(fkViolations)}`);
+
+      // d. Journal mode must be WAL
+      const journalMode = db.pragma('journal_mode') as Array<{ journal_mode: string }>;
+      assert.equal(journalMode[0]?.journal_mode, 'wal', 'SQLite journal_mode must be WAL');
+
+      // e. Every single journal transaction across the entire database must be debit === credit
+      const unbalanced = db.prepare(`
+        SELECT id, ROUND(debit, 2) as deb, ROUND(credit, 2) as cred
+        FROM journals
+        WHERE ABS(ROUND(debit, 2) - ROUND(credit, 2)) > 0.01
+      `).all();
+      assert.equal(unbalanced.length, 0, `Found unbalanced journal entries: ${JSON.stringify(unbalanced)}`);
+    });
+
     console.log(`\nALL TESTS PASSED (${passed}/${passed})`);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

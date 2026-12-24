@@ -12,6 +12,7 @@ export interface PostDocInput {
   partyId?: string | null;
   repId?: string | null;
   branchId?: string | null;
+  warehouseId?: string | null;
   costCenterId?: string | null;
   origDocId?: string | null;
   shiftId?: string | null;
@@ -383,8 +384,10 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
   const isCustody = Boolean(input.repId && (input.custodyCash ?? true));
   const cashTarget = isCustody ? accId(tenantId, '1005') : cashAcc;
   const defaultWh =
-    settings.defaultWarehouseId &&
-    db.prepare('SELECT id FROM warehouses WHERE id = ? AND tenant_id = ?').get(settings.defaultWarehouseId, tenantId)
+    (input.warehouseId && db.prepare('SELECT id FROM warehouses WHERE id = ? AND tenant_id = ?').get(input.warehouseId, tenantId))
+      ? input.warehouseId
+      : settings.defaultWarehouseId &&
+        db.prepare('SELECT id FROM warehouses WHERE id = ? AND tenant_id = ?').get(settings.defaultWarehouseId, tenantId)
       ? settings.defaultWarehouseId
       : `${tenantId}:wh-main`;
 
