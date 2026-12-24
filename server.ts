@@ -790,20 +790,31 @@ app.post('/api/auth/reset-password', (req: Request, res: Response) => {
 
   const now = Date.now();
   const resetRow = db.prepare(`
-    SELECT id
+    SELECT id, code_hash, attempt_count
     FROM password_resets
-    WHERE email = ? AND code_hash = ? AND used = 0 AND expires_at >= ?
+    WHERE email = ? AND used = 0 AND expires_at >= ?
     ORDER BY created_at DESC LIMIT 1
-  `).get(cleanEmail, codeHash, now) as { id: string } | undefined;
+  `).get(cleanEmail, now) as { id: string; code_hash: string; attempt_count: number } | undefined;
 
-  if (!resetRow) {
+  if (!resetRow || resetRow.attempt_count >= 5) {
+    res.status(400).json({ error: 'رمز التحقق غير صحيح أو انتهت صلاحيته.' });
+    return;
+  }
+
+  const submittedHash = Buffer.from(codeHash, 'utf8');
+  const storedHash = Buffer.from(resetRow.code_hash, 'utf8');
+  const validCode = submittedHash.length === storedHash.length && crypto.timingSafeEqual(submittedHash, storedHash);
+  if (!validCode) {
+    db.prepare(
+      'UPDATE password_resets SET attempt_count = attempt_count + 1 WHERE id = ? AND used = 0 AND attempt_count < 5',
+    ).run(resetRow.id);
     res.status(400).json({ error: 'رمز التحقق غير صحيح أو انتهت صلاحيته.' });
     return;
   }
 
   const applyReset = db.transaction(() => {
     const consumed = db.prepare(
-      'UPDATE password_resets SET used = 1 WHERE id = ? AND used = 0 AND expires_at >= ?',
+      'UPDATE password_resets SET used = 1 WHERE id = ? AND used = 0 AND expires_at >= ? AND attempt_count < 5',
     ).run(resetRow.id, now);
     if (consumed.changes !== 1) return false;
 
