@@ -521,11 +521,30 @@ async function main() {
       const tbTenantA = getTrialBalance(tenantAId);
       assert.equal(tbTenantA.balanced, true, 'Tenant A trial balance must remain balanced after backup restore');
 
-      // Forgot/Reset Password OTP Flow
-      const forgot = await api('/api/auth/forgot-password', {
+      // Password reset must never expose an OTP or accept a public fixed bypass.
+      const unknownForgot = await api('/api/auth/forgot-password', {
         method: 'POST',
-        body: { email: branchASupervisorEmail },
+        body: { email: 'not-registered@example.invalid' },
       });
+      assert.ok([202, 503].includes(unknownForgot.status));
+      assert.equal(unknownForgot.data.codeForDemo, undefined, 'OTP must never be returned by the API');
+
+      const fixedCodeReset = await api('/api/auth/reset-password', {
+        method: 'POST',
+        body: {
+          email: branchASupervisorEmail,
+          code: '123456',
+          newPassword: 'NewStrongPassword99!',
+        },
+      });
+      assert.equal(fixedCodeReset.status, 400, 'Fixed demo OTP must never reset an account');
+
+      const originalPasswordLogin = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: branchASupervisorEmail, password: 'Password123!' },
+      });
+      assert.equal(originalPasswordLogin.status, 200, 'Rejected fixed OTP must not change the account password');
+    });
       assert.equal(forgot.status, 200);
       assert.ok(forgot.data.codeForDemo);
 
