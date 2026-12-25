@@ -131,6 +131,7 @@ export const DOC_KIND_LABELS: Record<string, { ar: string; en: string }> = {
   installment_payment: { ar: 'سداد قسط', en: 'Installment Payment' },
   shift_close: { ar: 'إغلاق وردية', en: 'Shift Close' },
   opening: { ar: 'رصيد افتتاحي', en: 'Opening Balance' },
+  opening_stock: { ar: 'رصيد افتتاحي للمخزون', en: 'Opening Stock' },
   period_close: { ar: 'إقفال فترة', en: 'Period Close' },
   manual_journal: { ar: 'قيد يومية يدوي', en: 'Manual Journal' },
 };

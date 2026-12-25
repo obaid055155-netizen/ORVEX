@@ -32,7 +32,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { apiFetch, ASSISTANT_HISTORY_PREFIX } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
 
 interface AssistantAction {
@@ -2582,7 +2582,7 @@ export function SmartAssistantSheet({
   open: boolean;
   onClose: () => void;
 }) {
-  const storageKey = `orvex_assistant_history:${ctx.user.tenantId}:${ctx.user.id}`;
+  const storageKey = `${ASSISTANT_HISTORY_PREFIX}${ctx.user.tenantId}:${ctx.user.id}`;
   const orv078Perms = ctx.user.perms?.['ORV-078'] as string[] | undefined;
   const canViewAudit =
     ctx.user.roleKey === 'owner' ||
@@ -2746,7 +2746,7 @@ export function SmartAssistantSheet({
       return;
     }
 
-    if (quota && quota.remaining <= 0) {
+    if (quota && quota.remaining <= 0 && imgToSend) {
       ctx.notify(`انتهت حصتك الشهرية (${quota.limit} سؤال لشهر ${quota.monthKey}). تتجدد بداية الشهر القادم.`, 'warn');
       return;
     }

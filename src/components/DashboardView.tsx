@@ -123,19 +123,19 @@ const MODULE_TINT_VAR: Record<string, string> = {
 };
 
 const HOME_CARD_COPY: Record<string, { titleAr: string; descAr: string; titleEn: string; descEn: string }> = {
-  sales: { titleAr: 'المبيعات والفواتير', descAr: 'الفواتير وعروض الأسعار', titleEn: 'Sales & Invoices', descEn: 'Invoices & quotes' },
-  purchases: { titleAr: 'المشتريات', descAr: 'فواتير وطلبات الشراء', titleEn: 'Purchases', descEn: 'Bills & purchase orders' },
+  sales: { titleAr: 'المبيعات', descAr: 'فاتورة بيع جديدة وعروض الأسعار', titleEn: 'Sales', descEn: 'New sale invoice & quotes' },
+  purchases: { titleAr: 'المشتريات', descAr: 'فاتورة شراء جديدة وفواتير الشراء', titleEn: 'Purchases', descEn: 'New bill & purchase bills' },
   returns: { titleAr: 'المرتجعات', descAr: 'مرتجع المبيعات والمشتريات', titleEn: 'Returns', descEn: 'Sales & purchase returns' },
-  customers: { titleAr: 'العملاء', descAr: 'العملاء وسندات القبض', titleEn: 'Customers', descEn: 'Customers & receipts' },
-  suppliers: { titleAr: 'الموردون', descAr: 'الموردون وسندات الدفع', titleEn: 'Suppliers', descEn: 'Suppliers & payments' },
-  inventory: { titleAr: 'المنتجات والمخزون', descAr: 'الأصناف والمخازن والجرد', titleEn: 'Products & Inventory', descEn: 'Items, stock & warehouses' },
+  customers: { titleAr: 'العملاء', descAr: 'العملاء ومبيعات بدون عميل وفواتير البيع', titleEn: 'Customers', descEn: 'Customers, sales without customer & invoices' },
+  suppliers: { titleAr: 'الموردون', descAr: 'الموردون وسندات الدفع والديون', titleEn: 'Suppliers', descEn: 'Suppliers, payments & debts' },
+  inventory: { titleAr: 'المخزون', descAr: 'المنتجات والجرد ونواقص المخزون', titleEn: 'Inventory', descEn: 'Products, stocktake & low stock' },
   custody: { titleAr: 'العهد والمصروفات', descAr: 'العهد والمصروفات والصندوق', titleEn: 'Custody & Expenses', descEn: 'Custody, expenses & cash' },
-  accounting: { titleAr: 'المحاسبة', descAr: 'الدفاتر والقيود والقوائم المالية', titleEn: 'Accounting', descEn: 'Ledger, journals & statements' },
+  accounting: { titleAr: 'المحاسبة', descAr: 'دفتر اليومية والقوائم المالية', titleEn: 'Accounting', descEn: 'Journal, ledger & statements' },
   reports: { titleAr: 'التقارير', descAr: 'تقارير المبيعات والأرباح والديون', titleEn: 'Reports', descEn: 'Sales, profit & debt reports' },
   inquiries: { titleAr: 'الاستعلامات', descAr: 'فحص الأرصدة والأسعار والفواتير', titleEn: 'Inquiries', descEn: 'Instant balance, price & invoice lookup' },
   company_activity: { titleAr: 'حركة الشركة', descAr: 'سجل العمليات اليومية وسجل التدقيق', titleEn: 'Company Activity', descEn: 'Daily log & audit trail' },
-  employees: { titleAr: 'الموظفون وفريق العمل', descAr: 'إدارة العمال والحضور والرواتب', titleEn: 'Employees & Team', descEn: 'Workers, attendance & payroll' },
-  targets: { titleAr: 'الأهداف والعمولات', descAr: 'أهداف المندوبين والعمولات', titleEn: 'Targets & Commissions', descEn: 'Rep targets & commissions' },
+  employees: { titleAr: 'الموظفون', descAr: 'قائمة الموظفين والمستخدمين والأهداف', titleEn: 'Employees', descEn: 'Employees, users & targets' },
+  targets: { titleAr: 'الأهداف', descAr: 'أهداف المندوبين والعمولات', titleEn: 'Targets', descEn: 'Rep targets & commissions' },
 };
 
 const MODULE_UNIQUE_ICON: Record<string, React.ComponentType<{ className?: string }>> = {

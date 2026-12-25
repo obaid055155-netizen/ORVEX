@@ -295,8 +295,10 @@ async function renderReceiptCanvas(options: {
   ctx.font = `500 ${big ? 17 : 14}px "IBM Plex Sans Arabic", sans-serif`;
   ctx.fillText(`التاريخ: ${options.dateStr}`, width - pad, y);
   y += 22;
-  ctx.fillText(`${options.partyLabel || 'العميل'}: ${options.partyName}`, width - pad, y);
-  y += 22;
+  if (options.partyName) {
+    ctx.fillText(`${options.partyLabel || 'العميل'}: ${options.partyName}`, width - pad, y);
+    y += 22;
+  }
   if (options.supplierInvoiceNo) {
     ctx.fillText(`فاتورة المورد: ${options.supplierInvoiceNo}`, width - pad, y);
     y += 22;
@@ -431,11 +433,12 @@ export async function printThermalReceipt(options: {
     lines = [];
   }
 
+  const hasRealTaxNo = Boolean(settings.taxNo && settings.taxNo.trim().length >= 9);
   const qrPayload =
-    settings.printShowQr !== false && ['sale', 'pos', 'sale_return'].includes(doc.kind)
+    settings.printShowQr !== false && ['sale', 'pos', 'sale_return'].includes(doc.kind) && hasRealTaxNo
       ? generateZatcaTlv(
           settings.commercialName || settings.name,
-          settings.taxNo || '300000000000003',
+          settings.taxNo.trim(),
           doc.posted_at || doc.created_at || `${doc.date}T12:00:00Z`,
           Number(doc.total || 0),
           Number(doc.tax_amount || 0),
@@ -454,7 +457,7 @@ export async function printThermalReceipt(options: {
     title: labelKind(doc.kind, lang),
     code: doc.code,
     dateStr: formatDateAr(doc.date, lang),
-    partyName: party?.name || doc.party_name || (isPurchaseDoc ? 'مورد نقدي' : 'عميل نقدي'),
+    partyName: (party?.name || doc.party_name || '').trim() || (isPurchaseDoc ? 'مورد نقدي' : ''),
     partyLabel: isPurchaseDoc ? 'المورد' : 'العميل',
     payMethodLabel: labelPayMethod(doc.pay_method),
     supplierInvoiceNo: isPurchaseDoc ? doc.supplier_invoice_no || undefined : undefined,

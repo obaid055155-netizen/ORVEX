@@ -130,6 +130,7 @@ export interface UserSession {
   branchId?: string | null;
   repId?: string | null;
   allowedWarehouses?: string[];
+  mustChangePassword?: boolean;
   perms: PermissionMap;
 }
 

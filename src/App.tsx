@@ -5,6 +5,7 @@ import { AdminOperationsViews } from './components/AdminOperationsViews';
 import { AuthViews } from './components/AuthViews';
 import { CustodyCashExpensesViews } from './components/CustodyCashExpensesViews';
 import { DashboardView, NotificationsCenterView } from './components/DashboardView';
+import { DocumentShareSheet } from './components/DocumentShareSheet';
 import { InquiriesView } from './components/InquiriesView';
 import { MobileUtilitiesViews } from './components/MobileUtilitiesViews';
 import { PartiesInventoryViews } from './components/PartiesInventoryViews';
@@ -16,6 +17,7 @@ import { TargetsPerformanceViews } from './components/TargetsPerformanceViews';
 import { OrvexLogo, btnDanger, btnPrimary, btnSecondary, cardCls, inputCls } from './components/UiPrimitives';
 import {
   apiFetch,
+  clearAssistantHistoryStorage,
   clearAuthToken,
   clearCachedSession,
   getAuthToken,
@@ -29,7 +31,7 @@ import { setDisplayPrefs, type Lang } from './lib/i18n';
 import { getModuleForScreen, getParentScreen, getScreenDisplayName, OrvexNavContext } from './lib/navContext';
 import { clearCacheStore, listOutbox } from './lib/offline';
 import { initPWA, useOnlineStatus } from './lib/pwa';
-import { isOwnerOnlyScreen } from './shared/catalog';
+import { isDeveloperOnlyScreen, isOwnerOnlyScreen } from './shared/catalog';
 import type { OutboxItem, PermissionAction, TenantSettings, UserSession } from './shared/types';
 import type { ThemeMode } from './lib/appTypes';
 
@@ -122,6 +124,11 @@ export default function App() {
   const [appLocked, setAppLocked] = useState(false);
   const [pinEntry, setPinEntry] = useState('');
   const [pinError, setPinError] = useState('');
+  const [forceOldPass, setForceOldPass] = useState('');
+  const [forceNewPass, setForceNewPass] = useState('');
+  const [forceConfirmPass, setForceConfirmPass] = useState('');
+  const [forcePassError, setForcePassError] = useState('');
+  const [forcePassBusy, setForcePassBusy] = useState(false);
 
   useEffect(() => {
     initPWA();
@@ -224,6 +231,9 @@ export default function App() {
   const can = useCallback(
     (screenCode: string, action: PermissionAction = 'view'): boolean => {
       if (!user) return false;
+      if (user.roleKey !== 'platform' && isDeveloperOnlyScreen(screenCode)) {
+        return false;
+      }
       if (user.roleKey !== 'owner' && user.roleKey !== 'platform' && isOwnerOnlyScreen(screenCode)) {
         return false;
       }
@@ -370,6 +380,7 @@ export default function App() {
         nextU.repId !== curU.repId ||
         nextU.branchId !== curU.branchId ||
         nextU.hasCustomPerms !== curU.hasCustomPerms ||
+        Boolean(nextU.mustChangePassword) !== Boolean(curU.mustChangePassword) ||
         JSON.stringify(nextU.perms) !== JSON.stringify(curU.perms);
       if (changed) {
         setUser(nextU);
@@ -557,7 +568,7 @@ export default function App() {
 
   const lastBootSyncRef = useRef<string>('');
   useEffect(() => {
-    if (!user) {
+    if (!user || user.mustChangePassword) {
       lastBootSyncRef.current = '';
       return;
     }
@@ -693,9 +704,11 @@ export default function App() {
       // Ignore
     }
     const currentUserId = user?.id;
+    const currentTenantId = user?.tenantId;
     await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
     clearAuthToken();
     clearCachedSession();
+    clearAssistantHistoryStorage(currentTenantId, currentUserId);
     if (currentUserId) {
       await clearCacheStore(currentUserId).catch(() => undefined);
     }
@@ -764,6 +777,93 @@ export default function App() {
           setScreenParam(null);
         }}
       />
+    );
+  }
+
+  if (user.mustChangePassword) {
+    return (
+      <div className="min-h-dvh flex items-center justify-center bg-[var(--bg)] text-[var(--text)] px-5 py-8">
+        <div className={`${cardCls} w-full max-w-[400px] p-5 space-y-4`}>
+          <div className="flex flex-col items-center text-center space-y-2">
+            <OrvexLogo size={44} />
+            <h1 className="text-[16px] font-extrabold text-[var(--text)]">تغيير كلمة المرور المؤقتة إلزامي</h1>
+            <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+              حسابك ({user.email}) مفعّل بكلمة مرور مؤقتة. يجب تعيين كلمة مرور جديدة من 8 أحرف على الأقل قبل استخدام المنصة.
+            </p>
+          </div>
+          <form
+            className="space-y-3"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setForcePassError('');
+              if (!forceOldPass || forceNewPass.length < 8) {
+                setForcePassError('كلمة المرور الجديدة يجب ألا تقل عن 8 أحرف.');
+                return;
+              }
+              if (forceNewPass !== forceConfirmPass) {
+                setForcePassError('تأكيد كلمة المرور الجديدة غير متطابق.');
+                return;
+              }
+              setForcePassBusy(true);
+              try {
+                await apiFetch('/api/auth/change-password', {
+                  method: 'POST',
+                  body: JSON.stringify({ oldPassword: forceOldPass, newPassword: forceNewPass }),
+                });
+                const updatedUser: UserSession = { ...user, mustChangePassword: false };
+                const tok = getAuthToken();
+                if (tok) {
+                  saveCachedSession({ token: tok, user: updatedUser, settings });
+                }
+                setForceOldPass('');
+                setForceNewPass('');
+                setForceConfirmPass('');
+                setUser(updatedUser);
+                notify('تم تحديث كلمة المرور وتفعيل الحساب بنجاح', 'ok');
+              } catch (err) {
+                setForcePassError(err instanceof Error ? err.message : 'تعذر تغيير كلمة المرور');
+              } finally {
+                setForcePassBusy(false);
+              }
+            }}
+          >
+            <input
+              type="password"
+              required
+              autoFocus
+              className={inputCls}
+              value={forceOldPass}
+              onChange={(e) => setForceOldPass(e.target.value)}
+              placeholder="كلمة المرور المؤقتة الحالية"
+            />
+            <input
+              type="password"
+              required
+              minLength={8}
+              className={inputCls}
+              value={forceNewPass}
+              onChange={(e) => setForceNewPass(e.target.value)}
+              placeholder="كلمة المرور الجديدة (8 أحرف فأكثر)"
+            />
+            <input
+              type="password"
+              required
+              minLength={8}
+              className={inputCls}
+              value={forceConfirmPass}
+              onChange={(e) => setForceConfirmPass(e.target.value)}
+              placeholder="تأكيد كلمة المرور الجديدة"
+            />
+            {forcePassError && <div className="text-xs font-bold text-[var(--expense)]">{forcePassError}</div>}
+            <button type="submit" disabled={forcePassBusy} className={`${btnPrimary} w-full`}>
+              {forcePassBusy ? 'جاري التحديث...' : 'حفظ كلمة المرور والدخول'}
+            </button>
+          </form>
+          <button type="button" onClick={() => void logout()} className={`${btnSecondary} w-full text-xs`}>
+            تسجيل الخروج
+          </button>
+        </div>
+      </div>
     );
   }
 
@@ -947,6 +1047,7 @@ export default function App() {
           </div>
         )}
         {renderCurrentScreen()}
+        <DocumentShareSheet ctx={ctx} />
       </ShellLayout>
     </OrvexNavContext.Provider>
   );

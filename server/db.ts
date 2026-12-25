@@ -91,6 +91,7 @@ export function initSchema(): void {
       allowed_warehouses_json TEXT,
       last_login_at TEXT,
       is_independent INTEGER NOT NULL DEFAULT 0,
+      must_change_password INTEGER NOT NULL DEFAULT 0,
       active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL
     );
@@ -203,6 +204,10 @@ export function initSchema(): void {
       cost REAL NOT NULL DEFAULT 0,
       min_stock REAL NOT NULL DEFAULT 5,
       expiry_date TEXT DEFAULT '',
+      tax_kind TEXT DEFAULT 'standard',
+      tax_rate REAL NOT NULL DEFAULT 15,
+      pack_name TEXT DEFAULT '',
+      image_data TEXT DEFAULT '',
       active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL
     );
@@ -921,6 +926,42 @@ export function runMigrations(): void {
         `);
       },
     },
+    {
+      version: 16,
+      name: 'add_users_must_change_password',
+      run: () => {
+        ensureColumn('users', 'must_change_password', 'INTEGER NOT NULL DEFAULT 0');
+      },
+    },
+    {
+      version: 17,
+      name: 'add_inventory_item_fields_and_price_batches',
+      run: () => {
+        ensureColumn('items', 'tax_kind', "TEXT DEFAULT 'standard'");
+        ensureColumn('items', 'tax_rate', 'REAL NOT NULL DEFAULT 15');
+        ensureColumn('items', 'pack_name', "TEXT DEFAULT ''");
+        ensureColumn('items', 'image_data', "TEXT DEFAULT ''");
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS price_batches (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            direction TEXT NOT NULL,
+            target_field TEXT NOT NULL,
+            amount REAL NOT NULL,
+            category_id TEXT DEFAULT '',
+            summary_json TEXT NOT NULL DEFAULT '{}',
+            items_json TEXT NOT NULL DEFAULT '[]',
+            reverted_at TEXT DEFAULT '',
+            reverted_by TEXT DEFAULT '',
+            created_by TEXT NOT NULL,
+            created_by_name TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_price_batches_tenant ON price_batches(tenant_id, created_at DESC);
+        `);
+      },
+    },
   ];
 
   for (const m of migrations) {
@@ -1109,7 +1150,7 @@ export function defaultSettings(name: string, template: TenantSettings['activity
     phone: '',
     email: '',
     address: '',
-    city: 'الرياض',
+    city: '',
     logoDataUrl: '',
     activityTemplate: template,
     country: 'SA',
@@ -1130,7 +1171,7 @@ export function defaultSettings(name: string, template: TenantSettings['activity
     taxEnabled: true,
     taxRate: 15,
     taxMode: 'exclusive',
-    taxNo: '300000000000003',
+    taxNo: '',
     extraTaxEnabled: false,
     extraTaxName: 'رسوم إضافية',
     extraTaxRate: 0,
@@ -1172,7 +1213,7 @@ export function defaultSettings(name: string, template: TenantSettings['activity
       commissionOn: 'sales',
       overAchieveBonusPct: 1,
     },
-    crNo: '1010000001',
+    crNo: '',
     currencySubunit: 'هللة',
     stampDataUrl: '',
     logoSize: 'original',
@@ -1269,8 +1310,8 @@ export function seedTenantCore(tenantId: string, name: string, template: TenantS
       branchId,
       tenantId,
       'الفرع الرئيسي',
-      'الرياض',
-      'طريق الملك فهد',
+      '',
+      '',
       nowIso(),
     );
     db.prepare('INSERT INTO warehouses (id, tenant_id, branch_id, name, kind, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(

@@ -62,6 +62,10 @@ export interface ItemRow {
   cost: number;
   min_stock: number;
   expiry_date?: string | null;
+  tax_kind?: 'standard' | 'zero' | 'exempt' | string | null;
+  tax_rate?: number | null;
+  pack_name?: string | null;
+  image_data?: string | null;
   active: number;
   stockQty: number;
   whQty: number;

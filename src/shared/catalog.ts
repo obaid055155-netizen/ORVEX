@@ -570,6 +570,13 @@ export function isOwnerOnlyScreen(code: string): boolean {
   return OWNER_ONLY_SET.has(code);
 }
 
+export const DEVELOPER_ONLY_SCREENS: string[] = ['ORV-133', 'ORV-138', 'ORV-139', 'ORV-140'];
+const DEVELOPER_ONLY_SET = new Set<string>(DEVELOPER_ONLY_SCREENS);
+
+export function isDeveloperOnlyScreen(code: string): boolean {
+  return DEVELOPER_ONLY_SET.has(code);
+}
+
 function stripOwnerOnlyScreens(perms: PermissionMap): PermissionMap {
   const clean: PermissionMap = {};
   for (const [code, acts] of Object.entries(perms)) {

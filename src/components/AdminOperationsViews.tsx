@@ -1461,9 +1461,9 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   // ==================== ORV-079..086 HR, USERS, ROLES, PERMISSION MATRIX, PAYROLL ====================
   if (['ORV-079', 'ORV-080', 'ORV-081', 'ORV-082', 'ORV-083', 'ORV-084', 'ORV-085', 'ORV-086'].includes(sc)) {
     const hrTabs = [
-      { id: 'ORV-079', label: 'الموظفون' },
-      { id: 'ORV-080', label: 'حسابات العمال' },
-      { id: 'ORV-082', label: 'مصفوفة الصلاحيات' },
+      { id: 'ORV-079', label: 'قائمة الموظفين' },
+      { id: 'ORV-080', label: 'المستخدمون والصلاحيات' },
+      { id: 'ORV-082', label: 'الصلاحيات التفصيلية' },
       { id: 'ORV-083', label: 'الحضور والانصراف' },
       { id: 'ORV-084', label: 'الرواتب والسلف' },
       { id: 'ORV-085', label: 'العمولات' },
@@ -4557,7 +4557,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
         icon: <Package className="w-4 h-4" />,
         links: [
           { code: 'ORV-045', label: 'التصنيفات والوحدات', desc: 'تنظيم تصنيفات الأصناف ومعامل التحويل' },
-          { code: 'ORV-049', label: 'تنبيهات حد الطلب', desc: 'الأصناف القريبة من النفاد' },
+          { code: 'ORV-049', label: 'نواقص المخزون', desc: 'الأصناف القريبة من النفاد' },
         ],
       },
       {
@@ -4584,8 +4584,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
         permitted: ctx.can('ORV-080', 'view') || ctx.can('ORV-082', 'view'),
         icon: <ShieldCheck className="w-4 h-4" />,
         links: [
-          { code: 'ORV-080', label: 'حسابات العمال', desc: 'إدارة حسابات الدخول وصلاحيات الفريق' },
-          { code: 'ORV-082', label: 'مصفوفة الصلاحيات', desc: 'تخصيص الصلاحيات بشكل مستقل' },
+          { code: 'ORV-080', label: 'المستخدمون والصلاحيات', desc: 'إدارة حسابات الدخول وصلاحيات الفريق' },
         ],
       },
       {
@@ -4624,8 +4623,8 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
         permitted: ctx.can('ORV-117', 'view') || ctx.can('ORV-119', 'view'),
         icon: <Archive className="w-4 h-4" />,
         links: [
-          { code: 'ORV-117', label: 'النسخ المستقرة والاستعادة', desc: 'حفظ نقطة استعادة كاملة أو تصدير JSON' },
-          { code: 'ORV-119', label: 'طابور المزامنة دون اتصال', desc: 'إدارة العمليات المعلقة والتعارضات' },
+          { code: 'ORV-117', label: 'النسخ الاحتياطي', desc: 'حفظ نقطة استعادة كاملة أو تصدير JSON' },
+          { code: 'ORV-119', label: 'العمل بدون إنترنت', desc: 'إدارة العمليات المعلقة والتعارضات' },
         ],
       },
       {
@@ -4640,7 +4639,6 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
         links: [
           { code: 'ORV-120', label: 'اللغة والمظهر وكلمة المرور', desc: 'تبديل اللغة والمظهر وتغيير كلمة المرور' },
           { code: 'ORV-116', label: 'الاشتراك والباقة', desc: 'حالة الاشتراك وحدود العمليات' },
-          { code: 'ORV-138', label: 'النشر وAndroid / PWA', desc: 'تصدير المشروع وتطبيق الجوال' },
         ],
       },
     ];
@@ -4814,7 +4812,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   </div>
                   <div>
                     <label className="block text-xs font-medium mb-1">المدينة</label>
-                    <input className={inputCls} disabled={!canEditSettings} value={sCity} onChange={(e) => setSCity(e.target.value)} placeholder="الرياض" />
+                    <input className={inputCls} disabled={!canEditSettings} value={sCity} onChange={(e) => setSCity(e.target.value)} placeholder="اختياري" />
                   </div>
                 </div>
                 <div>

@@ -13,7 +13,7 @@ process.env.ORVEX_NO_LISTEN = '1';
 async function main() {
   const { app } = await import('../server.js');
   const { db, hashPassword, migrateLegacyRolesInDb, nowIso, seedTenantCore } = await import('../server/db.js');
-  const { hashToken } = await import('../server/authPolicy.js');
+  const { hashToken, resolveEffectivePerms } = await import('../server/authPolicy.js');
   const { ensureDemoSeed } = await import('../server/seed.js');
   const { default: BetterSqlite3 } = await import('better-sqlite3');
   const {
@@ -28,6 +28,8 @@ async function main() {
   const { todayIso } = await import('../server/db.js');
   const { generateZatcaTlv } = await import('../src/shared/zatca.js');
   const { toggleCapabilityInPerms, DEFAULT_ROLE_PERMS } = await import('../src/shared/catalog.js');
+  const { buildBusinessContext, buildGeminiMinimalPayload, getAssistantQuota } = await import('../server/assistant.js');
+  const { ASSISTANT_HISTORY_PREFIX, clearAssistantHistoryStorage } = await import('../src/lib/api.js');
 
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
@@ -3728,6 +3730,769 @@ async function main() {
       assert.equal(meRes.status, 200);
       assert.equal(meRes.data.user?.id, u1Id);
       assert.ok(meRes.data.settings);
+    });
+
+    // =========================================================================
+    // 29. Platform Admin CLI creation & server-side mandatory password change
+    // =========================================================================
+    await test('29. Platform Admin CLI idempotency, no leaked passwords, server-side mandatory password change & owner isolation', async () => {
+      const { execFileSync } = await import('node:child_process');
+      const { createPlatformAdmin } = await import('../server/platformAdmin.js');
+
+      const pltEmail = `sysadmin-${Date.now()}@orvex.test`;
+      const tempPass = `Tmp-${Date.now()}-Adm!9`;
+      const newStrongPass = `New-${Date.now()}-Sec!8`;
+
+      // A) Verify CLI script directly on an isolated DB: runs twice without creating duplicate, never prints password
+      const cliDbPath = path.join(tempDir, 'cli-platform-test.db');
+      const cliEnv = {
+        ...process.env,
+        ORVEX_DB_PATH: cliDbPath,
+        ORVEX_PLATFORM_EMAIL: pltEmail,
+        ORVEX_PLATFORM_PASSWORD: tempPass,
+      };
+      const out1 = execFileSync('npx', ['tsx', 'scripts/create-platform-admin.ts'], { env: cliEnv, encoding: 'utf8' });
+      assert.ok(!out1.includes(tempPass), 'CLI output must NEVER include the password');
+      const out2 = execFileSync('npx', ['tsx', 'scripts/create-platform-admin.ts'], { env: cliEnv, encoding: 'utf8' });
+      assert.ok(!out2.includes(tempPass), 'CLI output on 2nd run must NEVER include the password');
+
+      const cliDb = new BetterSqlite3(cliDbPath, { readonly: true });
+      const cliPlatforms = cliDb.prepare("SELECT id, email, must_change_password FROM users WHERE role_key = 'platform'").all() as Array<{
+        id: string;
+        email: string;
+        must_change_password: number;
+      }>;
+      assert.equal(cliPlatforms.length, 1, 'Running CLI script twice must create ONLY 1 platform admin');
+      assert.equal(cliPlatforms[0].email, pltEmail);
+      assert.equal(cliPlatforms[0].must_change_password, 1);
+      cliDb.close();
+
+      // B) Create platform admin in active test DB and test second call idempotency
+      const r1 = createPlatformAdmin({ email: pltEmail, password: tempPass });
+      assert.equal(r1.created, true);
+      const r2 = createPlatformAdmin({ email: `other-${pltEmail}`, password: tempPass });
+      assert.equal(r2.created, false);
+      assert.equal(r2.reason, 'already_exists');
+      const pltCount = (
+        db.prepare("SELECT COUNT(*) as c FROM users u JOIN tenants t ON t.id = u.tenant_id WHERE u.role_key = 'platform' AND t.is_demo = 0").get() as {
+          c: number;
+        }
+      ).c;
+      assert.equal(pltCount, 1, 'Must never create a second non-demo platform admin');
+
+      // Audit logs must NEVER contain the plaintext password
+      const auditRows = db.prepare("SELECT before_json, after_json, reason FROM audit WHERE action = 'create_platform_admin'").all() as Array<{
+        before_json: string | null;
+        after_json: string | null;
+        reason: string | null;
+      }>;
+      assert.equal(auditRows.length, 1);
+      assert.ok(!JSON.stringify(auditRows[0]).includes(tempPass), 'Audit log must NEVER contain password');
+
+      // C) First login succeeds with mustChangePassword = true
+      const login1 = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: pltEmail, password: tempPass },
+      });
+      assert.equal(login1.status, 200);
+      assert.equal(login1.data.user?.roleKey, 'platform');
+      assert.equal(login1.data.user?.mustChangePassword, true);
+      const pltTok = login1.data.token as string;
+
+      // D) Server-side block: ALL non-exempt routes return 403 PASSWORD_CHANGE_REQUIRED
+      const blockedTenants = await api('/api/platform/tenants', { token: pltTok });
+      assert.equal(blockedTenants.status, 403);
+      assert.equal(blockedTenants.data.code, 'PASSWORD_CHANGE_REQUIRED');
+
+      const blockedDash = await api('/api/dashboard', { token: pltTok });
+      assert.equal(blockedDash.status, 403);
+      assert.equal(blockedDash.data.code, 'PASSWORD_CHANGE_REQUIRED');
+
+      const blockedBundle = await api('/api/operations/bundle', { token: pltTok });
+      assert.equal(blockedBundle.status, 403);
+      assert.equal(blockedBundle.data.code, 'PASSWORD_CHANGE_REQUIRED');
+
+      // /api/auth/me stays accessible so client knows mustChangePassword = true
+      const meBefore = await api('/api/auth/me', { token: pltTok });
+      assert.equal(meBefore.status, 200);
+      assert.equal(meBefore.data.user?.mustChangePassword, true);
+
+      // E) Reject reusing the same temporary password
+      const samePassRes = await api('/api/auth/change-password', {
+        method: 'POST',
+        token: pltTok,
+        body: { oldPassword: tempPass, newPassword: tempPass },
+      });
+      assert.equal(samePassRes.status, 400);
+
+      // F) Change password to new strong password -> unlocks platform endpoints
+      const changeRes = await api('/api/auth/change-password', {
+        method: 'POST',
+        token: pltTok,
+        body: { oldPassword: tempPass, newPassword: newStrongPass },
+      });
+      assert.equal(changeRes.status, 200);
+      assert.equal(changeRes.data.mustChangePassword, false);
+
+      const tenantsAfter = await api('/api/platform/tenants', { token: pltTok });
+      assert.equal(tenantsAfter.status, 200);
+      assert.ok(Array.isArray(tenantsAfter.data.tenants));
+
+      // G) Reject old temporary password on login, accept new password
+      const oldPassLogin = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: pltEmail, password: tempPass },
+      });
+      assert.equal(oldPassLogin.status, 401);
+
+      const newPassLogin = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: pltEmail, password: newStrongPass },
+      });
+      assert.equal(newPassLogin.status, 200);
+      assert.equal(newPassLogin.data.user?.mustChangePassword, false);
+
+      // H) Normal company owner CANNOT access platform permissions/endpoints
+      const ownerReg = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'شركة اختبار عزل المنصة',
+          email: `owner-iso-${Date.now()}@orvex.test`,
+          password: 'OwnerPass!123',
+          accountType: 'company',
+          activityTemplate: 'distribution',
+        },
+      });
+      assert.equal(ownerReg.status, 201);
+      const ownerTok = ownerReg.data.token as string;
+      const ownerTenantId = ownerReg.data.user.tenantId as string;
+
+      assert.equal((await api('/api/platform/tenants', { token: ownerTok })).status, 403);
+      assert.equal(
+        (
+          await api(`/api/platform/tenants/${ownerTenantId}/subscription`, {
+            method: 'PUT',
+            token: ownerTok,
+            body: { plan: 'yearly', limit: 999, status: 'active' },
+          })
+        ).status,
+        403,
+      );
+    });
+
+    await test('30. Smart Assistant fixes (unified daily sales, no phone leaks, minimal payload, zero SQL quota charge, logout history clear, accountant/stock RBAC)', async () => {
+      // Seed clean owner company with 1 customer (with phone), 1 supplier (with phone), 1 low-stock item,
+      // 1 posted today VAT-exclusive sale (400 net + 60 tax = 460 gross), and 1 overdue credit sale.
+      const reg = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'شركة اختبار المساعد المطور',
+          email: `asst-fix-${Date.now()}@orvex.test`,
+          password: 'AsstPass!123',
+          accountType: 'company',
+          activityTemplate: 'distribution',
+        },
+      });
+      assert.equal(reg.status, 201);
+      const ownerTok = reg.data.token as string;
+      const tenantId = reg.data.user.tenantId as string;
+      const ownerSession = reg.data.user as { id: string; tenantId: string; roleKey: 'owner'; roleName: string; name: string; email: string; perms: Record<string, string[]>; branchId: string | null; repId: string | null; warehouseScope: string[] };
+
+      const custPhone = '0551234567';
+      const supPhone = '0557654321';
+      const custRes = await api('/api/parties', {
+        method: 'POST',
+        token: ownerTok,
+        body: { type: 'customer', name: 'مؤسسة العميل الذهبي', phone: custPhone, creditLimit: 50000 },
+      });
+      assert.equal(custRes.status, 200);
+      const custId = custRes.data.party.id as string;
+
+      const supRes = await api('/api/parties', {
+        method: 'POST',
+        token: ownerTok,
+        body: { type: 'supplier', name: 'شركة المورد الأول', phone: supPhone, creditLimit: 0 },
+      });
+      assert.equal(supRes.status, 200);
+      const supId = supRes.data.party.id as string;
+
+      const itemRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: ownerTok,
+        body: { name: 'قهوة عربية فاخرة', unitName: 'كرتون', price: 100, cost: 60, minStock: 10, stock: 0 },
+      });
+      assert.equal(itemRes.status, 200);
+      const itemId = itemRes.data.item.id as string;
+
+      // Purchase 8 units (below minStock=10 -> low stock!)
+      const purRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          kind: 'purchase',
+          date: todayIso(),
+          partyId: supId,
+          payMethod: 'cash',
+          lines: [{ itemId, qty: 8, price: 60, loc: 'main' }],
+        },
+      });
+      assert.equal(purRes.status, 200);
+
+      // Sale #1 today: 4 units * 100 = 400 net + 60 VAT = 460 gross
+      const saleTodayRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          kind: 'sale',
+          date: todayIso(),
+          partyId: custId,
+          payMethod: 'cash',
+          taxMode: 'exclusive',
+          lines: [{ itemId, qty: 4, price: 100, loc: 'main' }],
+        },
+      });
+      assert.equal(saleTodayRes.status, 200);
+
+      // Sale #2 overdue (past date) on credit so WhatsApp reminder has an overdue invoice
+      const pastSaleRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          kind: 'sale',
+          date: '2025-01-10',
+          partyId: custId,
+          payMethod: 'credit',
+          taxMode: 'exclusive',
+          lines: [{ itemId, qty: 1, price: 100, loc: 'main' }],
+        },
+      });
+      assert.equal(pastSaleRes.status, 200);
+
+      // Fix 1: "ملخص اليوم" returns 460.00 (including VAT) AND 400.00 (net before tax) with explicit label
+      const qBefore = await api('/api/assistant/quota', { token: ownerTok });
+      assert.equal(qBefore.status, 200);
+      assert.equal(qBefore.data.quota.used, 0);
+
+      const dailyRes = await api('/api/assistant/chat', {
+        method: 'POST',
+        token: ownerTok,
+        body: { requestId: `sql-daily-${Date.now()}`, message: 'ملخص اليوم' },
+      });
+      assert.equal(dailyRes.status, 200);
+      assert.ok(String(dailyRes.data.reply).includes('460.00'), `Expected gross 460.00 in reply: ${dailyRes.data.reply}`);
+      assert.ok(String(dailyRes.data.reply).includes('400.00'), `Expected net before tax 400.00 in reply: ${dailyRes.data.reply}`);
+      assert.ok(String(dailyRes.data.reply).includes('شامل الضريبة') && String(dailyRes.data.reply).includes('الصافي قبل الضريبة'));
+
+      // Fix 3: Non-Gemini SQL fast-paths MUST NOT deduct quota and MUST log audit
+      const waFastRes = await api('/api/assistant/chat', {
+        method: 'POST',
+        token: ownerTok,
+        body: { requestId: `sql-wa-${Date.now()}`, message: 'جهز تذكير واتساب' },
+      });
+      assert.equal(waFastRes.status, 200);
+      assert.equal(waFastRes.data.whatsappActions?.length, 1);
+      assert.equal(waFastRes.data.whatsappActions?.[0]?.phone, '966551234567');
+
+      const custCountRes = await api('/api/assistant/chat', {
+        method: 'POST',
+        token: ownerTok,
+        body: { requestId: `sql-custs-${Date.now()}`, message: 'كم عميل عندي؟' },
+      });
+      assert.equal(custCountRes.status, 200);
+
+      const lowStockRes = await api('/api/assistant/chat', {
+        method: 'POST',
+        token: ownerTok,
+        body: { requestId: `sql-low-${Date.now()}`, message: 'مخزون منخفض' },
+      });
+      assert.equal(lowStockRes.status, 200);
+
+      const qAfterSql = getAssistantQuota(ownerSession as never);
+      assert.equal(qAfterSql.used, 0, 'SQL fast-paths must NOT increment Gemini quota usage');
+      const fastAudits = db
+        .prepare('SELECT COUNT(*) AS c FROM assistant_audit_logs WHERE tenant_id = ? AND user_id = ?')
+        .get(tenantId, ownerSession.id) as { c: number };
+      assert.ok(fastAudits.c >= 4, 'SQL fast-paths must still write assistant_audit_logs');
+
+      // Exhaust Gemini quota manually and confirm SQL fast-path STILL works (returns 200, not 429)
+      db.prepare(
+        'INSERT OR REPLACE INTO assistant_quota_usage (tenant_id, user_id, month_key, used_count, updated_at) VALUES (?, ?, ?, ?, ?)',
+      ).run(tenantId, ownerSession.id, qAfterSql.monthKey, qAfterSql.limit, nowIso());
+      const dailyWhenExhausted = await api('/api/assistant/chat', {
+        method: 'POST',
+        token: ownerTok,
+        body: { requestId: `sql-exhausted-${Date.now()}`, message: 'حالة الخزينة' },
+      });
+      assert.equal(dailyWhenExhausted.status, 200);
+
+      // Fix 2: No phone numbers ever appear in summary or minimal Gemini payload; unrelated arrays omitted
+      const ownerCtxLowStock = buildBusinessContext(ownerSession as never, 'ما المنتجات التي قرب تخلص؟');
+      const summaryJson = JSON.stringify(ownerCtxLowStock.summary);
+      assert.ok(!summaryJson.includes('551234567') && !summaryJson.includes('557654321'), 'Customer/supplier phone numbers MUST NOT appear in context summary');
+      const minLow = buildGeminiMinimalPayload(ownerCtxLowStock, 'ما المنتجات التي قرب تخلص؟', false);
+      const minLowJson = JSON.stringify(minLow.minimalSummary);
+      assert.ok(!minLowJson.includes('551234567') && !minLowJson.includes('557654321'), 'Phone numbers MUST NOT appear in Gemini payload');
+      assert.equal(minLow.minimalSummary.customers, undefined, 'Low-stock query should omit customers list');
+      assert.equal(minLow.minimalSummary.suppliers, undefined, 'Low-stock query should omit suppliers list');
+      assert.equal(minLow.minimalSummary.employees, undefined, 'Low-stock query should omit employees list');
+      assert.ok(Boolean(minLow.minimalSummary.lowStockItems), 'Low-stock query must include lowStockItems');
+
+      const ownerCtxCust = buildBusinessContext(ownerSession as never, 'كم باقي على مؤسسة العميل الذهبي؟');
+      const minCust = buildGeminiMinimalPayload(ownerCtxCust, 'كم باقي على مؤسسة العميل الذهبي؟', false);
+      const minCustJson = JSON.stringify(minCust.minimalSummary);
+      assert.ok(!minCustJson.includes('551234567'), 'Customer phone MUST NOT leak even when customer matched');
+      assert.equal(minCust.minimalSummary.suppliers, undefined, 'Customer debt query should omit suppliers');
+      assert.equal(minCust.minimalSummary.lowStockItems, undefined, 'Customer debt query should omit lowStockItems');
+
+      const ownerCtxSales = buildBusinessContext(ownerSession as never, 'كم مبيعات اليوم؟');
+      const tf = ownerCtxSales.summary.treasuryAndFinance as Record<string, unknown>;
+      assert.equal(tf.todaySalesTotalIncludingTax, 460);
+      assert.equal(tf.todayNetSalesBeforeTax, 400);
+      assert.equal(tf.todayNetSales, undefined, 'Ambiguous todayNetSales field must be removed');
+      const minSales = buildGeminiMinimalPayload(ownerCtxSales, 'كم مبيعات اليوم؟', false);
+      assert.equal(minSales.minimalSummary.customers, undefined, 'Daily sales query should omit customers');
+      assert.equal(minSales.minimalSummary.suppliers, undefined, 'Daily sales query should omit suppliers');
+      assert.equal(minSales.minimalSummary.items, undefined, 'Daily sales query should omit items list');
+
+      // Fix 4: clearAssistantHistoryStorage clears saved orvex_assistant_history:* on logout
+      const storeMap = new Map<string, string>();
+      const prevWindow = (globalThis as { window?: unknown }).window;
+      try {
+        (globalThis as { window?: unknown }).window = {
+          localStorage: {
+            get length() {
+              return storeMap.size;
+            },
+            key: (idx: number) => Array.from(storeMap.keys())[idx] ?? null,
+            getItem: (k: string) => storeMap.get(k) ?? null,
+            setItem: (k: string, v: string) => {
+              storeMap.set(k, v);
+            },
+            removeItem: (k: string) => {
+              storeMap.delete(k);
+            },
+          },
+        };
+        storeMap.set(`${ASSISTANT_HISTORY_PREFIX}${tenantId}:${ownerSession.id}`, JSON.stringify([{ role: 'user', text: 'سر عميل' }]));
+        storeMap.set(`${ASSISTANT_HISTORY_PREFIX}${tenantId}:other-user`, JSON.stringify([{ role: 'user', text: 'سر آخر' }]));
+        storeMap.set('orvex_unrelated_pref', 'keep');
+        clearAssistantHistoryStorage(tenantId, ownerSession.id);
+        assert.equal(storeMap.has(`${ASSISTANT_HISTORY_PREFIX}${tenantId}:${ownerSession.id}`), false);
+        assert.equal(storeMap.has(`${ASSISTANT_HISTORY_PREFIX}${tenantId}:other-user`), false);
+        assert.equal(storeMap.get('orvex_unrelated_pref'), 'keep');
+      } finally {
+        if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+        else (globalThis as { window?: unknown }).window = prevWindow;
+      }
+
+      // Accountant & Warehouse Keeper (stock) assistant RBAC verification
+      const accEmail = `acc-${Date.now()}@orvex.test`;
+      const accUserRes = await api('/api/hr/users', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          name: 'محاسب الاختبار',
+          email: accEmail,
+          password: 'UserPass!123',
+          roleKey: 'accountant',
+          autoEnableTeamMode: true,
+        },
+      });
+      assert.equal(accUserRes.status, 200);
+      const accLogin = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: accEmail, password: 'UserPass!123' },
+      });
+      assert.equal(accLogin.status, 200);
+      const accTok = accLogin.data.token as string;
+      const accUser = accLogin.data.user;
+
+      // Accountant CAN inspect daily summary, treasury, and net profit
+      const accDaily = await api('/api/assistant/chat', {
+        method: 'POST',
+        token: accTok,
+        body: { requestId: `acc-daily-${Date.now()}`, message: 'ملخص اليوم' },
+      });
+      assert.equal(accDaily.status, 200);
+      assert.ok(String(accDaily.data.reply).includes('460.00'));
+      assert.ok(String(accDaily.data.reply).includes('صافي ربح اليوم'));
+
+      const accTreasury = await api('/api/assistant/chat', {
+        method: 'POST',
+        token: accTok,
+        body: { requestId: `acc-tr-${Date.now()}`, message: 'حالة الخزينة' },
+      });
+      assert.equal(accTreasury.status, 200);
+      assert.ok(String(accTreasury.data.reply).includes('الصندوق'));
+
+      // Accountant CANNOT see owner-only branches/employees unless permitted, check unauthorizedTopics accuracy
+      const accCtx = buildBusinessContext(accUser, 'ملخص');
+      assert.ok(Boolean((accCtx.summary as Record<string, unknown>).treasuryAndFinance));
+      assert.equal((accCtx.summary as Record<string, unknown>).employees, undefined, 'Accountant lacks ORV-079 employees screen');
+
+      // Warehouse Keeper (stock) user
+      const stockEmail = `stock-${Date.now()}@orvex.test`;
+      const stockUserRes = await api('/api/hr/users', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          name: 'أمين المستودع',
+          email: stockEmail,
+          password: 'UserPass!123',
+          roleKey: 'stock',
+          autoEnableTeamMode: true,
+        },
+      });
+      assert.equal(stockUserRes.status, 200);
+      const stockLogin = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: stockEmail, password: 'UserPass!123' },
+      });
+      assert.equal(stockLogin.status, 200);
+      const stockTok = stockLogin.data.token as string;
+      const stockUser = stockLogin.data.user;
+
+      // Warehouse Keeper CAN see low stock & warehouses
+      const stockLow = await api('/api/assistant/chat', {
+        method: 'POST',
+        token: stockTok,
+        body: { requestId: `stk-low-${Date.now()}`, message: 'مخزون منخفض' },
+      });
+      assert.equal(stockLow.status, 200);
+      assert.ok(String(stockLow.data.reply).includes('قهوة عربية فاخرة'));
+
+      const stockWh = await api('/api/assistant/chat', {
+        method: 'POST',
+        token: stockTok,
+        body: { requestId: `stk-wh-${Date.now()}`, message: 'كم مستودع عندي؟' },
+      });
+      assert.equal(stockWh.status, 200);
+      assert.ok(!String(stockWh.data.reply).includes('غير مصرح'));
+
+      // Warehouse Keeper CANNOT see treasury, daily sales/profit, or customers
+      const stockTr = await api('/api/assistant/chat', {
+        method: 'POST',
+        token: stockTok,
+        body: { requestId: `stk-tr-${Date.now()}`, message: 'حالة الخزينة' },
+      });
+      assert.equal(stockTr.status, 200);
+      assert.ok(String(stockTr.data.reply).includes('غير مصرح'), `Warehouse keeper must be blocked from treasury: ${stockTr.data.reply}`);
+
+      const stockDaily = await api('/api/assistant/chat', {
+        method: 'POST',
+        token: stockTok,
+        body: { requestId: `stk-day-${Date.now()}`, message: 'ملخص اليوم' },
+      });
+      assert.equal(stockDaily.status, 200);
+      assert.ok(String(stockDaily.data.reply).includes('غير مصرح'), `Warehouse keeper must be blocked from daily financial summary: ${stockDaily.data.reply}`);
+
+      const stockCust = await api('/api/assistant/chat', {
+        method: 'POST',
+        token: stockTok,
+        body: { requestId: `stk-cust-${Date.now()}`, message: 'كم عميل عندي؟' },
+      });
+      assert.equal(stockCust.status, 200);
+      assert.ok(String(stockCust.data.reply).includes('غير مصرح'));
+
+      const stockCtx = buildBusinessContext(stockUser, 'كم صافي أرباح الشركة؟');
+      const stockSummary = stockCtx.summary as Record<string, unknown>;
+      assert.equal(stockSummary.treasuryAndFinance, undefined, 'Warehouse keeper must NEVER receive treasuryAndFinance');
+      assert.equal(stockSummary.customersSummary, undefined, 'Warehouse keeper must NEVER receive customersSummary');
+      assert.ok(Array.isArray(stockSummary.unauthorizedTopics) && (stockSummary.unauthorizedTopics as string[]).length > 0);
+    });
+
+    await test('31. Inventory reorganization (opening_stock, direct qty edit guard, bulk prices + undo + cost RBAC, Excel import preview/commit, stocktake & trial balance)', async () => {
+      const reg = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'مؤسسة اختبار المخزون المطور',
+          email: `inv-reorg-${Date.now()}@orvex.test`,
+          password: 'InvPass!123',
+          accountType: 'company',
+          activityTemplate: 'distribution',
+        },
+      });
+      assert.equal(reg.status, 201);
+      const ownerTok = reg.data.token as string;
+      const tenantId = reg.data.user.tenantId as string;
+
+      // 1) Create new item with openingQty > 0, empty expiryDate (''), and verify opening_stock move + balanced journal
+      const barcodeA = `628111${String(Date.now()).slice(-6)}`;
+      const createA = await api('/api/inventory/items', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          name: 'أرز بسمتي 5 كجم',
+          barcode: barcodeA,
+          price: 40,
+          cost: 25,
+          openingQty: 10,
+          unitName: 'كيس',
+          expiryDate: '',
+          taxKind: 'standard',
+          taxRate: 15,
+          packName: 'شوال',
+          unitFactor: 1,
+        },
+      });
+      assert.equal(createA.status, 200);
+      assert.ok(String(createA.data.openingDocCode || '').startsWith('OST-'), `Expected OST- doc code, got ${createA.data.openingDocCode}`);
+      const itemA = createA.data.item as { id: string; stockQty: number; price: number; expiry_date: string; tax_kind: string; pack_name: string };
+      assert.equal(itemA.stockQty, 10);
+      assert.equal(itemA.expiry_date, '');
+      assert.equal(itemA.tax_kind, 'standard');
+      assert.equal(itemA.pack_name, 'شوال');
+
+      const movesA = await api(`/api/inventory/moves?itemId=${encodeURIComponent(itemA.id)}`, { token: ownerTok });
+      assert.equal(movesA.status, 200);
+      const firstMove = (movesA.data.moves as Array<Record<string, unknown>>)[0];
+      assert.equal(firstMove.doc_kind, 'opening_stock');
+      assert.ok(String(firstMove.doc_code || '').startsWith('OST-'));
+      assert.ok(String(firstMove.created_by_name || '').length > 0, 'Move must record created_by_name');
+      assert.ok(String(firstMove.reason || '').includes('رصيد افتتاحي'), `Expected opening reason, got ${firstMove.reason}`);
+      assert.equal(getTrialBalance(tenantId).balanced, true, 'Trial balance must remain balanced after opening_stock');
+
+      // Create second item with valid future expiry date and exempt tax
+      const barcodeB = `628222${String(Date.now()).slice(-6)}`;
+      const createB = await api('/api/inventory/items', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          name: 'حليب مجفف علبة',
+          barcode: barcodeB,
+          price: 50,
+          cost: 30,
+          openingQty: 0,
+          unitName: 'علبة',
+          expiryDate: '2028-05-15',
+          taxKind: 'exempt',
+        },
+      });
+      assert.equal(createB.status, 200);
+      assert.equal(createB.data.item.expiry_date, '2028-05-15');
+      assert.equal(createB.data.item.tax_kind, 'exempt');
+      assert.equal(createB.data.item.tax_rate, 0);
+
+      // 2) Editing an existing item MUST reject openingQty and invalid expiryDate
+      const editQtyBlocked = await api('/api/inventory/items', {
+        method: 'POST',
+        token: ownerTok,
+        body: { id: itemA.id, name: 'أرز بسمتي 5 كجم', price: 40, openingQty: 99 },
+      });
+      assert.equal(editQtyBlocked.status, 400, 'Direct qty edit via item update must be blocked');
+
+      const badExpiry = await api('/api/inventory/items', {
+        method: 'POST',
+        token: ownerTok,
+        body: { id: itemA.id, name: 'أرز بسمتي 5 كجم', price: 40, expiryDate: 'not-a-date' },
+      });
+      assert.equal(badExpiry.status, 400);
+
+      // 3) Bulk Price Preview -> Apply -> Batches -> Revert (Undo)
+      const prevRes = await api('/api/inventory/bulk-prices/preview', {
+        method: 'POST',
+        token: ownerTok,
+        body: { mode: 'percent', direction: 'increase', targetField: 'price', amount: 10, categoryId: 'ALL' },
+      });
+      assert.equal(prevRes.status, 200);
+      const prevRowA = (prevRes.data.rows as Array<{ id: string; oldValue: number; newValue: number }>).find((r) => r.id === itemA.id);
+      assert.ok(prevRowA);
+      assert.equal(prevRowA.oldValue, 40);
+      assert.equal(prevRowA.newValue, 44);
+
+      const applyRes = await api('/api/inventory/bulk-prices/apply', {
+        method: 'POST',
+        token: ownerTok,
+        body: { mode: 'percent', direction: 'increase', targetField: 'price', amount: 10, categoryId: 'ALL' },
+      });
+      assert.equal(applyRes.status, 200);
+      const batchId = applyRes.data.batch.id as string;
+      assert.equal(applyRes.data.updatedCount, 2);
+
+      const itemsAfterBulk = await api('/api/inventory/items', { token: ownerTok });
+      const updatedA = (itemsAfterBulk.data.items as Array<{ id: string; price: number }>).find((i) => i.id === itemA.id);
+      assert.equal(updatedA?.price, 44);
+
+      const batchesList = await api('/api/inventory/bulk-prices/batches', { token: ownerTok });
+      assert.equal(batchesList.status, 200);
+      assert.ok((batchesList.data.batches as Array<{ id: string }>).some((b) => b.id === batchId));
+
+      const revertRes = await api(`/api/inventory/bulk-prices/${batchId}/revert`, {
+        method: 'POST',
+        token: ownerTok,
+      });
+      assert.equal(revertRes.status, 200);
+      assert.equal(revertRes.data.revertedCount, 2);
+
+      const itemsAfterRevert = await api('/api/inventory/items', { token: ownerTok });
+      const revertedA = (itemsAfterRevert.data.items as Array<{ id: string; price: number }>).find((i) => i.id === itemA.id);
+      assert.equal(revertedA?.price, 40, 'Bulk price revert must restore original item price');
+
+      const doubleRevert = await api(`/api/inventory/bulk-prices/${batchId}/revert`, {
+        method: 'POST',
+        token: ownerTok,
+      });
+      assert.equal(doubleRevert.status, 400, 'Reverting an already-reverted batch must be rejected');
+
+      // 4) RBAC for bulk price & cost editing
+      const salesEmail = `inv-sales-${Date.now()}@orvex.test`;
+      const salesCreate = await api('/api/hr/users', {
+        method: 'POST',
+        token: ownerTok,
+        body: { name: 'مندوب اختبار', email: salesEmail, password: 'UserPass!123', roleKey: 'sales', autoEnableTeamMode: true },
+      });
+      assert.equal(salesCreate.status, 200);
+      const salesLogin = await api('/api/auth/login', { method: 'POST', body: { email: salesEmail, password: 'UserPass!123' } });
+      assert.equal(salesLogin.status, 200);
+      const salesTok = salesLogin.data.token as string;
+      const salesBulkBlocked = await api('/api/inventory/bulk-prices/preview', {
+        method: 'POST',
+        token: salesTok,
+        body: { mode: 'amount', direction: 'increase', targetField: 'price', amount: 5, categoryId: 'ALL' },
+      });
+      assert.equal(salesBulkBlocked.status, 403);
+
+      // Worker with ORV-043:edit & ORV-042:view ONLY (no cost permissions) -> price OK, cost FORBIDDEN (403)
+      const invWorkerEmail = `inv-edit-${Date.now()}@orvex.test`;
+      const invWorkerCreate = await api('/api/hr/users', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          name: 'موظف تعديل أسعار بدون تكلفة',
+          email: invWorkerEmail,
+          password: 'UserPass!123',
+          roleKey: 'stock',
+          perms: { 'ORV-042': ['view'], 'ORV-043': ['view', 'edit'] },
+          autoEnableTeamMode: true,
+        },
+      });
+      assert.equal(invWorkerCreate.status, 200);
+      const invWorkerLogin = await api('/api/auth/login', { method: 'POST', body: { email: invWorkerEmail, password: 'UserPass!123' } });
+      assert.equal(invWorkerLogin.status, 200);
+      const invWorkerTok = invWorkerLogin.data.token as string;
+
+      const workerPriceOk = await api('/api/inventory/bulk-prices/preview', {
+        method: 'POST',
+        token: invWorkerTok,
+        body: { mode: 'amount', direction: 'increase', targetField: 'price', amount: 2, categoryId: 'ALL' },
+      });
+      assert.equal(workerPriceOk.status, 200);
+
+      const workerCostBlocked = await api('/api/inventory/bulk-prices/preview', {
+        method: 'POST',
+        token: invWorkerTok,
+        body: { mode: 'amount', direction: 'increase', targetField: 'cost', amount: 2, categoryId: 'ALL' },
+      });
+      assert.equal(workerCostBlocked.status, 403, 'User without cost privilege must get 403 on bulk cost adjustment');
+
+      // 5) Excel Import Preview & Atomic Commit
+      const importBarcodeNew = `628333${String(Date.now()).slice(-6)}`;
+      const importRows = [
+        { name: 'شاي أخضر فاخر', barcode: importBarcodeNew, price: 30, cost: 15, openingQty: 5, unitName: 'علبة استيراد', categoryName: 'مشروبات ساخنة', minStock: 3 },
+        { name: 'تكرار داخل الملف', barcode: importBarcodeNew, price: 20, cost: 10, openingQty: 1 },
+        { name: 'تكرار مع قاعدة البيانات', barcode: barcodeA, price: 20, cost: 10, openingQty: 1 },
+        { name: '', barcode: '628999000', price: -5, cost: 0, openingQty: 0 },
+      ];
+      const impPreview = await api('/api/inventory/import/preview', {
+        method: 'POST',
+        token: ownerTok,
+        body: { rows: importRows },
+      });
+      assert.equal(impPreview.status, 200);
+      assert.equal(impPreview.data.summary.total, 4);
+      assert.equal(impPreview.data.summary.valid, 1);
+      assert.equal(impPreview.data.summary.duplicate, 2);
+      assert.equal(impPreview.data.summary.error, 1);
+
+      const impCommit = await api('/api/inventory/import/commit', {
+        method: 'POST',
+        token: ownerTok,
+        body: { rows: importRows },
+      });
+      assert.equal(impCommit.status, 200);
+      assert.equal(impCommit.data.importedCount, 1);
+      assert.equal(impCommit.data.skippedDuplicates, 2);
+      assert.equal(impCommit.data.skippedErrors, 1);
+      assert.ok(String(impCommit.data.openingDocCode || '').startsWith('OST-'));
+      assert.equal(getTrialBalance(tenantId).balanced, true, 'Trial balance must remain balanced after Excel import opening_stock');
+
+      // 6) Stocktake adjustment posts documented move + balanced journal
+      const stkRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          kind: 'stocktake',
+          date: todayIso(),
+          reason: 'جرد شهري وتلف جزئي',
+          lines: [{ itemId: itemA.id, countedQty: 8, unitFactor: 1, reason: 'جرد شهري وتلف جزئي' }],
+        },
+      });
+      assert.equal(stkRes.status, 200);
+
+      const itemsAfterStk = await api('/api/inventory/items', { token: ownerTok });
+      const finalA = (itemsAfterStk.data.items as Array<{ id: string; stockQty: number }>).find((i) => i.id === itemA.id);
+      assert.equal(finalA?.stockQty, 8, 'Stocktake must adjust stockQty from 10 to 8');
+
+      const movesAfterStk = await api(`/api/inventory/moves?itemId=${encodeURIComponent(itemA.id)}`, { token: ownerTok });
+      assert.equal(movesAfterStk.status, 200);
+      const stkMove = (movesAfterStk.data.moves as Array<Record<string, unknown>>).find((m) => m.doc_kind === 'stocktake');
+      assert.ok(stkMove, 'Expected documented stocktake move');
+      assert.equal(Number(stkMove.qty), -2);
+      assert.ok(String(stkMove.reason || '').includes('تلف جزئي'));
+      assert.equal(getTrialBalance(tenantId).balanced, true, 'Trial balance must remain balanced after stocktake');
+    });
+
+    await test('32. Developer-only tools blocked server-side for clients (owner & workers)', async () => {
+      const reg = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'مالك اختبار الحظر',
+          email: `devblock-${Date.now()}@orvex.test`,
+          password: 'Password123!',
+          companyName: 'شركة اختبار الحظر',
+          operationMode: 'solo',
+        },
+      });
+      assert.equal(reg.status, 201);
+      const ownerTok = reg.data.token as string;
+
+      // Client owner must be blocked (403) from all developer-only routes
+      assert.equal((await api('/api/qa/run', { method: 'POST', token: ownerTok })).status, 403, 'owner must be blocked from /api/qa/run');
+      assert.equal((await api('/api/project/download-zip', { token: ownerTok })).status, 403, 'owner must be blocked from /api/project/download-zip');
+      assert.equal(
+        (await api('/api/integrations/apikeys', { method: 'POST', token: ownerTok, body: { name: 'evil', scopes: 'read' } })).status,
+        403,
+        'owner must be blocked from creating API keys',
+      );
+      assert.equal(
+        (await api('/api/integrations/apikeys/nonexistent/toggle', { method: 'PUT', token: ownerTok })).status,
+        403,
+        'owner must be blocked from toggling API keys',
+      );
+      assert.equal(
+        (await api('/api/integrations/apikeys/nonexistent', { method: 'DELETE', token: ownerTok })).status,
+        403,
+        'owner must be blocked from deleting API keys',
+      );
+
+      const opsRes = await api('/api/operations/bundle', { token: ownerTok });
+      assert.equal(opsRes.status, 200);
+      assert.deepEqual(opsRes.data.apikeys, [], 'owner /api/operations/bundle must return empty apikeys');
+
+      // Permission resolver must strip developer-only screens from non-platform roles
+      const resolvedOwner = resolveEffectivePerms(
+        'owner',
+        null,
+        JSON.stringify({ 'ORV-133': ['view'], 'ORV-138': ['view'], 'ORV-139': ['view'], 'ORV-140': ['view'], 'ORV-042': ['view'] }),
+      );
+      assert.equal(resolvedOwner.perms['ORV-133'], undefined);
+      assert.equal(resolvedOwner.perms['ORV-138'], undefined);
+      assert.equal(resolvedOwner.perms['ORV-139'], undefined);
+      assert.equal(resolvedOwner.perms['ORV-140'], undefined);
+      assert.deepEqual(resolvedOwner.perms['ORV-042'], ['view']);
+
+      const resolvedPlatform = resolveEffectivePerms('platform', null, null);
+      assert.ok(resolvedPlatform.perms['ORV-139'], 'platform role must retain ORV-139');
     });
 
     console.log(`\nALL TESTS PASSED (${passed}/${passed})`);

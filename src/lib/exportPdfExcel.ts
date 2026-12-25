@@ -40,7 +40,10 @@ function readPaperPalette(): PaperPalette {
 async function ensureFontsReady(): Promise<void> {
   if (typeof document !== 'undefined' && 'fonts' in document) {
     try {
-      await document.fonts.ready;
+      await Promise.race([
+        document.fonts.ready,
+        new Promise((resolve) => setTimeout(resolve, 800)),
+      ]);
     } catch {
       // Ignore font readiness timeouts
     }
@@ -77,6 +80,110 @@ function saveCanvasPagesAsPdf(canvases: HTMLCanvasElement[], filename: string): 
   doc.save(filename.endsWith('.pdf') ? filename : `${filename}.pdf`);
 }
 
+function sanitizePdfFilename(raw: string): string {
+  const base = String(raw || 'ORVEX_Invoice')
+    .replace(/[\\/:*?"<>|\r\n]+/g, '_')
+    .trim();
+  const withExt = base.toLowerCase().endsWith('.pdf') ? base : `${base}.pdf`;
+  return withExt || 'ORVEX_Invoice.pdf';
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('تعذر تجهيز ملف PDF للمشاركة'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, 1500);
+}
+
+export type SharePdfResult = 'shared' | 'downloaded' | 'cancelled';
+
+/**
+ * Shares a generated PDF file using:
+ * 1) Capacitor Filesystem + Share on Android/iOS native builds (opens full OS share sheet for all file-accepting apps)
+ * 2) Web Share API with `files` when supported by the browser
+ * 3) Direct file download fallback when sharing is unsupported
+ */
+export async function sharePdfBlobOrDownload(
+  blob: Blob,
+  rawFilename: string,
+  shareMeta: { title: string; text?: string },
+): Promise<SharePdfResult> {
+  const filename = sanitizePdfFilename(rawFilename);
+
+  // 1) Native Android / iOS via Capacitor
+  try {
+    const { Capacitor } = await import('@capacitor/core');
+    if (Capacitor.isNativePlatform()) {
+      const [{ Filesystem, Directory }, { Share }] = await Promise.all([
+        import('@capacitor/filesystem'),
+        import('@capacitor/share'),
+      ]);
+      const base64Data = await blobToBase64(blob);
+      const written = await Filesystem.writeFile({
+        path: filename,
+        data: base64Data,
+        directory: Directory.Cache,
+      });
+      await Share.share({
+        title: shareMeta.title,
+        text: shareMeta.text,
+        files: [written.uri],
+        dialogTitle: shareMeta.title,
+      });
+      return 'shared';
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    if (/cancel|abort|dismiss/i.test(msg)) return 'cancelled';
+    // Fall through to Web Share / download if native plugin is unavailable
+  }
+
+  // 2) Web Share API with PDF file attachment
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof File === 'function') {
+    const pdfFile = new File([blob], filename, { type: 'application/pdf' });
+    const canShareFiles = typeof navigator.canShare === 'function' ? navigator.canShare({ files: [pdfFile] }) : true;
+    if (canShareFiles) {
+      try {
+        await navigator.share({
+          title: shareMeta.title,
+          text: shareMeta.text,
+          files: [pdfFile],
+        });
+        return 'shared';
+      } catch (err) {
+        if (err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError') {
+          return 'cancelled';
+        }
+        // Fallback to direct download if browser blocks file sharing
+      }
+    }
+  }
+
+  // 3) Download fallback
+  triggerBlobDownload(blob, filename);
+  return 'downloaded';
+}
+
 function createA4PageCanvas(palette: PaperPalette): {
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
@@ -104,9 +211,25 @@ function loadImageElement(src: string): Promise<HTMLImageElement | null> {
       resolve(null);
       return;
     }
+    let settled = false;
+    const finish = (val: HTMLImageElement | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish(null), 1500);
     const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
+    if (!src.startsWith('data:') && !src.startsWith('blob:')) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.onload = () => {
+      clearTimeout(timer);
+      finish(img);
+    };
+    img.onerror = () => {
+      clearTimeout(timer);
+      finish(null);
+    };
     img.src = src;
   });
 }
@@ -159,6 +282,135 @@ export function exportRowsXLSX(
   wb.Workbook = { Views: [{ RTL: true }] };
   XLSX.utils.book_append_sheet(wb, ws, cleanSheetName);
   XLSX.writeFile(wb, filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`);
+}
+
+export interface ParsedInventoryImportRow {
+  name: string;
+  barcode: string;
+  price: string;
+  cost: string;
+  openingQty: string;
+  unitName: string;
+  packName: string;
+  unitFactor: string;
+  minStock: string;
+  expiryDate: string;
+  categoryName: string;
+  taxKind: string;
+  taxRate: string;
+  isService: string;
+}
+
+function normalizeArabicDigits(val: unknown): string {
+  const s = String(val ?? '').trim();
+  return s
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٫/g, '.')
+    .replace(/٬/g, '');
+}
+
+export function downloadInventoryImportTemplateXLSX(): void {
+  exportRowsXLSX(
+    'orvex-inventory-template.xlsx',
+    'نموذج_المنتجات',
+    [
+      'اسم المنتج*',
+      'الباركود',
+      'سعر البيع*',
+      'التكلفة',
+      'الكمية الافتتاحية',
+      'الوحدة',
+      'العبوة الأعلى',
+      'معامل العبوة',
+      'حد الطلب',
+      'تاريخ الانتهاء (YYYY-MM-DD)',
+      'التصنيف',
+      'نوع الضريبة (خاضع/صفري/معفى)',
+      'نسبة الضريبة %',
+      'صنف خدمي (نعم/لا)',
+    ],
+    [
+      ['مياه معدنية 330 مل', '6281000001001', 1.5, 0.8, 24, 'حبة', 'كرتون', 24, 10, '', 'مشروبات', 'خاضع', 15, 'لا'],
+      ['عصير برتقال طبيعي', '6281000001002', 6, 3.5, 12, 'علبة', 'شدة', 12, 5, '2027-06-30', 'مشروبات', 'خاضع', 15, 'لا'],
+    ],
+    ['نموذج استيراد المنتجات — أورفكس (الحقول المعلّمة بـ * إلزامية، وتاريخ الانتهاء اختياري بصيغة YYYY-MM-DD)'],
+  );
+}
+
+export async function parseInventorySpreadsheetFile(file: File): Promise<ParsedInventoryImportRow[]> {
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error('حجم الملف يتجاوز 5 ميجابايت.');
+  }
+  const buf = await file.arrayBuffer();
+  const wb = XLSX.read(buf, { type: 'array', cellFormula: false, cellHTML: false });
+  const firstSheetName = wb.SheetNames[0];
+  if (!firstSheetName) throw new Error('الملف لا يحتوي على أي ورقة بيانات.');
+  const ws = wb.Sheets[firstSheetName];
+  const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false }) as string[][];
+  if (!aoa || aoa.length === 0) throw new Error('ورقة البيانات فارغة.');
+
+  const headerIdx = aoa.findIndex((row) =>
+    Array.isArray(row) &&
+    row.some((cell) => {
+      const t = String(cell || '').trim().toLowerCase();
+      return t.includes('اسم المنتج') || t === 'name' || t === 'الاسم' || t.includes('product name');
+    }),
+  );
+  const effectiveHeaderIdx = headerIdx >= 0 ? headerIdx : 0;
+  const headers = (aoa[effectiveHeaderIdx] || []).map((h) => String(h || '').trim().toLowerCase());
+  const dataRows = aoa.slice(effectiveHeaderIdx + 1);
+
+  const findCol = (matchers: string[], fallbackIdx: number): number => {
+    const found = headers.findIndex((h) => matchers.some((m) => h.includes(m)));
+    return found >= 0 ? found : fallbackIdx;
+  };
+
+  const colMap = {
+    name: findCol(['اسم المنتج', 'الاسم', 'product', 'name'], 0),
+    barcode: findCol(['باركود', 'barcode', 'sku'], 1),
+    price: findCol(['سعر البيع', 'السعر', 'price'], 2),
+    cost: findCol(['التكلفة', 'تكلفة', 'cost'], 3),
+    openingQty: findCol(['الكمية', 'كمية', 'qty', 'quantity', 'الرصيد'], 4),
+    unitName: findCol(['الوحدة', 'وحدة', 'unit'], 5),
+    packName: findCol(['العبوة', 'عبوة', 'pack'], 6),
+    unitFactor: findCol(['معامل', 'factor'], 7),
+    minStock: findCol(['حد الطلب', 'الحد الأدنى', 'min'], 8),
+    expiryDate: findCol(['الانتهاء', 'صلاحية', 'expiry'], 9),
+    categoryName: findCol(['التصنيف', 'الفئة', 'category'], 10),
+    taxKind: findCol(['نوع الضريبة', 'taxkind', 'tax kind'], 11),
+    taxRate: findCol(['نسبة الضريبة', 'taxrate', 'tax rate'], 12),
+    isService: findCol(['خدمي', 'service'], 13),
+  };
+
+  const cellVal = (row: string[], idx: number): string => String(row[idx] ?? '').trim();
+
+  const parsed: ParsedInventoryImportRow[] = [];
+  for (const row of dataRows) {
+    if (!Array.isArray(row) || row.every((c) => !String(c ?? '').trim())) continue;
+    const taxKindRaw = cellVal(row, colMap.taxKind).toLowerCase();
+    let taxKind = 'standard';
+    if (taxKindRaw.includes('معفى') || taxKindRaw === 'exempt') taxKind = 'exempt';
+    else if (taxKindRaw.includes('صفري') || taxKindRaw === 'zero') taxKind = 'zero';
+
+    parsed.push({
+      name: cellVal(row, colMap.name),
+      barcode: normalizeArabicDigits(cellVal(row, colMap.barcode)),
+      price: normalizeArabicDigits(cellVal(row, colMap.price)),
+      cost: normalizeArabicDigits(cellVal(row, colMap.cost)),
+      openingQty: normalizeArabicDigits(cellVal(row, colMap.openingQty)),
+      unitName: cellVal(row, colMap.unitName) || 'حبة',
+      packName: cellVal(row, colMap.packName),
+      unitFactor: normalizeArabicDigits(cellVal(row, colMap.unitFactor)) || '1',
+      minStock: normalizeArabicDigits(cellVal(row, colMap.minStock)),
+      expiryDate: normalizeArabicDigits(cellVal(row, colMap.expiryDate)),
+      categoryName: cellVal(row, colMap.categoryName),
+      taxKind,
+      taxRate: normalizeArabicDigits(cellVal(row, colMap.taxRate)),
+      isService: cellVal(row, colMap.isService),
+    });
+  }
+  return parsed;
 }
 
 // ==================== RTL ARABIC REPORT TABLE PDF ====================
@@ -347,40 +599,162 @@ export async function exportReportTablePDF(options: {
 
 // ==================== RTL ARABIC INVOICE / DOCUMENT PDF ====================
 
-export async function exportInvoicePDF(options: {
+export interface InvoiceFieldLines {
+  isPurchaseDoc: boolean;
+  orgName: string;
+  orgMeta: string;
+  orgTaxLine: string;
+  orgCrLine: string;
+  partySectionLabel: string;
+  partyName: string;
+  partyMeta: string;
+  payMethodLine: string;
+  statusLine: string;
+  extraRefLine: string;
+  hasRealTaxNo: boolean;
+}
+
+/**
+ * Pure helper that builds only actually entered invoice metadata lines.
+ * Empty fields are completely omitted (no placeholder dashes, no fabricated city/phone/address).
+ */
+export function buildInvoiceFieldLines(options: {
   doc: DocRow;
   settings: TenantSettings;
   party?: PartyRow | null;
   lang?: Lang;
-}): Promise<void> {
+}): InvoiceFieldLines {
+  const { doc, settings, party, lang = 'ar' } = options;
+  const isPurchaseDoc = doc.kind === 'purchase' || doc.kind === 'purchase_return' || doc.kind === 'payment';
+
+  const orgName = (settings.commercialName || settings.name || '').trim();
+  const orgCity = (settings.city || '').trim();
+  const orgAddress = (settings.address || '').trim();
+  const orgPhone = (settings.phone || '').trim();
+  const orgMeta = [orgCity, orgAddress, orgPhone ? `هاتف: ${orgPhone}` : ''].filter(Boolean).join(' · ');
+
+  const trimmedTaxNo = (settings.taxNo || '').trim();
+  const hasRealTaxNo = trimmedTaxNo.length >= 9;
+  const orgTaxLine = settings.printShowTaxNo !== false && trimmedTaxNo ? `الرقم الضريبي: ${trimmedTaxNo}` : '';
+
+  const trimmedCrNo = (settings.crNo || '').trim();
+  const orgCrLine = trimmedCrNo ? `السجل التجاري: ${trimmedCrNo}` : '';
+
+  const isVoucherKind = ['receipt', 'payment', 'expense', 'transfer', 'custody_issue', 'custody_return', 'custody_settle'].includes(doc.kind);
+  const enteredPartyName = (party?.name || doc.party_name || '').trim();
+  const partyName = enteredPartyName || '';
+  const partyPhone = (party?.phone || '').trim();
+  const partyCity = (party?.city || '').trim();
+  const partyAddress = (party?.address || '').trim();
+  const partyMeta = [partyPhone, partyCity, partyAddress].filter(Boolean).join(' · ');
+
+  const payMethodLine = doc.pay_method ? `طريقة الدفع: ${labelPayMethod(doc.pay_method)}` : '';
+  const statusLine = `الحالة: ${doc.status === 'voided' || doc.status === 'void' ? 'ملغاة' : doc.status === 'draft' ? 'مسودة' : 'مرحلة'}`;
+  const extraRefLine =
+    isPurchaseDoc && doc.supplier_invoice_no
+      ? `فاتورة المورد: ${doc.supplier_invoice_no}`
+      : doc.due_date
+        ? `الاستحقاق: ${formatDateAr(doc.due_date, lang)}`
+        : '';
+
+  const partySectionLabel =
+    doc.kind === 'receipt'
+      ? 'استلمنا من'
+      : doc.kind === 'payment'
+        ? 'صُرف إلى'
+        : doc.kind === 'expense'
+          ? 'المستفيد / الجهة'
+          : isPurchaseDoc
+            ? 'بيانات المورد'
+            : isVoucherKind
+              ? 'الطرف'
+              : 'بيانات العميل';
+
+  return {
+    isPurchaseDoc,
+    orgName,
+    orgMeta,
+    orgTaxLine,
+    orgCrLine,
+    partySectionLabel,
+    partyName,
+    partyMeta,
+    payMethodLine,
+    statusLine,
+    extraRefLine,
+    hasRealTaxNo,
+  };
+}
+
+export const VOUCHER_DOC_KINDS = new Set([
+  'receipt',
+  'payment',
+  'expense',
+  'transfer',
+  'custody_issue',
+  'custody_return',
+  'custody_settle',
+]);
+
+export function isVoucherDocument(doc: DocRow): boolean {
+  return VOUCHER_DOC_KINDS.has(doc.kind);
+}
+
+function parseDocLines(doc: DocRow): Array<{ name: string; itemName?: string; itemId?: string; note?: string; qty: number; price: number; discount?: number; tax?: number; total?: number }> {
+  try {
+    const parsed = JSON.parse(doc.lines_json || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function escapeHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+async function computeZatcaQrDataUrl(doc: DocRow, settings: TenantSettings, fields: InvoiceFieldLines): Promise<string> {
+  const isTaxSaleDoc = ['sale', 'pos', 'sale_return', 'quote'].includes(doc.kind);
+  const isTaxPurchaseDoc =
+    ['purchase', 'purchase_return'].includes(doc.kind) &&
+    Boolean(settings.taxEnabled) &&
+    Number(doc.tax_amount || 0) > 0 &&
+    fields.hasRealTaxNo;
+  if (settings.printShowQr === false || !(isTaxSaleDoc || isTaxPurchaseDoc) || !fields.hasRealTaxNo) {
+    return '';
+  }
+  const tlv = generateZatcaTlv(
+    fields.orgName,
+    (settings.taxNo || '').trim(),
+    doc.posted_at || doc.created_at || `${doc.date}T12:00:00Z`,
+    Number(doc.total || 0),
+    Number(doc.tax_amount || 0),
+  );
+  return QRCode.toDataURL(tlv, { width: 170, margin: 1 }).catch(() => '');
+}
+
+async function buildInvoicePDFDoc(options: {
+  doc: DocRow;
+  settings: TenantSettings;
+  party?: PartyRow | null;
+  lang?: Lang;
+}): Promise<{ pdf: jsPDF; filename: string; fields: InvoiceFieldLines }> {
   await ensureFontsReady();
   const { doc, settings, party, lang = 'ar' } = options;
   const palette = readPaperPalette();
   const curr = doc.currency || settings.currency || 'SAR';
   const marginX = 68;
   const contentW = 1240 - marginX * 2;
+  const fields = buildInvoiceFieldLines({ doc, settings, party, lang });
+  const lines = parseDocLines(doc);
+  const voucherMode = isVoucherDocument(doc) && lines.length === 0;
 
-  let lines: Array<{ name: string; itemName?: string; itemId?: string; note?: string; qty: number; price: number; discount?: number; tax?: number; total?: number }> = [];
-  try {
-    lines = JSON.parse(doc.lines_json || '[]');
-  } catch {
-    lines = [];
-  }
-
-  let qrDataUrl = '';
-  const hasRealTaxNo = Boolean(settings.taxNo && settings.taxNo.trim().length >= 9);
-  const isTaxSaleDoc = ['sale', 'pos', 'sale_return', 'quote'].includes(doc.kind);
-  const isTaxPurchaseDoc = ['purchase', 'purchase_return'].includes(doc.kind) && Boolean(settings.taxEnabled) && Number(doc.tax_amount || 0) > 0 && hasRealTaxNo;
-  if (settings.printShowQr !== false && (isTaxSaleDoc || isTaxPurchaseDoc) && hasRealTaxNo) {
-    const tlv = generateZatcaTlv(
-      settings.commercialName || settings.name,
-      settings.taxNo.trim(),
-      doc.posted_at || doc.created_at || `${doc.date}T12:00:00Z`,
-      Number(doc.total || 0),
-      Number(doc.tax_amount || 0),
-    );
-    qrDataUrl = await QRCode.toDataURL(tlv, { width: 170, margin: 1 }).catch(() => '');
-  }
+  const qrDataUrl = await computeZatcaQrDataUrl(doc, settings, fields);
 
   const [logoImg, qrImg, stampImg] = await Promise.all([
     settings.logoDataUrl ? loadImageElement(settings.logoDataUrl) : Promise.resolve(null),
@@ -403,16 +777,27 @@ export async function exportInvoicePDF(options: {
 
   const textRightOffset = logoImg ? W - marginX - 98 : W - marginX;
   ctx.textAlign = 'right';
-  ctx.fillStyle = palette.ink;
-  ctx.font = 'bold 30px "IBM Plex Sans Arabic", sans-serif';
-  ctx.fillText(settings.commercialName || settings.name, textRightOffset, y + 4);
+  let orgY = y + 4;
+  if (fields.orgName) {
+    ctx.fillStyle = palette.ink;
+    ctx.font = 'bold 30px "IBM Plex Sans Arabic", sans-serif';
+    ctx.fillText(fields.orgName, textRightOffset, orgY);
+    orgY += 38;
+  }
 
   ctx.fillStyle = palette.muted;
   ctx.font = '400 18px "IBM Plex Sans Arabic", sans-serif';
-  const orgSub = [settings.city, settings.address, settings.phone ? `هاتف: ${settings.phone}` : ''].filter(Boolean).join(' · ');
-  if (orgSub) ctx.fillText(orgSub, textRightOffset, y + 42);
-  if (settings.taxNo) {
-    ctx.fillText(`الرقم الضريبي: ${settings.taxNo}`, textRightOffset, y + 68);
+  if (fields.orgMeta) {
+    ctx.fillText(fields.orgMeta, textRightOffset, orgY);
+    orgY += 26;
+  }
+  if (fields.orgTaxLine) {
+    ctx.fillText(fields.orgTaxLine, textRightOffset, orgY);
+    orgY += 24;
+  }
+  if (fields.orgCrLine) {
+    ctx.fillText(fields.orgCrLine, textRightOffset, orgY);
+    orgY += 24;
   }
 
   // Document Badge Left
@@ -427,174 +812,254 @@ export async function exportInvoicePDF(options: {
   ctx.font = '400 17px "IBM Plex Sans Arabic", sans-serif';
   ctx.fillText(`التاريخ: ${formatDateAr(doc.date, lang)}`, marginX, y + 72);
 
-  y += 112;
+  y = Math.max(orgY + 18, y + (logoImg ? 104 : 108));
 
-  // Party & Payment Info Card
+  // Party & Payment Info Card (dynamically sized — zero empty lines, omits customer if unnamed)
+  const hasPartyName = Boolean(fields.partyName);
+  const hasPartyMeta = Boolean(fields.partyMeta);
+  const hasExtraRef = Boolean(fields.extraRefLine);
+  const cardH = hasPartyName ? (hasPartyMeta || hasExtraRef ? 116 : 90) : hasExtraRef ? 96 : 74;
+
   ctx.fillStyle = palette.soft;
-  ctx.fillRect(marginX, y, contentW, 118);
+  ctx.fillRect(marginX, y, contentW, cardH);
   ctx.strokeStyle = palette.border;
   ctx.lineWidth = 1.5;
-  ctx.strokeRect(marginX, y, contentW, 118);
+  ctx.strokeRect(marginX, y, contentW, cardH);
 
-  ctx.textAlign = 'right';
-  ctx.fillStyle = palette.muted;
-  ctx.font = '600 16px "IBM Plex Sans Arabic", sans-serif';
-  const isPurchaseDoc = doc.kind === 'purchase' || doc.kind === 'purchase_return' || doc.kind === 'payment';
-  ctx.fillText(isPurchaseDoc ? 'بيانات المورد' : 'بيانات العميل / الطرف', W - marginX - 18, y + 14);
-  ctx.fillStyle = palette.ink;
-  ctx.font = 'bold 21px "IBM Plex Sans Arabic", sans-serif';
-  ctx.fillText(party?.name || doc.party_name || (isPurchaseDoc ? 'مورد نقدي' : 'عميل نقدي'), W - marginX - 18, y + 42);
-  ctx.fillStyle = palette.muted;
-  ctx.font = '400 16px "IBM Plex Sans Arabic", sans-serif';
-  const partySub = [party?.phone, party?.city || party?.address].filter(Boolean).join(' · ') || '—';
-  ctx.fillText(partySub, W - marginX - 18, y + 76);
-
-  ctx.textAlign = 'left';
-  ctx.fillStyle = palette.muted;
-  ctx.font = '600 16px "IBM Plex Sans Arabic", sans-serif';
-  ctx.fillText(`طريقة الدفع: ${labelPayMethod(doc.pay_method)}`, marginX + 18, y + 16);
-  ctx.fillText(`الحالة: ${doc.status === 'voided' ? 'ملغاة' : doc.status === 'draft' ? 'مسودة' : 'مرحلة'}`, marginX + 18, y + 48);
-  if (isPurchaseDoc && doc.supplier_invoice_no) {
-    ctx.fillText(`فاتورة المورد: ${doc.supplier_invoice_no}`, marginX + 18, y + 80);
-  } else if (doc.due_date) {
-    ctx.fillText(`الاستحقاق: ${formatDateAr(doc.due_date, lang)}`, marginX + 18, y + 80);
-  }
-
-  y += 140;
-
-  // Items Table
-  const cols = [
-    { label: 'الصنف', w: 470 },
-    { label: 'الكمية', w: 140 },
-    { label: 'السعر', w: 220 },
-    { label: 'الإجمالي', w: contentW - 470 - 140 - 220 },
-  ];
-
-  ctx.fillStyle = palette.brand;
-  ctx.fillRect(marginX, y, contentW, 44);
-  ctx.fillStyle = palette.bg;
-  ctx.font = 'bold 17px "IBM Plex Sans Arabic", sans-serif';
-  ctx.textAlign = 'right';
-  let cx = W - marginX;
-  cols.forEach((col) => {
-    ctx.fillText(col.label, cx - 12, y + 11);
-    cx -= col.w;
-  });
-  y += 44;
-
-  const displayLines = lines.slice(0, 18);
-  displayLines.forEach((line, idx) => {
-    const noteText = (line.note || '').trim();
-    const rowH = noteText ? 62 : 42;
-    ctx.fillStyle = idx % 2 === 0 ? palette.bg : palette.soft;
-    ctx.fillRect(marginX, y, contentW, rowH);
-    ctx.strokeStyle = palette.border;
-    ctx.beginPath();
-    ctx.moveTo(marginX, y + rowH);
-    ctx.lineTo(W - marginX, y + rowH);
-    ctx.stroke();
-
-    const lineTotal = line.total ?? line.qty * line.price;
-    const lineName = (line.name || line.itemName || line.itemId || '').trim() || 'صنف';
-    const vals = [
-      lineName,
-      formatNum(line.qty, 0),
-      formatMoney(line.price, curr, lang),
-      formatMoney(lineTotal, curr, lang),
-    ];
+  if (hasPartyName) {
+    ctx.textAlign = 'right';
+    ctx.fillStyle = palette.muted;
+    ctx.font = '600 16px "IBM Plex Sans Arabic", sans-serif';
+    ctx.fillText(fields.partySectionLabel, W - marginX - 18, y + 14);
     ctx.fillStyle = palette.ink;
-    ctx.font = '500 16px "IBM Plex Sans Arabic", sans-serif';
-    let rx = W - marginX;
-    cols.forEach((col, cIdx) => {
-      ctx.fillText(vals[cIdx], rx - 12, y + 11, col.w - 22);
-      rx -= col.w;
-    });
-    if (noteText) {
-      ctx.fillStyle = palette.brand;
-      ctx.font = '400 13.5px "IBM Plex Sans Arabic", sans-serif';
-      ctx.fillText(noteText, W - marginX - 12, y + 36, cols[0].w - 22);
+    ctx.font = 'bold 21px "IBM Plex Sans Arabic", sans-serif';
+    ctx.fillText(fields.partyName, W - marginX - 18, y + 44);
+    if (hasPartyMeta) {
+      ctx.fillStyle = palette.muted;
+      ctx.font = '400 16px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText(fields.partyMeta, W - marginX - 18, y + 78);
     }
-    y += rowH;
-  });
-
-  if (lines.length === 0) {
-    ctx.fillStyle = palette.muted;
-    ctx.font = '400 17px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText(doc.memo || 'مستند مالي بدون بنود أصناف', W - marginX - 12, y + 14);
-    y += 46;
-  } else if (lines.length > displayLines.length) {
-    ctx.fillStyle = palette.muted;
-    ctx.font = '500 15px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText(`... بالإضافة إلى ${lines.length - displayLines.length} أصناف أخرى`, W - marginX - 12, y + 10);
-    y += 34;
   }
 
-  y += 26;
+  ctx.textAlign = hasPartyName ? 'left' : 'right';
+  const payX = hasPartyName ? marginX + 18 : W - marginX - 18;
+  ctx.fillStyle = palette.muted;
+  ctx.font = '600 16px "IBM Plex Sans Arabic", sans-serif';
+  let metaLineY = y + 16;
+  if (fields.payMethodLine) {
+    ctx.fillText(fields.payMethodLine, payX, metaLineY);
+    metaLineY += 28;
+  }
+  ctx.fillText(fields.statusLine, payX, metaLineY);
+  metaLineY += 28;
+  if (hasExtraRef) {
+    ctx.fillText(fields.extraRefLine, payX, metaLineY);
+  }
 
-  // Totals Box + QR Code
-  if (qrImg) {
-    ctx.drawImage(qrImg, marginX, y, 165, 165);
+  y += cardH + 22;
+
+  if (voucherMode) {
+    // Dedicated Voucher Card (Receipt / Payment / Expense / Transfer / Custody)
+    const vBoxH = 220;
+    ctx.fillStyle = palette.bg;
+    ctx.fillRect(marginX, y, contentW, vBoxH);
+    ctx.strokeStyle = palette.brand;
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(marginX, y, contentW, vBoxH);
+
     ctx.textAlign = 'center';
     ctx.fillStyle = palette.muted;
-    ctx.font = '500 13px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText('رمز الفاتورة الإلكترونية (QR)', marginX + 82, y + 172);
+    ctx.font = '600 18px "IBM Plex Sans Arabic", sans-serif';
+    ctx.fillText('المبلغ', W / 2, y + 26);
+
+    ctx.fillStyle = palette.brand;
+    ctx.font = 'bold 48px "IBM Plex Sans Arabic", sans-serif';
+    ctx.fillText(formatMoney(doc.total, curr, lang), W / 2, y + 60);
+
+    ctx.fillStyle = palette.ink;
+    ctx.font = 'bold 19px "IBM Plex Sans Arabic", sans-serif';
+    const vTafqeet = wrapTextLines(ctx, `المبلغ كتابةً: ${tafqeetArabic(Number(doc.total || 0), curr)}`, contentW - 64);
+    let ty = y + 136;
+    vTafqeet.slice(0, 2).forEach((tl) => {
+      ctx.fillText(tl, W / 2, ty);
+      ty += 28;
+    });
+
+    y += vBoxH + 22;
+
+    const voucherDetails: Array<{ label: string; val: string }> = [];
+    if (fields.partyName) voucherDetails.push({ label: fields.partySectionLabel, val: fields.partyName });
+    if (fields.payMethodLine) voucherDetails.push({ label: 'طريقة الدفع', val: labelPayMethod(doc.pay_method) });
+    if ((doc.memo || '').trim()) voucherDetails.push({ label: 'البيان / الوصف', val: (doc.memo || '').trim() });
+    if (Number(doc.tax_amount || 0) > 0) {
+      voucherDetails.push({ label: 'الضريبة', val: formatMoney(doc.tax_amount, curr, lang) });
+    }
+    voucherDetails.forEach((row, idx) => {
+      const rh = 48;
+      ctx.fillStyle = idx % 2 === 0 ? palette.soft : palette.bg;
+      ctx.fillRect(marginX, y, contentW, rh);
+      ctx.strokeStyle = palette.border;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(marginX, y, contentW, rh);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = palette.muted;
+      ctx.font = '600 17px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText(row.label, W - marginX - 18, y + 12);
+      ctx.fillStyle = palette.ink;
+      ctx.font = 'bold 18px "IBM Plex Sans Arabic", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(row.val, marginX + 18, y + 12, contentW - 260);
+      y += rh;
+    });
+
+    y += 40;
+    // Signature boxes for vouchers
+    const sigW = (contentW - 60) / 2;
+    ctx.strokeStyle = palette.border;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(W - marginX - sigW, y, sigW, 110);
+    ctx.strokeRect(marginX, y, sigW, 110);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = palette.muted;
+    ctx.font = '600 16px "IBM Plex Sans Arabic", sans-serif';
+    ctx.fillText('توقيع المستلم', marginX + sigW / 2, y + 16);
+    ctx.fillText('توقيع المحاسب / المعتمد', W - marginX - sigW / 2, y + 16);
+    y += 130;
+  } else {
+    // Items Table
+    const cols = [
+      { label: 'الصنف', w: 470 },
+      { label: 'الكمية', w: 140 },
+      { label: 'السعر', w: 220 },
+      { label: 'الإجمالي', w: contentW - 470 - 140 - 220 },
+    ];
+
+    ctx.fillStyle = palette.brand;
+    ctx.fillRect(marginX, y, contentW, 44);
+    ctx.fillStyle = palette.bg;
+    ctx.font = 'bold 17px "IBM Plex Sans Arabic", sans-serif';
+    ctx.textAlign = 'right';
+    let cx = W - marginX;
+    cols.forEach((col) => {
+      ctx.fillText(col.label, cx - 12, y + 11);
+      cx -= col.w;
+    });
+    y += 44;
+
+    const displayLines = lines.slice(0, 18);
+    displayLines.forEach((line, idx) => {
+      const noteText = (line.note || '').trim();
+      const rowH = noteText ? 62 : 42;
+      ctx.fillStyle = idx % 2 === 0 ? palette.bg : palette.soft;
+      ctx.fillRect(marginX, y, contentW, rowH);
+      ctx.strokeStyle = palette.border;
+      ctx.beginPath();
+      ctx.moveTo(marginX, y + rowH);
+      ctx.lineTo(W - marginX, y + rowH);
+      ctx.stroke();
+
+      const lineTotal = line.total ?? line.qty * line.price;
+      const lineName = (line.name || line.itemName || line.itemId || '').trim() || 'صنف';
+      const vals = [
+        lineName,
+        formatNum(line.qty, 0),
+        formatMoney(line.price, curr, lang),
+        formatMoney(lineTotal, curr, lang),
+      ];
+      ctx.fillStyle = palette.ink;
+      ctx.font = '500 16px "IBM Plex Sans Arabic", sans-serif';
+      let rx = W - marginX;
+      cols.forEach((col, cIdx) => {
+        ctx.fillText(vals[cIdx], rx - 12, y + 11, col.w - 22);
+        rx -= col.w;
+      });
+      if (noteText) {
+        ctx.fillStyle = palette.brand;
+        ctx.font = '400 13.5px "IBM Plex Sans Arabic", sans-serif';
+        ctx.fillText(noteText, W - marginX - 12, y + 36, cols[0].w - 22);
+      }
+      y += rowH;
+    });
+
+    if (lines.length === 0) {
+      ctx.fillStyle = palette.muted;
+      ctx.font = '400 17px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText(doc.memo || '—', W - marginX - 12, y + 14);
+      y += 46;
+    } else if (lines.length > displayLines.length) {
+      ctx.fillStyle = palette.muted;
+      ctx.font = '500 15px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText(`... بالإضافة إلى ${lines.length - displayLines.length} أصناف أخرى`, W - marginX - 12, y + 10);
+      y += 34;
+    }
+
+    y += 26;
+
+    // Totals Box + QR Code
+    if (qrImg) {
+      ctx.drawImage(qrImg, marginX, y, 165, 165);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = palette.muted;
+      ctx.font = '500 13px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText('رمز الفاتورة الإلكترونية (QR)', marginX + 82, y + 172);
+    }
+
+    const totW = 540;
+    const totX = W - marginX - totW;
+    const invDiscount = Number(doc.discount_amount || 0);
+    const discLabel =
+      doc.discount_type === 'percent' && Number(doc.discount_value || 0) > 0
+        ? `الخصم (${formatNum(doc.discount_value || 0, 2)}%)`
+        : 'الخصم';
+    const summaryRows =
+      invDiscount > 0
+        ? [
+            { label: 'المجموع قبل الخصم', val: formatMoney(Number(doc.sub_total || 0) + invDiscount, curr, lang), bold: false },
+            { label: discLabel, val: `-${formatMoney(invDiscount, curr, lang)}`, bold: false },
+            { label: 'الصافي بعد الخصم', val: formatMoney(doc.sub_total, curr, lang), bold: false },
+            { label: `الضريبة (${formatNum(doc.tax_rate || 0, 0)}%)`, val: formatMoney(doc.tax_amount, curr, lang), bold: false },
+            { label: 'الإجمالي النهائي', val: formatMoney(doc.total, curr, lang), bold: true },
+            { label: 'المدفوع', val: formatMoney(doc.paid, curr, lang), bold: false },
+            { label: 'المتبقي', val: formatMoney(doc.remaining, curr, lang), bold: true },
+          ]
+        : [
+            { label: 'المجموع الفرعي', val: formatMoney(doc.sub_total, curr, lang), bold: false },
+            { label: `الضريبة (${formatNum(doc.tax_rate || 0, 0)}%)`, val: formatMoney(doc.tax_amount, curr, lang), bold: false },
+            { label: 'الإجمالي النهائي', val: formatMoney(doc.total, curr, lang), bold: true },
+            { label: 'المدفوع', val: formatMoney(doc.paid, curr, lang), bold: false },
+            { label: 'المتبقي', val: formatMoney(doc.remaining, curr, lang), bold: true },
+          ];
+
+    summaryRows.forEach((r, idx) => {
+      const ry = y + idx * 38;
+      ctx.fillStyle = r.bold ? palette.soft : palette.bg;
+      ctx.fillRect(totX, ry, totW, 38);
+      ctx.strokeStyle = palette.border;
+      ctx.strokeRect(totX, ry, totW, 38);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = r.bold ? palette.ink : palette.muted;
+      ctx.font = r.bold ? 'bold 18px "IBM Plex Sans Arabic", sans-serif' : '500 16px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText(r.label, totX + totW - 14, ry + 9);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = r.bold ? palette.brand : palette.ink;
+      ctx.fillText(r.val, totX + 14, ry + 9);
+    });
+
+    y += Math.max(210, summaryRows.length * 38 + 20);
+
+    // Tafqeet
+    ctx.textAlign = 'right';
+    ctx.fillStyle = palette.ink;
+    ctx.font = 'bold 17px "IBM Plex Sans Arabic", sans-serif';
+    const tafqeetLines = wrapTextLines(ctx, `المبلغ كتابةً: ${tafqeetArabic(Number(doc.total || 0), curr)}`, contentW);
+    tafqeetLines.forEach((tl) => {
+      ctx.fillText(tl, W - marginX, y);
+      y += 28;
+    });
   }
 
-  const totW = 540;
-  const totX = W - marginX - totW;
-  const invDiscount = Number(doc.discount_amount || 0);
-  const discLabel =
-    doc.discount_type === 'percent' && Number(doc.discount_value || 0) > 0
-      ? `الخصم (${formatNum(doc.discount_value || 0, 2)}%)`
-      : 'الخصم';
-  const summaryRows =
-    invDiscount > 0
-      ? [
-          { label: 'المجموع قبل الخصم', val: formatMoney(Number(doc.sub_total || 0) + invDiscount, curr, lang), bold: false },
-          { label: discLabel, val: `-${formatMoney(invDiscount, curr, lang)}`, bold: false },
-          { label: 'الصافي بعد الخصم', val: formatMoney(doc.sub_total, curr, lang), bold: false },
-          { label: `الضريبة (${formatNum(doc.tax_rate || 0, 0)}%)`, val: formatMoney(doc.tax_amount, curr, lang), bold: false },
-          { label: 'الإجمالي النهائي', val: formatMoney(doc.total, curr, lang), bold: true },
-          { label: 'المدفوع', val: formatMoney(doc.paid, curr, lang), bold: false },
-          { label: 'المتبقي', val: formatMoney(doc.remaining, curr, lang), bold: true },
-        ]
-      : [
-          { label: 'المجموع الفرعي', val: formatMoney(doc.sub_total, curr, lang), bold: false },
-          { label: `الضريبة (${formatNum(doc.tax_rate || 0, 0)}%)`, val: formatMoney(doc.tax_amount, curr, lang), bold: false },
-          { label: 'الإجمالي النهائي', val: formatMoney(doc.total, curr, lang), bold: true },
-          { label: 'المدفوع', val: formatMoney(doc.paid, curr, lang), bold: false },
-          { label: 'المتبقي', val: formatMoney(doc.remaining, curr, lang), bold: true },
-        ];
-
-  summaryRows.forEach((r, idx) => {
-    const ry = y + idx * 38;
-    ctx.fillStyle = r.bold ? palette.soft : palette.bg;
-    ctx.fillRect(totX, ry, totW, 38);
-    ctx.strokeStyle = palette.border;
-    ctx.strokeRect(totX, ry, totW, 38);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = r.bold ? palette.ink : palette.muted;
-    ctx.font = r.bold ? 'bold 18px "IBM Plex Sans Arabic", sans-serif' : '500 16px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText(r.label, totX + totW - 14, ry + 9);
-    ctx.textAlign = 'left';
-    ctx.fillStyle = r.bold ? palette.brand : palette.ink;
-    ctx.fillText(r.val, totX + 14, ry + 9);
-  });
-
-  y += Math.max(210, summaryRows.length * 38 + 20);
-
-  // Tafqeet & Notes
-  ctx.textAlign = 'right';
-  ctx.fillStyle = palette.ink;
-  ctx.font = 'bold 17px "IBM Plex Sans Arabic", sans-serif';
-  const tafqeetLines = wrapTextLines(ctx, `المبلغ كتابةً: ${tafqeetArabic(Number(doc.total || 0), curr)}`, contentW);
-  tafqeetLines.forEach((tl) => {
-    ctx.fillText(tl, W - marginX, y);
-    y += 28;
-  });
-
   const hasBankInfo = Boolean(settings.bankName || settings.bankAccountName || settings.bankAccountNo || settings.bankIban);
-  if (hasBankInfo) {
+  if (hasBankInfo && !voucherMode) {
     y += 16;
     const bankLines: string[] = [];
     if (settings.bankName || settings.bankAccountName) {
@@ -628,11 +1093,11 @@ export async function exportInvoicePDF(options: {
   }
 
   const footerText = settings.printNotes || settings.footer || '';
-  if (doc.memo || footerText) {
+  if ((!voucherMode && doc.memo) || footerText) {
     y += 10;
     ctx.fillStyle = palette.muted;
     ctx.font = '400 16px "IBM Plex Sans Arabic", sans-serif';
-    const noteLines = wrapTextLines(ctx, doc.memo || footerText, contentW);
+    const noteLines = wrapTextLines(ctx, (!voucherMode && doc.memo) ? doc.memo : footerText, contentW);
     noteLines.slice(0, 3).forEach((nl) => {
       ctx.fillText(nl, W - marginX, y);
       y += 24;
@@ -643,5 +1108,321 @@ export async function exportInvoicePDF(options: {
   const signY = Math.min(1480, Math.max(y + 24, 1340));
   if (stampImg) ctx.drawImage(stampImg, W - marginX - 150, signY, 130, 130);
 
-  saveCanvasPagesAsPdf([page.canvas], `ORVEX_${doc.code}.pdf`);
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageW = pdf.internal.pageSize.getWidth();
+  const pageH = pdf.internal.pageSize.getHeight();
+  const imgData = page.canvas.toDataURL('image/png');
+  pdf.addImage(imgData, 'PNG', 0, 0, pageW, pageH, undefined, 'FAST');
+  const filename = sanitizePdfFilename(`ORVEX_${doc.code}.pdf`);
+  return { pdf, filename, fields };
 }
+
+/**
+ * Generates clean, self-contained, XSS-safe RTL A4 HTML for printing any invoice or voucher.
+ * Only renders fields that were actually entered (no empty rows, no fabricated defaults).
+ */
+export function buildInvoiceHtml(options: {
+  doc: DocRow;
+  settings: TenantSettings;
+  party?: PartyRow | null;
+  lang?: Lang;
+  qrDataUrl?: string;
+}): string {
+  const { doc, settings, party, lang = 'ar', qrDataUrl = '' } = options;
+  const curr = doc.currency || settings.currency || 'SAR';
+  const fields = buildInvoiceFieldLines({ doc, settings, party, lang });
+  const lines = parseDocLines(doc);
+  const voucherMode = isVoucherDocument(doc) && lines.length === 0;
+  const kindTitle = labelKind(doc.kind, lang);
+  const hasBankInfo = Boolean(settings.bankName || settings.bankAccountName || settings.bankAccountNo || settings.bankIban);
+  const footerText = (settings.printNotes || settings.footer || '').trim();
+
+  const logoBlock = settings.logoDataUrl
+    ? `<img src="${escapeHtml(settings.logoDataUrl)}" alt="" style="width:68px;height:68px;object-fit:contain;border-radius:8px;flex-shrink:0;" />`
+    : '';
+
+  const stampBlock = settings.stampDataUrl
+    ? `<div style="margin-top:24px;text-align:left;"><img src="${escapeHtml(settings.stampDataUrl)}" alt="" style="width:110px;height:110px;object-fit:contain;" /></div>`
+    : '';
+
+  const orgMetaBlock = [fields.orgMeta, fields.orgTaxLine, fields.orgCrLine]
+    .filter(Boolean)
+    .map((line) => `<div style="font-size:12px;color:#555;margin-top:2px;">${escapeHtml(line)}</div>`)
+    .join('');
+
+  const partyBlock = fields.partyName
+    ? `<div>
+        <div style="font-size:11px;color:#666;font-weight:600;">${escapeHtml(fields.partySectionLabel)}</div>
+        <div style="font-size:15px;font-weight:700;color:#111;margin-top:2px;">${escapeHtml(fields.partyName)}</div>
+        ${fields.partyMeta ? `<div style="font-size:12px;color:#555;margin-top:2px;">${escapeHtml(fields.partyMeta)}</div>` : ''}
+      </div>`
+    : '';
+
+  const payMetaLines = [fields.payMethodLine, fields.statusLine, fields.extraRefLine]
+    .filter(Boolean)
+    .map((line) => `<div style="font-size:12px;color:#444;font-weight:600;margin-bottom:2px;">${escapeHtml(line)}</div>`)
+    .join('');
+
+  const bodySection = voucherMode
+    ? `
+      <div style="border:2px solid #0f766e;border-radius:10px;padding:24px 16px;text-align:center;margin:20px 0;background:#f8fafc;">
+        <div style="font-size:13px;color:#555;font-weight:600;">المبلغ</div>
+        <div style="font-size:32px;font-weight:800;color:#0f766e;margin:6px 0;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(doc.total, curr, lang))}</div>
+        <div style="font-size:14px;font-weight:700;color:#111;">المبلغ كتابةً: ${escapeHtml(tafqeetArabic(Number(doc.total || 0), curr))}</div>
+      </div>
+      <table style="width:100%;border-collapse:collapse;margin-bottom:20px;font-size:13px;">
+        <tbody>
+          ${fields.partyName ? `<tr><th style="text-align:right;padding:10px;border:1px solid #d1d5db;background:#f3f4f6;width:30%;">${escapeHtml(fields.partySectionLabel)}</th><td style="padding:10px;border:1px solid #d1d5db;font-weight:700;">${escapeHtml(fields.partyName)}</td></tr>` : ''}
+          ${fields.payMethodLine ? `<tr><th style="text-align:right;padding:10px;border:1px solid #d1d5db;background:#f3f4f6;">طريقة الدفع</th><td style="padding:10px;border:1px solid #d1d5db;">${escapeHtml(labelPayMethod(doc.pay_method))}</td></tr>` : ''}
+          ${(doc.memo || '').trim() ? `<tr><th style="text-align:right;padding:10px;border:1px solid #d1d5db;background:#f3f4f6;">البيان / الوصف</th><td style="padding:10px;border:1px solid #d1d5db;">${escapeHtml((doc.memo || '').trim())}</td></tr>` : ''}
+          ${Number(doc.tax_amount || 0) > 0 ? `<tr><th style="text-align:right;padding:10px;border:1px solid #d1d5db;background:#f3f4f6;">الضريبة</th><td style="padding:10px;border:1px solid #d1d5db;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(doc.tax_amount, curr, lang))}</td></tr>` : ''}
+        </tbody>
+      </table>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:32px;">
+        <div style="border:1px solid #d1d5db;border-radius:8px;padding:14px;min-height:86px;text-align:center;font-size:12px;color:#555;font-weight:600;">توقيع المحاسب / المعتمد</div>
+        <div style="border:1px solid #d1d5db;border-radius:8px;padding:14px;min-height:86px;text-align:center;font-size:12px;color:#555;font-weight:600;">توقيع المستلم</div>
+      </div>
+    `
+    : `
+      <table style="width:100%;border-collapse:collapse;margin:18px 0;font-size:12.5px;">
+        <thead>
+          <tr style="background:#0f766e;color:#fff;">
+            <th style="text-align:right;padding:9px 10px;border:1px solid #0f766e;">الصنف</th>
+            <th style="text-align:center;padding:9px 8px;border:1px solid #0f766e;width:72px;">الكمية</th>
+            <th style="text-align:left;padding:9px 10px;border:1px solid #0f766e;width:110px;">السعر</th>
+            <th style="text-align:left;padding:9px 10px;border:1px solid #0f766e;width:120px;">الإجمالي</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${
+            lines.length > 0
+              ? lines
+                  .map((l, idx) => {
+                    const lineName = (l.name || l.itemName || l.itemId || '').trim() || 'صنف';
+                    const lineNote = (l.note || '').trim();
+                    const lineTotal = l.total ?? l.qty * l.price;
+                    return `<tr style="background:${idx % 2 === 0 ? '#fff' : '#f9fafb'};">
+                      <td style="padding:8px 10px;border:1px solid #e5e7eb;">
+                        <div style="font-weight:600;">${escapeHtml(lineName)}</div>
+                        ${lineNote ? `<div style="font-size:11px;color:#0f766e;margin-top:2px;">${escapeHtml(lineNote)}</div>` : ''}
+                      </td>
+                      <td style="padding:8px;border:1px solid #e5e7eb;text-align:center;font-variant-numeric:tabular-nums;">${escapeHtml(formatNum(l.qty, 0))}</td>
+                      <td style="padding:8px 10px;border:1px solid #e5e7eb;text-align:left;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(l.price, curr, lang))}</td>
+                      <td style="padding:8px 10px;border:1px solid #e5e7eb;text-align:left;font-weight:700;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(lineTotal, curr, lang))}</td>
+                    </tr>`;
+                  })
+                  .join('')
+              : `<tr><td colspan="4" style="padding:12px;border:1px solid #e5e7eb;color:#666;">${escapeHtml((doc.memo || '').trim() || '—')}</td></tr>`
+          }
+        </tbody>
+      </table>
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:20px;margin-top:16px;">
+        <div style="flex:1;">
+          ${
+            qrDataUrl
+              ? `<div style="display:inline-block;text-align:center;">
+                  <img src="${escapeHtml(qrDataUrl)}" alt="ZATCA QR" style="width:128px;height:128px;border:1px solid #e5e7eb;padding:4px;border-radius:6px;" />
+                  <div style="font-size:10.5px;color:#555;margin-top:4px;">رمز الفاتورة الإلكترونية (QR)</div>
+                </div>`
+              : ''
+          }
+        </div>
+        <table style="width:280px;border-collapse:collapse;font-size:13px;">
+          <tbody>
+            ${
+              Number(doc.discount_amount || 0) > 0
+                ? `<tr><td style="padding:6px 10px;border:1px solid #d1d5db;color:#555;">المجموع قبل الخصم</td><td style="padding:6px 10px;border:1px solid #d1d5db;text-align:left;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(Number(doc.sub_total || 0) + Number(doc.discount_amount || 0), curr, lang))}</td></tr>
+                   <tr><td style="padding:6px 10px;border:1px solid #d1d5db;color:#555;">الخصم</td><td style="padding:6px 10px;border:1px solid #d1d5db;text-align:left;font-variant-numeric:tabular-nums;">-${escapeHtml(formatMoney(doc.discount_amount || 0, curr, lang))}</td></tr>`
+                : ''
+            }
+            <tr><td style="padding:6px 10px;border:1px solid #d1d5db;color:#555;">المجموع الفرعي</td><td style="padding:6px 10px;border:1px solid #d1d5db;text-align:left;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(doc.sub_total, curr, lang))}</td></tr>
+            <tr><td style="padding:6px 10px;border:1px solid #d1d5db;color:#555;">الضريبة (${escapeHtml(formatNum(doc.tax_rate || 0, 0))}%)</td><td style="padding:6px 10px;border:1px solid #d1d5db;text-align:left;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(doc.tax_amount, curr, lang))}</td></tr>
+            <tr style="background:#f0fdfa;font-weight:800;"><td style="padding:8px 10px;border:1px solid #0f766e;color:#111;">الإجمالي النهائي</td><td style="padding:8px 10px;border:1px solid #0f766e;text-align:left;color:#0f766e;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(doc.total, curr, lang))}</td></tr>
+            <tr><td style="padding:6px 10px;border:1px solid #d1d5db;color:#555;">المدفوع</td><td style="padding:6px 10px;border:1px solid #d1d5db;text-align:left;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(doc.paid, curr, lang))}</td></tr>
+            <tr style="background:#f9fafb;font-weight:700;"><td style="padding:6px 10px;border:1px solid #d1d5db;color:#111;">المتبقي</td><td style="padding:6px 10px;border:1px solid #d1d5db;text-align:left;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(doc.remaining, curr, lang))}</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div style="margin-top:14px;font-size:13px;font-weight:700;color:#111;">المبلغ كتابةً: ${escapeHtml(tafqeetArabic(Number(doc.total || 0), curr))}</div>
+      ${
+        hasBankInfo
+          ? `<div style="margin-top:14px;padding:10px 14px;border:1px solid #d1d5db;border-radius:8px;background:#f9fafb;font-size:12px;">
+              <div style="font-weight:700;color:#0f766e;margin-bottom:4px;">بيانات التحويل البنكي</div>
+              ${settings.bankName ? `<div>البنك: ${escapeHtml(settings.bankName)}</div>` : ''}
+              ${settings.bankAccountName ? `<div>المستفيد: ${escapeHtml(settings.bankAccountName)}</div>` : ''}
+              ${settings.bankAccountNo ? `<div>رقم الحساب: ${escapeHtml(settings.bankAccountNo)}</div>` : ''}
+              ${settings.bankIban ? `<div>الآيبان (IBAN): ${escapeHtml(settings.bankIban)}</div>` : ''}
+            </div>`
+          : ''
+      }
+      ${(doc.memo || '').trim() ? `<div style="margin-top:12px;font-size:12px;color:#444;">ملاحظات: ${escapeHtml((doc.memo || '').trim())}</div>` : ''}
+    `;
+
+  return `<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(kindTitle)} #${escapeHtml(doc.code)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 12mm; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: "IBM Plex Sans Arabic", "Tajawal", system-ui, -apple-system, sans-serif;
+      color: #111;
+      background: #fff;
+      margin: 0;
+      padding: 0;
+      direction: rtl;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .sheet { max-width: 780px; margin: 0 auto; padding: 8px 4px; }
+    .top-bar { height: 6px; background: #0f766e; border-radius: 3px; margin-bottom: 16px; }
+  </style>
+</head>
+<body>
+  <div class="sheet">
+    <div class="top-bar"></div>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:18px;">
+      <div style="display:flex;align-items:flex-start;gap:12px;">
+        ${logoBlock}
+        <div>
+          ${fields.orgName ? `<div style="font-size:20px;font-weight:800;color:#111;">${escapeHtml(fields.orgName)}</div>` : ''}
+          ${orgMetaBlock}
+        </div>
+      </div>
+      <div style="text-align:left;">
+        <div style="font-size:18px;font-weight:800;color:#0f766e;">${escapeHtml(kindTitle)}</div>
+        <div style="font-size:14px;font-weight:700;color:#111;font-variant-numeric:tabular-nums;">#${escapeHtml(doc.code)}</div>
+        <div style="font-size:12px;color:#555;margin-top:2px;">التاريخ: ${escapeHtml(formatDateAr(doc.date, lang))}</div>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;background:#f9fafb;border:1px solid #d1d5db;border-radius:8px;padding:12px 14px;">
+      ${partyBlock}
+      <div style="text-align:${fields.partyName ? 'left' : 'right'};">${payMetaLines}</div>
+    </div>
+    ${bodySection}
+    ${stampBlock}
+    ${footerText ? `<div style="margin-top:20px;padding-top:10px;border-top:1px solid #e5e7eb;font-size:11.5px;color:#555;text-align:center;">${escapeHtml(footerText)}</div>` : ''}
+  </div>
+</body>
+</html>`;
+}
+
+/**
+ * Prints an invoice or voucher cleanly inside a hidden isolated iframe (zero app chrome).
+ * Works across mobile Chrome, desktop, and embedded frames. Falls back to window.print() if blocked.
+ */
+export async function printInvoiceHtml(options: {
+  doc: DocRow;
+  settings: TenantSettings;
+  party?: PartyRow | null;
+  lang?: Lang;
+}): Promise<boolean> {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return false;
+  const fields = buildInvoiceFieldLines(options);
+  const qrDataUrl = await computeZatcaQrDataUrl(options.doc, options.settings, fields);
+  const html = buildInvoiceHtml({ ...options, qrDataUrl });
+
+  return new Promise<boolean>((resolve) => {
+    try {
+      const iframe = document.createElement('iframe');
+      iframe.setAttribute('aria-hidden', 'true');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '0';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      iframe.style.opacity = '0';
+      iframe.style.pointerEvents = 'none';
+
+      let finished = false;
+      const cleanup = (ok: boolean) => {
+        if (finished) return;
+        finished = true;
+        setTimeout(() => {
+          iframe.parentNode?.removeChild(iframe);
+        }, 1200);
+        resolve(ok);
+      };
+
+      iframe.onload = () => {
+        try {
+          const win = iframe.contentWindow;
+          if (!win) {
+            window.print();
+            cleanup(false);
+            return;
+          }
+          setTimeout(() => {
+            try {
+              win.focus();
+              win.print();
+              cleanup(true);
+            } catch {
+              try {
+                window.print();
+              } catch {
+                // Ignore blocked print
+              }
+              cleanup(false);
+            }
+          }, 180);
+        } catch {
+          cleanup(false);
+        }
+      };
+
+      document.body.appendChild(iframe);
+      iframe.srcdoc = html;
+      setTimeout(() => cleanup(false), 6000);
+    } catch {
+      try {
+        window.print();
+      } catch {
+        // Ignore
+      }
+      resolve(false);
+    }
+  });
+}
+
+export async function buildInvoicePdfBlob(options: {
+  doc: DocRow;
+  settings: TenantSettings;
+  party?: PartyRow | null;
+  lang?: Lang;
+}): Promise<{ blob: Blob; filename: string; fields: InvoiceFieldLines }> {
+  const { pdf, filename, fields } = await buildInvoicePDFDoc(options);
+  return { blob: pdf.output('blob'), filename, fields };
+}
+
+export async function exportInvoicePDF(options: {
+  doc: DocRow;
+  settings: TenantSettings;
+  party?: PartyRow | null;
+  lang?: Lang;
+}): Promise<string> {
+  const { pdf, filename } = await buildInvoicePDFDoc(options);
+  pdf.save(filename);
+  return filename;
+}
+
+export async function shareInvoicePDF(options: {
+  doc: DocRow;
+  settings: TenantSettings;
+  party?: PartyRow | null;
+  lang?: Lang;
+}): Promise<SharePdfResult> {
+  const { doc, lang = 'ar' } = options;
+  const { blob, filename, fields } = await buildInvoicePdfBlob(options);
+  const kindTitle = labelKind(doc.kind, lang);
+  const title = `${kindTitle} #${doc.code}`;
+  const textParts = [fields.orgName, title, fields.partyName].filter(Boolean);
+  return sharePdfBlobOrDownload(blob, filename, {
+    title,
+    text: textParts.join(' — '),
+  });
+}
+

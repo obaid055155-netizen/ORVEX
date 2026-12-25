@@ -578,7 +578,7 @@ export function RecurringTransactionsView({ ctx }: { ctx: AppCtx }) {
                   {kind === 'purchase' ? 'المورد' : 'العميل'}
                 </span>
                 <select value={partyId} onChange={(e) => setPartyId(e.target.value)} className={inputCls}>
-                  <option value="">{kind === 'purchase' ? 'مورد نقدي' : 'عميل نقدي'}</option>
+                  <option value="">{kind === 'purchase' ? 'مورد نقدي' : 'بدون عميل'}</option>
                   {partyOptions.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}

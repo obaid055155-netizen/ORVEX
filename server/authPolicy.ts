@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { canPerm, db } from './db.js';
-import { DEFAULT_ROLE_PERMS, isOwnerOnlyScreen } from '../src/shared/catalog.js';
+import { DEFAULT_ROLE_PERMS, isDeveloperOnlyScreen, isOwnerOnlyScreen } from '../src/shared/catalog.js';
 import type { PermissionAction, PermissionMap, RoleKey, UserSession } from '../src/shared/types.js';
 
 export function hashToken(token: string): string {
@@ -14,6 +14,7 @@ export function sanitizePermsInput(
   raw: PermissionMap,
   allowWildcard = false,
   stripOwnerOnly = false,
+  stripDeveloperOnly = true,
 ): PermissionMap {
   const clean: PermissionMap = {};
   if (allowWildcard && raw?.['*']?.includes('*' as never)) {
@@ -22,6 +23,7 @@ export function sanitizePermsInput(
   for (const [code, acts] of Object.entries(raw || {})) {
     if (code === '*' || !/^ORV-\d{3}$/.test(code) || !Array.isArray(acts)) continue;
     if (stripOwnerOnly && isOwnerOnlyScreen(code)) continue;
+    if (stripDeveloperOnly && isDeveloperOnlyScreen(code)) continue;
     const valid = acts.filter((a): a is PermissionAction => SANITIZED_ACTIONS.has(a as PermissionAction));
     if (valid.length > 0) clean[code] = Array.from(new Set(valid));
   }
@@ -41,7 +43,7 @@ export function resolveEffectivePerms(
     try {
       const parsed = JSON.parse(userPermsJson) as PermissionMap;
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return { perms: sanitizePermsInput(parsed, roleKey === 'owner', stripOwnerOnly), hasCustomPerms: true };
+        return { perms: sanitizePermsInput(parsed, roleKey === 'owner', stripOwnerOnly, true), hasCustomPerms: true };
       }
     } catch {
       // fall through to role defaults
@@ -51,14 +53,14 @@ export function resolveEffectivePerms(
     try {
       const parsed = JSON.parse(rolePermsJson) as PermissionMap;
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return { perms: stripOwnerOnly ? sanitizePermsInput(parsed, false, true) : parsed, hasCustomPerms: false };
+        return { perms: sanitizePermsInput(parsed, false, stripOwnerOnly, true), hasCustomPerms: false };
       }
     } catch {
       // fall through to catalog defaults
     }
   }
   const fallback = DEFAULT_ROLE_PERMS[roleKey]?.perms || {};
-  return { perms: stripOwnerOnly ? sanitizePermsInput(fallback, false, true) : fallback, hasCustomPerms: false };
+  return { perms: sanitizePermsInput(fallback, false, stripOwnerOnly, true), hasCustomPerms: false };
 }
 
 export function isFieldRepUser(u: Pick<UserSession, 'roleKey' | 'repId' | 'isIndependent'>): boolean {
@@ -397,6 +399,7 @@ export const DOC_POST_PERM_MAP: Record<string, [string, PermissionAction]> = {
   asset_disposal: ['ORV-128', 'post'],
   installment_payment: ['ORV-122', 'post'],
   shift_close: ['ORV-131', 'post'],
+  opening_stock: ['ORV-043', 'add'],
   manual_journal: ['ORV-089', 'post'],
   period_close: ['ORV-097', 'approve'],
 };
@@ -419,7 +422,6 @@ export function canUserViewCost(u: Pick<UserSession, 'roleKey' | 'perms'>): bool
     u.roleKey === 'owner' ||
     canPerm(u.perms, 'ORV-036', 'view') ||
     canPerm(u.perms, 'ORV-037', 'add') ||
-    canPerm(u.perms, 'ORV-043', 'edit') ||
     canPerm(u.perms, 'ORV-046', 'view') ||
     canPerm(u.perms, 'ORV-087', 'view') ||
     canPerm(u.perms, 'ORV-093', 'view') ||

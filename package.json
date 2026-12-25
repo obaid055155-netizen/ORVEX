@@ -12,9 +12,14 @@
     "lint": "tsc --noEmit",
     "test": "tsx tests/run-all.ts",
     "test:watch": "tsx watch tests/run-all.ts",
-    "check": "npm run lint && npm test"
+    "check": "npm run lint && npm test",
+    "create-platform-admin": "tsx scripts/create-platform-admin.ts",
+    "verify:litestream": "tsx tests/verify-litestream-restore.ts"
   },
   "dependencies": {
+    "@capacitor/core": "^9.2.1",
+    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/share": "^9.0.3",
     "@fontsource/cairo": "^5.3.1",
     "@fontsource/ibm-plex-sans-arabic": "^5.3.1",
     "@google/genai": "^2.4.0",

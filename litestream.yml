@@ -1,0 +1,26 @@
+# Litestream v0.5.x configuration for ORVEX SQLite continuous replication.
+# Storage credentials and bucket coordinates MUST come from environment variables only.
+
+# Local Prometheus metrics endpoint for monitoring lag & replication failures
+addr: "127.0.0.1:9095"
+
+# Periodic full snapshot & retention window (7 days = 168h)
+snapshot:
+  interval: 24h
+  retention: 168h
+
+# Credentials injected strictly via environment variables
+access-key-id: ${LITESTREAM_ACCESS_KEY_ID}
+secret-access-key: ${LITESTREAM_SECRET_ACCESS_KEY}
+
+dbs:
+  - path: ${ORVEX_DB_PATH}
+    replica:
+      type: s3
+      bucket: ${LITESTREAM_BUCKET}
+      path: orvex/orvex.db
+      endpoint: ${LITESTREAM_ENDPOINT}
+      region: auto
+      force-path-style: true
+      # RPO (max data loss window on sudden server crash) = up to ~5 seconds
+      sync-interval: 5s

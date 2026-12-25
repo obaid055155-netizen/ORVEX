@@ -240,6 +240,29 @@ export function validateDocAmountsAndLines(input: PostDocInput): void {
       }
     }
   }
+  if (input.kind === 'opening_stock') {
+    if (!Array.isArray(input.lines) || input.lines.length === 0) {
+      throw new Error('يجب تحديد صنف واحد على الأقل في الرصيد الافتتاحي للمخزون.');
+    }
+    for (const l of input.lines) {
+      const qty = Number(l.qty);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        throw new Error('كمية الرصيد الافتتاحي يجب أن تكون أكبر من صفر.');
+      }
+      if (l.unitFactor !== undefined && l.unitFactor !== null) {
+        const factor = Number(l.unitFactor);
+        if (!Number.isFinite(factor) || factor <= 0) {
+          throw new Error('معامل الوحدة غير صالح.');
+        }
+      }
+      if (l.cost !== undefined && l.cost !== null) {
+        const c = Number(l.cost);
+        if (!Number.isFinite(c) || c < 0) {
+          throw new Error('تكلفة الصنف في الرصيد الافتتاحي لا يمكن أن تكون سالبة.');
+        }
+      }
+    }
+  }
   if (PRICED_LINE_KINDS.has(input.kind) && Array.isArray(input.lines)) {
     for (const l of input.lines) {
       const qty = Number(l.qty);
@@ -428,6 +451,7 @@ const PREFIX_MAP: Record<string, string> = {
   installment_payment: 'INS',
   shift_close: 'SHF',
   opening: 'OPN',
+  opening_stock: 'OST',
   period_close: 'CLS',
   manual_journal: 'JRN',
 };
@@ -456,7 +480,7 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
   validateDocAmountsAndLines(input);
 
   const settings = getTenantSettings(tenantId);
-  if (settings.subscription.plan === 'trial' && !['quote', 'order', 'opening'].includes(input.kind)) {
+  if (settings.subscription.plan === 'trial' && !['quote', 'order', 'opening', 'opening_stock'].includes(input.kind)) {
     const postedCount = (
       db.prepare("SELECT COUNT(*) as c FROM docs WHERE tenant_id = ? AND status = 'posted'").get(tenantId) as { c: number }
     ).c;
@@ -1334,6 +1358,35 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
         jLines.push({ acc: input.accountId, credit: absAmt, partyId: input.partyId || null });
       }
     }
+  } else if (input.kind === 'opening_stock') {
+    const normalizedOpeningLines: DocLine[] = [];
+    for (const l of input.lines || []) {
+      const factor = Number(l.unitFactor || 1);
+      const qtyBase = r2(Number(l.qty) * factor);
+      const item = db.prepare('SELECT id, name, cost, is_service FROM items WHERE id = ? AND tenant_id = ?').get(l.itemId, tenantId) as
+        | { id: string; name: string; cost: number; is_service: number }
+        | undefined;
+      if (!item) throw new Error('الصنف غير موجود');
+      if (item.is_service) throw new Error('لا يمكن تسجيل رصيد افتتاحي لصنف خدمي.');
+      const validLoc = resolveValidWarehouseLoc(tenantId, l.loc || `wh:${defaultWh}`, 'wh');
+      const unitCost = r2(l.cost !== undefined && l.cost !== null ? Number(l.cost) : Number(item.cost || 0));
+      const val = r2(qtyBase * unitCost);
+      addStockMove(tenantId, item.id, validLoc.loc, qtyBase, unitCost, docId, 'opening_stock', docDate, val, false);
+      normalizedOpeningLines.push({
+        ...l,
+        itemName: item.name,
+        loc: validLoc.loc,
+        qty: Number(l.qty),
+        unitFactor: factor,
+        cost: unitCost,
+        reason: l.reason || input.reason || 'رصيد افتتاحي للمخزون',
+      });
+      if (val > 0) {
+        jLines.push({ acc: accId(tenantId, '1200'), debit: val });
+        jLines.push({ acc: accId(tenantId, '3000'), credit: val });
+      }
+    }
+    effectiveInput = { ...effectiveInput, lines: normalizedOpeningLines };
   } else if (input.kind === 'manual_journal') {
     for (const l of input.journalLines || []) {
       const target = l.accountId || accId(tenantId, l.accountCode || '1000');
@@ -1499,7 +1552,7 @@ export const voidDocumentTx = db.transaction((tenantId: string, user: { id: stri
     value: number;
   }>;
 
-  if (doc.kind === 'purchase') {
+  if (doc.kind === 'purchase' || doc.kind === 'opening_stock') {
     const inwardByKey = new Map<string, { itemId: string; loc: string; qty: number }>();
     for (const m of moves) {
       if (Number(m.qty || 0) <= 0) continue;

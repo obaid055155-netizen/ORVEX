@@ -83,6 +83,29 @@ export function clearCachedSession(): void {
   }
 }
 
+export const ASSISTANT_HISTORY_PREFIX = 'orvex_assistant_history:';
+
+export function clearAssistantHistoryStorage(tenantId?: string, userId?: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (tenantId && userId) {
+      window.localStorage.removeItem(`${ASSISTANT_HISTORY_PREFIX}${tenantId}:${userId}`);
+    }
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(ASSISTANT_HISTORY_PREFIX)) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      window.localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function resolveApiUrl(url: string): string {
   if (/^https?:\/\//i.test(url)) return url;
   const rawBase = (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || '';

@@ -309,7 +309,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
           headers: ['الفاتورة', 'العميل', 'التاريخ', 'الدفع', 'الإجمالي', 'المتبقي'],
           rows: list.map((d) => [
             d.code,
-            d.party_name || 'عميل نقدي',
+            d.party_name || 'بدون عميل',
             formatDateAr(d.date, ctx.lang),
             d.pay_method === 'credit' ? 'آجل' : d.pay_method === 'bank' ? 'بنكي' : 'نقدي',
             formatMoney(d.total, d.currency || curr, ctx.lang),

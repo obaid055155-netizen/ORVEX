@@ -1,5 +1,5 @@
 import type { DocRow, PartyRow } from './appTypes';
-import { formatDateAr, formatMoney, formatNum, getLocalToday, labelKind, type Lang } from './i18n';
+import { formatDateAr, formatMoney, formatNum, getLocalToday, labelKind, labelPayMethod, tafqeetArabic, type Lang } from './i18n';
 import type { TenantSettings } from '../shared/types';
 
 export function normalizeWhatsAppPhone(phone?: string | null, defaultCountryDial = '966'): string {
@@ -62,6 +62,16 @@ export function buildWhatsAppUrl(phone: string | null | undefined, message: stri
   return `https://wa.me/?text=${encoded}`;
 }
 
+const VOUCHER_KINDS = new Set([
+  'receipt',
+  'payment',
+  'expense',
+  'transfer',
+  'custody_issue',
+  'custody_return',
+  'custody_settle',
+]);
+
 export function buildInvoiceWhatsAppText(
   doc: DocRow,
   settings: TenantSettings,
@@ -71,14 +81,41 @@ export function buildInvoiceWhatsAppText(
   const curr = doc.currency || settings.currency || 'SAR';
   let lines: Array<{ name?: string; itemName?: string; itemId?: string; qty: number; price: number; total?: number }> = [];
   try {
-    lines = JSON.parse(doc.lines_json || '[]');
+    const parsed = JSON.parse(doc.lines_json || '[]');
+    lines = Array.isArray(parsed) ? parsed : [];
   } catch {
     lines = [];
   }
+
+  const orgName = (settings.commercialName || settings.name || '').trim();
   const kindTitle = labelKind(doc.kind, lang);
-  const header = `${settings.commercialName || settings.name}\n${kindTitle} رقم: ${doc.code}`;
-  const partyLine = party?.name || doc.party_name ? `العميل / الطرف: ${party?.name || doc.party_name}` : '';
+  const header = [orgName, `${kindTitle} رقم: ${doc.code}`].filter(Boolean).join('\n');
+  const enteredPartyName = (party?.name || doc.party_name || '').trim();
+  const isVoucher = VOUCHER_KINDS.has(doc.kind) && lines.length === 0;
+
+  const partyLabel =
+    doc.kind === 'receipt'
+      ? 'استلمنا من'
+      : doc.kind === 'payment'
+        ? 'صُرف إلى'
+        : doc.kind === 'purchase' || doc.kind === 'purchase_return'
+          ? 'المورد'
+          : 'الطرف';
+  const partyLine = enteredPartyName ? `${partyLabel}: ${enteredPartyName}` : '';
   const dateLine = `التاريخ: ${formatDateAr(doc.date, lang)}`;
+  const payLine = doc.pay_method ? `طريقة الدفع: ${labelPayMethod(doc.pay_method)}` : '';
+
+  if (isVoucher) {
+    const memoLine = (doc.memo || '').trim() ? `البيان: ${(doc.memo || '').trim()}` : '';
+    const amountLine = `المبلغ: ${formatMoney(doc.total, curr, lang)}`;
+    const tafqeetLine = `كتابةً: ${tafqeetArabic(Number(doc.total || 0), curr)}`;
+    const taxLine = Number(doc.tax_amount || 0) > 0 ? `الضريبة: ${formatMoney(doc.tax_amount, curr, lang)}` : '';
+    const phoneFoot = (settings.phone || '').trim() ? `للتواصل: ${(settings.phone || '').trim()}` : '';
+    return [header, dateLine, partyLine, payLine, amountLine, tafqeetLine, taxLine, memoLine, phoneFoot]
+      .filter(Boolean)
+      .join('\n');
+  }
+
   const itemsText =
     lines.length > 0
       ? `\nالأصناف:\n${lines
@@ -96,16 +133,18 @@ export function buildInvoiceWhatsAppText(
     .join('\n');
 
   const bankLines = [
-    settings.bankName ? `البنك: ${settings.bankName}` : '',
-    settings.bankAccountName ? `المستفيد: ${settings.bankAccountName}` : '',
-    settings.bankAccountNo ? `رقم الحساب: ${settings.bankAccountNo}` : '',
-    settings.bankIban ? `الآيبان (IBAN): ${settings.bankIban}` : '',
+    (settings.bankName || '').trim() ? `البنك: ${(settings.bankName || '').trim()}` : '',
+    (settings.bankAccountName || '').trim() ? `المستفيد: ${(settings.bankAccountName || '').trim()}` : '',
+    (settings.bankAccountNo || '').trim() ? `رقم الحساب: ${(settings.bankAccountNo || '').trim()}` : '',
+    (settings.bankIban || '').trim() ? `الآيبان (IBAN): ${(settings.bankIban || '').trim()}` : '',
   ].filter(Boolean);
   const bankFoot = bankLines.length > 0 ? `\nبيانات التحويل البنكي:\n${bankLines.join('\n')}` : '';
 
-  const taxFoot = settings.taxNo ? `\nالرقم الضريبي: ${settings.taxNo}` : '';
-  const phoneFoot = settings.phone ? `\nللتواصل: ${settings.phone}` : '';
-  return [header, partyLine, dateLine, itemsText, '', totals, bankFoot, taxFoot, phoneFoot, '\nشكراً لتعاملكم معنا.']
+  const taxNo = (settings.taxNo || '').trim();
+  const taxFoot = taxNo ? `الرقم الضريبي: ${taxNo}` : '';
+  const phone = (settings.phone || '').trim();
+  const phoneFoot = phone ? `للتواصل: ${phone}` : '';
+  return [header, partyLine, dateLine, payLine, itemsText, '', totals, bankFoot, taxFoot, phoneFoot]
     .filter((x) => x !== '')
     .join('\n');
 }

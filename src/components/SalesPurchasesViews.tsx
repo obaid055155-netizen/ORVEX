@@ -18,6 +18,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  Share2,
   ShoppingBag,
   Trash2,
   X,
@@ -26,7 +27,8 @@ import {
 import QRCode from 'qrcode';
 import { apiFetch } from '../lib/api';
 import type { AppCtx, DocRow } from '../lib/appTypes';
-import { exportInvoicePDF } from '../lib/exportPdfExcel';
+import { openDocShare } from '../lib/docShareBus';
+import { exportInvoicePDF, printInvoiceHtml } from '../lib/exportPdfExcel';
 import { formatDateAr, formatMoney, formatNum, getLocalDateOffset, getLocalToday, labelKind, labelPayMethod } from '../lib/i18n';
 import { useDraftState } from '../lib/navContext';
 import { printThermalReceipt } from '../lib/thermalPrint';
@@ -116,15 +118,16 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
   const [zatcaQrDataUrl, setZatcaQrDataUrl] = useState<string>('');
 
   const zatcaTlv = useMemo(() => {
-    if (!selectedDoc) return '';
+    const cleanTax = (ctx.settings.taxNo || '').trim();
+    if (!selectedDoc || cleanTax.length < 9) return '';
     return generateZatcaTlv(
-      ctx.settings.name || 'ORVEX',
-      ctx.settings.taxNo || '300000000000003',
+      ctx.settings.commercialName || ctx.settings.name || 'ORVEX',
+      cleanTax,
       selectedDoc.posted_at || selectedDoc.created_at || selectedDoc.date,
       selectedDoc.total,
       selectedDoc.tax_amount,
     );
-  }, [selectedDoc, ctx.settings.name, ctx.settings.taxNo]);
+  }, [selectedDoc, ctx.settings.commercialName, ctx.settings.name, ctx.settings.taxNo]);
 
   useEffect(() => {
     if (!zatcaTlv || !['ORV-016', 'ORV-017', 'ORV-018'].includes(sc)) {
@@ -551,11 +554,8 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
 
     const shareInvoiceWhatsApp = (d: DocRow) => {
       const p = d.party_id ? ctx.parties.find((x) => x.id === d.party_id) || null : null;
-      const text = buildInvoiceWhatsAppText(d, ctx.settings, p);
-      const phoneRaw = (p?.phone || '').replace(/\D+/g, '');
-      const phone = phoneRaw.startsWith('05') ? `966${phoneRaw.slice(1)}` : phoneRaw;
-      const url = phone ? `https://wa.me/${phone}?text=${encodeURIComponent(text)}` : `https://wa.me/?text=${encodeURIComponent(text)}`;
-      window.open(url, '_blank', 'noopener,noreferrer');
+      const docLines = JSON.parse(d.lines_json || '[]') as DraftLine[];
+      openDocShare({ ...d, lines_json: JSON.stringify(docLines) }, p);
     };
 
     return (
@@ -720,7 +720,7 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="font-bold text-[15px] text-[var(--tx)] leading-snug truncate">
-                          {d.party_shop_name || d.party_name || (isPur ? 'مورد نقدي' : 'عميل نقدي')}
+                          {d.party_shop_name || d.party_name || (isPur ? 'مورد نقدي' : 'مبيعات بدون عميل')}
                         </span>
                         <span className={`text-[12px] font-bold shrink-0 ${statusColor}`}>
                           · {statusText}
@@ -760,24 +760,24 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                         type="button"
                         onClick={() => {
                           const docLines = JSON.parse(d.lines_json || '[]') as DraftLine[];
-                          const p = ctx.parties.find((x) => x.id === d.party_id);
-                          exportInvoicePDF({ doc: { ...d, lines_json: JSON.stringify(docLines) }, settings: ctx.settings, party: p, lang: ctx.lang });
+                          const p = d.party_id ? ctx.parties.find((x) => x.id === d.party_id) || null : null;
+                          printInvoiceHtml({ doc: { ...d, lines_json: JSON.stringify(docLines) }, settings: ctx.settings, party: p, lang: ctx.lang }).catch(() =>
+                            ctx.notify('تعذر فتح الطباعة — اضغط مشاركة لتنزيل PDF', 'warn'),
+                          );
                         }}
                         className="min-h-[38px] px-1 rounded-[10px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--pri)] text-[11.5px] font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer active:scale-95"
                       >
                         <Printer className="w-3.5 h-3.5 shrink-0" />
                         <span>طباعة</span>
                       </button>
-                      {!isPur && (
-                        <button
-                          type="button"
-                          onClick={() => shareInvoiceWhatsApp(d)}
-                          className="min-h-[38px] px-1 rounded-[10px] bg-[var(--income-soft)] border border-[var(--ok)]/25 text-[var(--ok)] text-[11.5px] font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer active:scale-95"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                          <span>مشاركة</span>
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => shareInvoiceWhatsApp(d)}
+                        className="min-h-[38px] px-1 rounded-[10px] bg-[var(--income-soft)] border border-[var(--ok)]/25 text-[var(--ok)] text-[11.5px] font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer active:scale-95"
+                      >
+                        <Share2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>مشاركة</span>
+                      </button>
                       {!isVoid && ctx.can(isPur ? 'ORV-039' : 'ORV-021', 'add') && (
                         <button
                           type="button"
@@ -1005,7 +1005,7 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                 <div>
                   <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">{isPurchase ? 'المورد' : 'العميل'}</label>
                   <select className={inputCls} value={partyId} onChange={(e) => setPartyId(e.target.value)}>
-                    <option value="">{isPurchase ? 'مورد نقدي عام' : 'عميل نقدي مباشر'}</option>
+                    <option value="">{isPurchase ? 'مورد نقدي عام' : 'بدون عميل'}</option>
                     {partiesList.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name} {p.shop_name ? `(${p.shop_name})` : ''}
@@ -1433,17 +1433,26 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
               <button
                 type="button"
                 onClick={() => {
-                  const p = ctx.parties.find((x) => x.id === doc.party_id);
-                  exportInvoicePDF({ doc: enrichedDoc, settings: ctx.settings, party: p, lang: ctx.lang });
+                  const p = doc.party_id ? ctx.parties.find((x) => x.id === doc.party_id) || null : null;
+                  printInvoiceHtml({ doc: enrichedDoc, settings: ctx.settings, party: p, lang: ctx.lang }).catch(() =>
+                    exportInvoicePDF({ doc: enrichedDoc, settings: ctx.settings, party: p, lang: ctx.lang }),
+                  );
                 }}
                 className={`${btnPrimary} min-h-[44px] px-2 text-xs`}
               >
-                <FileText className="w-4 h-4 shrink-0" />
-                <span>PDF</span>
+                <Printer className="w-4 h-4 shrink-0" />
+                <span>طباعة</span>
               </button>
-              <button type="button" onClick={() => setWaOpen(true)} className={`${btnEmerald} min-h-[44px] px-2 text-xs`}>
-                <MessageCircle className="w-4 h-4 shrink-0" />
-                <span>واتساب</span>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = doc.party_id ? ctx.parties.find((x) => x.id === doc.party_id) || null : null;
+                  openDocShare(enrichedDoc, p);
+                }}
+                className={`${btnEmerald} min-h-[44px] px-2 text-xs`}
+              >
+                <Share2 className="w-4 h-4 shrink-0" />
+                <span>مشاركة</span>
               </button>
               <button
                 type="button"
@@ -1465,16 +1474,16 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                 <div className={`font-bold ${paperSize === '58' ? 'text-xs' : 'text-[15px]'} text-[var(--text)]`}>
                   {ctx.settings.commercialName || ctx.settings.name}
                 </div>
-                {(ctx.settings.phone || ctx.settings.city) && (
+                {(ctx.settings.city || ctx.settings.address || ctx.settings.phone) && (
                   <div className="text-[10.5px] text-[var(--text-muted)] tabular-nums">
                     {[ctx.settings.city, ctx.settings.address, ctx.settings.phone].filter(Boolean).join(' · ')}
                   </div>
                 )}
-                {ctx.settings.printShowTaxNo !== false && (
-                  <div className="text-[11px] text-[var(--text-muted)]">الرقم الضريبي: <span className="font-mono-num">{ctx.settings.taxNo}</span></div>
+                {ctx.settings.printShowTaxNo !== false && Boolean(ctx.settings.taxNo?.trim()) && (
+                  <div className="text-[11px] text-[var(--text-muted)]">الرقم الضريبي: <span className="font-mono-num">{ctx.settings.taxNo.trim()}</span></div>
                 )}
-                {ctx.settings.crNo && (
-                  <div className="text-[11px] text-[var(--text-muted)]">السجل التجاري: <span className="font-mono-num">{ctx.settings.crNo}</span></div>
+                {Boolean(ctx.settings.crNo?.trim()) && (
+                  <div className="text-[11px] text-[var(--text-muted)]">السجل التجاري: <span className="font-mono-num">{(ctx.settings.crNo || '').trim()}</span></div>
                 )}
               </div>
             </div>
@@ -1488,7 +1497,9 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
           </div>
 
           <div className="grid grid-cols-1 gap-2 text-xs mb-3 p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-            <div>الطرف: <strong>{doc.party_name || (doc.kind.startsWith('purchase') ? 'مورد نقدي' : 'عميل نقدي')}</strong></div>
+            {(doc.party_name || doc.kind.startsWith('purchase')) && (
+              <div>الطرف: <strong>{doc.party_name || 'مورد نقدي'}</strong></div>
+            )}
             <div>
               السداد: <strong>{labelPayMethod(doc.pay_method)}</strong> · العملة: <strong className="font-mono-num">{doc.currency}</strong>
               {doc.supplier_invoice_no ? (
@@ -1733,9 +1744,20 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
             </div>
 
             <div className="grid grid-cols-2 gap-2">
-              <div className="flex [&>*]:w-full">
-                <PrintButton />
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = doc.party_id ? ctx.parties.find((x) => x.id === doc.party_id) || null : null;
+                  setDocMoreOpen(false);
+                  printInvoiceHtml({ doc: enrichedDoc, settings: ctx.settings, party: p, lang: ctx.lang }).catch(() =>
+                    exportInvoicePDF({ doc: enrichedDoc, settings: ctx.settings, party: p, lang: ctx.lang }),
+                  );
+                }}
+                className={`${btnSecondary} w-full`}
+              >
+                <Printer className="w-4 h-4 text-[var(--pri)]" />
+                <span>طباعة A4</span>
+              </button>
               <button
                 type="button"
                 disabled={btPrinting}
@@ -1763,6 +1785,18 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                 <span>{btPrinting ? 'جاري...' : 'طابعة بلوتوث'}</span>
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setDocMoreOpen(false);
+                setWaOpen(true);
+              }}
+              className={`${btnSecondary} w-full`}
+            >
+              <MessageCircle className="w-4 h-4 text-[var(--income)]" />
+              <span>إرسال نص واتساب</span>
+            </button>
 
             {doc.status === 'posted' && ctx.can('ORV-021', 'add') && doc.kind === 'sale' && (
               <button
@@ -1887,10 +1921,34 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                       {q.expires_at ? ` · ينتهي ${formatDateAr(q.expires_at, ctx.lang)}` : ''}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div className="font-extrabold text-[15px] text-[var(--tx)] tabular-nums amt">
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="font-extrabold text-[14.5px] text-[var(--tx)] tabular-nums amt">
                       {formatMoney(q.total, q.currency || curr, ctx.lang)}
                     </div>
+                    <button
+                      type="button"
+                      aria-label={`طباعة ${q.code}`}
+                      onClick={() => {
+                        const p = q.party_id ? ctx.parties.find((x) => x.id === q.party_id) || null : null;
+                        printInvoiceHtml({ doc: q, settings: ctx.settings, party: p, lang: ctx.lang }).catch(() =>
+                          ctx.notify('تعذر فتح الطباعة — اضغط مشاركة لتنزيل PDF', 'warn'),
+                        );
+                      }}
+                      className="w-9 h-9 rounded-[10px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--pri)] inline-flex items-center justify-center shrink-0 cursor-pointer active:scale-95"
+                    >
+                      <Printer className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`مشاركة ${q.code}`}
+                      onClick={() => {
+                        const p = q.party_id ? ctx.parties.find((x) => x.id === q.party_id) || null : null;
+                        openDocShare(q, p);
+                      }}
+                      className="w-9 h-9 rounded-[10px] bg-[var(--income-soft)] border border-[var(--ok)]/25 text-[var(--ok)] inline-flex items-center justify-center shrink-0 cursor-pointer active:scale-95"
+                    >
+                      <Share2 className="w-4 h-4" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -1904,9 +1962,9 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                         setLines(parsed.map((x) => ({ ...x, discount: x.discount || 0, condition: 'good' })));
                         ctx.go('ORV-037');
                       }}
-                      className={`${converted ? btnSecondary : btnEmerald} min-h-[40px] px-3 py-1.5 text-[12.5px]`}
+                      className={`${converted ? btnSecondary : btnEmerald} min-h-[38px] px-2.5 py-1.5 text-[12px]`}
                     >
-                      {converted ? 'تكرار' : 'تحويل لفاتورة'}
+                      {converted ? 'تكرار' : 'تحويل'}
                     </button>
                   </div>
                 </div>
@@ -2162,7 +2220,7 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="font-bold text-[15px] text-[var(--tx)] leading-snug truncate">
-                        {d.party_name || (isPur ? 'مورد نقدي' : 'عميل نقدي')}
+                        {d.party_name || (isPur ? 'مورد نقدي' : 'بدون عميل')}
                       </span>
                       <span className={`text-[12px] font-bold shrink-0 ${isPur ? 'text-[var(--wa)]' : 'text-[var(--er)]'}`}>
                         · {isPur ? 'مرتجع شراء' : 'مرتجع بيع'}
@@ -2185,15 +2243,29 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                     </div>
                     <button
                       type="button"
-                      aria-label={`تصدير PDF ${d.code}`}
+                      aria-label={`طباعة ${d.code}`}
                       onClick={() => {
                         const docLines = JSON.parse(d.lines_json || '[]') as DraftLine[];
-                        const p = ctx.parties.find((x) => x.id === d.party_id);
-                        exportInvoicePDF({ doc: { ...d, lines_json: JSON.stringify(docLines) }, settings: ctx.settings, party: p, lang: ctx.lang });
+                        const p = d.party_id ? ctx.parties.find((x) => x.id === d.party_id) || null : null;
+                        printInvoiceHtml({ doc: { ...d, lines_json: JSON.stringify(docLines) }, settings: ctx.settings, party: p, lang: ctx.lang }).catch(() =>
+                          exportInvoicePDF({ doc: { ...d, lines_json: JSON.stringify(docLines) }, settings: ctx.settings, party: p, lang: ctx.lang }),
+                        );
                       }}
-                      className="w-10 h-10 rounded-xl bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--pri)] hover:bg-[var(--primary-soft)] active:scale-95 inline-flex items-center justify-center shrink-0 cursor-pointer transition-all"
+                      className="w-9 h-9 rounded-xl bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--pri)] hover:bg-[var(--primary-soft)] active:scale-95 inline-flex items-center justify-center shrink-0 cursor-pointer transition-all"
                     >
-                      <FileText className="w-[17px] h-[17px]" />
+                      <Printer className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`مشاركة ${d.code}`}
+                      onClick={() => {
+                        const docLines = JSON.parse(d.lines_json || '[]') as DraftLine[];
+                        const p = d.party_id ? ctx.parties.find((x) => x.id === d.party_id) || null : null;
+                        openDocShare({ ...d, lines_json: JSON.stringify(docLines) }, p);
+                      }}
+                      className="w-9 h-9 rounded-xl bg-[var(--income-soft)] border border-[var(--ok)]/25 text-[var(--ok)] active:scale-95 inline-flex items-center justify-center shrink-0 cursor-pointer transition-all"
+                    >
+                      <Share2 className="w-4 h-4" />
                     </button>
                   </div>
                 </div>

@@ -113,7 +113,6 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
         labelEn: 'Instant Lookup Tools',
         items: [
           { code: 'ORV-148', labelAr: 'الاستعلام الشامل', labelEn: 'Inquiries Hub', descAr: 'أرصدة، أسعار، فواتير، وصناديق', icon: FileSearch, tone: 'teal' },
-          { code: 'ORV-142', labelAr: 'فحص السعر السريع', labelEn: 'Price Checker', descAr: 'السعر الصافي والشامل وتوفر المخزون', icon: Barcode, tone: 'pri' },
         ],
       },
     ],
@@ -131,7 +130,7 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
         items: [
           { code: 'ORV-011', labelAr: 'التقويم والمهام', labelEn: 'Calendar & Tasks', descAr: 'المواعيد والمهام اليومية', icon: Calendar, tone: 'pri' },
           { code: 'ORV-027', labelAr: 'متأخرات العملاء', labelEn: 'Overdue Collections', descAr: 'الذمم المستحقة للتحصيل', icon: Clock, tone: 'debt' },
-          { code: 'ORV-049', labelAr: 'تنبيهات إعادة الطلب', labelEn: 'Reorder Alerts', descAr: 'أصناف بلغت الحد الأدنى', icon: AlertTriangle, tone: 'gold' },
+          { code: 'ORV-049', labelAr: 'نواقص المخزون', labelEn: 'Low Stock', descAr: 'أصناف بلغت الحد الأدنى', icon: AlertTriangle, tone: 'gold' },
           { code: 'ORV-063', labelAr: 'اعتمادات العهدة', labelEn: 'Custody Approvals', descAr: 'طلبات بانتظار القرار', icon: CheckCheck, tone: 'teal' },
         ],
       },
@@ -146,21 +145,12 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
     groups: [
       {
         id: 'sales-core',
-        labelAr: 'البيع السريع',
-        labelEn: 'Quick Selling',
+        labelAr: 'البيع فقط',
+        labelEn: 'Selling',
         items: [
-          { code: 'ORV-013', labelAr: 'فاتورة بيع جديدة', labelEn: 'New Sale Invoice', descAr: 'بيع نقدي أو آجل أو عرض سعر', icon: FilePlus2, tone: 'emerald', requireAdd: true },
-          { code: 'ORV-142', labelAr: 'فحص السعر السريع', labelEn: 'Quick Price Check', descAr: 'السعر وتوفر الصنف فوراً', icon: ScanLine, tone: 'teal' },
-        ],
-      },
-      {
-        id: 'sales-followup',
-        labelAr: 'العملاء والتقارير',
-        labelEn: 'Customers & Reports',
-        items: [
-          { code: 'ORV-022', labelAr: 'العملاء', labelEn: 'Customers & Invoices', descAr: 'بطاقات العملاء وفواتيرهم', icon: FileText, tone: 'pri' },
-          { code: 'ORV-026', labelAr: 'سند قبض', labelEn: 'Receipt Voucher', descAr: 'قبض دفعة من عميل', icon: CreditCard, tone: 'emerald', requireAdd: true },
-          { code: 'ORV-099', labelAr: 'تقرير المبيعات والمشتريات', labelEn: 'Sales Reports', descAr: 'ملخص المبيعات والفترات', icon: FileBarChart2, tone: 'gold' },
+          { code: 'ORV-013', labelAr: 'فاتورة بيع جديدة', labelEn: 'New Sale Invoice', descAr: 'بيع نقدي أو آجل', icon: FilePlus2, tone: 'emerald', requireAdd: true },
+          { code: 'ORV-019', labelAr: 'عروض الأسعار', labelEn: 'Quotations', descAr: 'إعداد عرض سعر وتحويله لفاتورة', icon: ClipboardList, tone: 'teal' },
+          { code: 'ORV-142', labelAr: 'فحص السعر', labelEn: 'Price Check', descAr: 'السعر وتوفر الصنف فوراً', icon: ScanLine, tone: 'pri' },
         ],
       },
     ],
@@ -178,17 +168,16 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
         labelEn: 'Purchase Entry',
         items: [
           { code: 'ORV-037', labelAr: 'فاتورة شراء جديدة', labelEn: 'New Purchase Bill', descAr: 'شراء نقدي أو تحويل أو آجل', icon: FilePlus2, tone: 'gold', requireAdd: true },
+          { code: 'ORV-036', labelAr: 'فواتير الشراء', labelEn: 'Purchase Bills', descAr: 'سجل فواتير الموردين والتاريخ', icon: ShoppingBag, tone: 'emerald' },
           { code: 'ORV-041', labelAr: 'طلبات الشراء', labelEn: 'Purchase Orders', descAr: 'متابعة الطلب حتى التحويل لفاتورة', icon: ClipboardList, tone: 'teal' },
           { code: 'ORV-038', labelAr: 'استلام البضاعة', labelEn: 'Receive Goods', descAr: 'تحميل بضاعة العهدة للمندوب', icon: Package, tone: 'emerald' },
         ],
       },
       {
         id: 'purch-adjust',
-        labelAr: 'الموردون والسداد والتكلفة',
-        labelEn: 'Suppliers, Payments & Cost',
+        labelAr: 'التكلفة',
+        labelEn: 'Cost',
         items: [
-          { code: 'ORV-030', labelAr: 'الموردون', labelEn: 'Suppliers & Bills', descAr: 'بطاقات الموردين وكل فواتير الشراء', icon: Truck, tone: 'pri' },
-          { code: 'ORV-034', labelAr: 'سند دفع', labelEn: 'Supplier Payment', descAr: 'سداد فاتورة أو دفعة', icon: CreditCard, tone: 'gold' },
           { code: 'ORV-040', labelAr: 'متوسط التكلفة', labelEn: 'Weighted Cost', descAr: 'احتساب التكلفة المرجحة', icon: Scale, tone: 'neutral' },
         ],
       },
@@ -224,7 +213,8 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
         labelAr: 'العملاء وسندات القبض',
         labelEn: 'Customers & Receipts',
         items: [
-          { code: 'ORV-022', labelAr: 'العملاء', labelEn: 'Customers', descAr: 'الأرصدة والبطاقات', icon: Users, tone: 'pri' },
+          { code: 'ORV-022', labelAr: 'العملاء', labelEn: 'Customers', descAr: 'الأرصدة ومبيعات بدون عميل والبطاقات', icon: Users, tone: 'pri' },
+          { code: 'ORV-012', labelAr: 'فواتير البيع', labelEn: 'Sales Invoices', descAr: 'البحث برقم الفاتورة والتاريخ', icon: FileText, tone: 'pri' },
           { code: 'ORV-026', labelAr: 'سند قبض', labelEn: 'Receipt Voucher', descAr: 'قبض دفعة من عميل', icon: FilePlus2, tone: 'emerald', requireAdd: true },
           { code: 'ORV-025', labelAr: 'كشف حساب', labelEn: 'Customer Statement', descAr: 'حركة مدين ودائن مفصلة', icon: FileText, tone: 'teal' },
         ],
@@ -234,9 +224,7 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
         labelAr: 'المزيد',
         labelEn: 'More',
         items: [
-          { code: 'ORV-012', labelAr: 'كل الفواتير', labelEn: 'All Invoices', descAr: 'البحث برقم الفاتورة والتاريخ', icon: FileText, tone: 'pri' },
-          { code: 'ORV-019', labelAr: 'كل العروض', labelEn: 'All Quotes', descAr: 'عروض الأسعار وتحويلها لفاتورة', icon: ClipboardList, tone: 'teal' },
-          { code: 'ORV-100', labelAr: 'أعمار الديون', labelEn: 'Debt Aging', descAr: 'توزيع الديون حسب المدة', icon: BarChart2, tone: 'debt' },
+          { code: 'ORV-027', labelAr: 'ديون العملاء', labelEn: 'Customer Debts', descAr: 'الذمم المتأخرة والتحصيل', icon: BarChart2, tone: 'debt' },
           { code: 'ORV-028', labelAr: 'حدود الائتمان', labelEn: 'Groups & Limits', descAr: 'سقف الآجل وتصنيف العملاء', icon: Shield, tone: 'gold' },
           { code: 'ORV-029', labelAr: 'تخصيص الدفعات', labelEn: 'Allocate Payments', descAr: 'توزيع الدفعات على الفواتير', icon: ArrowLeftRight, tone: 'neutral' },
         ],
@@ -258,15 +246,7 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
           { code: 'ORV-030', labelAr: 'الموردون', labelEn: 'Suppliers', descAr: 'الأرصدة والبطاقات', icon: Truck, tone: 'pri' },
           { code: 'ORV-034', labelAr: 'سند دفع', labelEn: 'Supplier Payment', descAr: 'تسجيل دفعة وربطها', icon: CreditCard, tone: 'gold', requireAdd: true },
           { code: 'ORV-033', labelAr: 'كشف حساب', labelEn: 'Supplier Statement', descAr: 'الفواتير والسداد والرصيد', icon: FileText, tone: 'teal' },
-          { code: 'ORV-035', labelAr: 'أعمار الديون', labelEn: 'Payables Aging', descAr: 'المتأخرات المستحقة للدفع', icon: Clock, tone: 'debt' },
-        ],
-      },
-      {
-        id: 'sup-related',
-        labelAr: 'المزيد',
-        labelEn: 'More',
-        items: [
-          { code: 'ORV-036', labelAr: 'كل فواتير الشراء', labelEn: 'All Purchase Bills', descAr: 'سجل فواتير الموردين والتاريخ', icon: ShoppingBag, tone: 'emerald' },
+          { code: 'ORV-035', labelAr: 'ديون الموردين', labelEn: 'Supplier Debts', descAr: 'المتأخرات المستحقة للدفع', icon: Clock, tone: 'debt' },
         ],
       },
     ],
@@ -274,20 +254,19 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
 
   inventory: {
     id: 'inventory',
-    titleAr: 'أقسام المنتجات والمخزون والمستودعات',
-    titleEn: 'Products, Inventory & Warehouses',
+    titleAr: 'المخزون',
+    titleEn: 'Inventory',
     primaryGroupId: 'inv-core',
     groups: [
       {
         id: 'inv-core',
-        labelAr: 'الأصناف والأرصدة والحركة',
-        labelEn: 'Products, Balances & Movements',
+        labelAr: 'المنتجات والحركة',
+        labelEn: 'Products & Movements',
         items: [
-          { code: 'ORV-042', labelAr: 'المنتجات والأرصدة', labelEn: 'Products & Stock', descAr: 'الكميات والأسعار والتكلفة', icon: Package, tone: 'pri' },
-          { code: 'ORV-044', labelAr: 'حركة الصنف', labelEn: 'Stock Movements', descAr: 'سجل الدخول والخروج', icon: ArrowLeftRight, tone: 'teal' },
-          { code: 'ORV-049', labelAr: 'تنبيهات إعادة الطلب', labelEn: 'Reorder Alerts', descAr: 'أصناف بلغت الحد الأدنى', icon: AlertTriangle, tone: 'debt' },
+          { code: 'ORV-042', labelAr: 'المنتجات', labelEn: 'Products', descAr: 'الكميات والأسعار والتكلفة', icon: Package, tone: 'pri' },
+          { code: 'ORV-044', labelAr: 'حركة المنتج', labelEn: 'Product Movement', descAr: 'سجل الدخول والخروج', icon: ArrowLeftRight, tone: 'teal' },
+          { code: 'ORV-049', labelAr: 'نواقص المخزون', labelEn: 'Low Stock', descAr: 'أصناف بلغت الحد الأدنى', icon: AlertTriangle, tone: 'debt' },
           { code: 'ORV-047', labelAr: 'الباركود والملصقات', labelEn: 'Barcodes & Labels', descAr: 'المسح والتوليد والطباعة', icon: Barcode, tone: 'neutral' },
-          { code: 'ORV-142', labelAr: 'فحص السعر السريع', labelEn: 'Quick Price Check', descAr: 'السعر وتوفر الصنف فوراً', icon: ScanLine, tone: 'teal' },
         ],
       },
       {
@@ -306,7 +285,7 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
         labelAr: 'الجرد والتقييم والتقارير',
         labelEn: 'Stocktaking & Valuation',
         items: [
-          { code: 'ORV-052', labelAr: 'محاضر الجرد', labelEn: 'Stocktake Records', descAr: 'إدارة الجرد الفعلي', icon: ClipboardList, tone: 'pri' },
+          { code: 'ORV-052', labelAr: 'الجرد', labelEn: 'Stocktake', descAr: 'إدارة الجرد الفعلي', icon: ClipboardList, tone: 'pri' },
           { code: 'ORV-055', labelAr: 'فروقات الجرد', labelEn: 'Stock Variances', descAr: 'العجز والزيادة وأسبابها', icon: Scale, tone: 'debt' },
           { code: 'ORV-051', labelAr: 'تقييم المخزون', labelEn: 'Valuation', descAr: 'القيمة بالتكلفة المرجحة', icon: TrendingUp, tone: 'emerald' },
           { code: 'ORV-102', labelAr: 'تقرير المخزون والجرد', labelEn: 'Inventory Report', descAr: 'ملخص وتصدير الأرصدة', icon: FileBarChart2, tone: 'gold' },
@@ -406,8 +385,8 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
 
   accounting: {
     id: 'accounting',
-    titleAr: 'أقسام المحاسبة والدفاتر',
-    titleEn: 'Accounting Sections',
+    titleAr: 'المحاسبة',
+    titleEn: 'Accounting',
     primaryGroupId: 'acc-statements',
     groups: [
       {
@@ -429,7 +408,7 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
           { code: 'ORV-088', labelAr: 'دليل الحسابات', labelEn: 'Chart of Accounts', descAr: 'شجرة الحسابات والأرصدة', icon: Layers, tone: 'pri' },
           { code: 'ORV-090', labelAr: 'دفتر اليومية', labelEn: 'General Journal', descAr: 'كل القيود المرحّلة زمنياً', icon: ClipboardList, tone: 'teal' },
           { code: 'ORV-091', labelAr: 'دفتر الأستاذ العام', labelEn: 'General Ledger', descAr: 'حركة كل حساب متراكمة', icon: BookOpen, tone: 'emerald' },
-          { code: 'ORV-089', labelAr: 'قيد يدوي جديد', labelEn: 'Manual Entry', descAr: 'مدين = دائن متوازن', icon: Plus, tone: 'gold', requireAdd: true },
+          { code: 'ORV-089', labelAr: 'قيد يدوي', labelEn: 'Manual Entry', descAr: 'مدين = دائن متوازن', icon: Plus, tone: 'gold', requireAdd: true },
         ],
       },
       {
@@ -477,29 +456,18 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
 
   employees: {
     id: 'employees',
-    titleAr: 'أقسام الموظفين وفريق العمل',
-    titleEn: 'Employees & Team Sections',
+    titleAr: 'الموظفون',
+    titleEn: 'Employees',
     primaryGroupId: 'emp-core',
     groups: [
       {
         id: 'emp-core',
-        labelAr: 'إدارة الفريق والرواتب',
-        labelEn: 'Team & Payroll',
+        labelAr: 'الموظفون',
+        labelEn: 'Employees',
         items: [
-          { code: 'ORV-079', labelAr: 'دليل الموظفين', labelEn: 'Employees Directory', descAr: 'ملفات الموظفين والفروع', icon: Users, tone: 'pri' },
-          { code: 'ORV-080', labelAr: 'حسابات العمال', labelEn: 'Worker Accounts', descAr: 'إضافة عامل وصلاحياته', icon: UserCog, tone: 'emerald' },
-          { code: 'ORV-083', labelAr: 'الحضور والانصراف', labelEn: 'Attendance', descAr: 'متابعة الدوام اليومي', icon: UserCheck, tone: 'teal' },
-          { code: 'ORV-084', labelAr: 'الرواتب والسلف', labelEn: 'Payroll & Advances', descAr: 'المسير والسلف والخصم', icon: Coins, tone: 'gold' },
-        ],
-      },
-      {
-        id: 'emp-governance',
-        labelAr: 'الصلاحيات والرقابة والأهداف',
-        labelEn: 'Permissions & Performance',
-        items: [
-          { code: 'ORV-082', labelAr: 'مصفوفة الصلاحيات', labelEn: 'Permissions Matrix', descAr: 'تخصيص الوصول للشاشات', icon: Shield, tone: 'neutral' },
-          { code: 'ORV-077', labelAr: 'سجل حركة الشركة', labelEn: 'Company Activity', descAr: 'من نفّذ كل عملية', icon: Activity, tone: 'teal' },
-          { code: 'ORV-109', labelAr: 'أهداف المبيعات والتحصيل', labelEn: 'Sales Rep Targets', descAr: 'الإنجاز والعمولات', icon: Target, tone: 'gold' },
+          { code: 'ORV-079', labelAr: 'قائمة الموظفين', labelEn: 'Employees List', descAr: 'ملفات الموظفين والحضور والرواتب', icon: Users, tone: 'pri' },
+          { code: 'ORV-080', labelAr: 'المستخدمون والصلاحيات', labelEn: 'Users & Permissions', descAr: 'إضافة المستخدمين وتحديد صلاحياتهم', icon: UserCog, tone: 'emerald' },
+          { code: 'ORV-109', labelAr: 'الأهداف', labelEn: 'Targets', descAr: 'أهداف المندوبين والعمولات', icon: Target, tone: 'gold' },
         ],
       },
     ],
@@ -507,16 +475,16 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
 
   targets: {
     id: 'targets',
-    titleAr: 'أقسام المندوبين والأهداف والعمولات',
-    titleEn: 'Sales Reps, Targets & Commissions',
+    titleAr: 'الأهداف',
+    titleEn: 'Targets',
     primaryGroupId: 'tgt-core',
     groups: [
       {
         id: 'tgt-core',
-        labelAr: 'الأهداف والترتيب والعمولات',
-        labelEn: 'Targets, Ranking & Commissions',
+        labelAr: 'الأهداف والعمولات',
+        labelEn: 'Targets & Commissions',
         items: [
-          { code: 'ORV-109', labelAr: 'أهداف المبيعات والتحصيل', labelEn: 'Sales Targets', descAr: 'الإنجاز والمتأخر والمتبقي', icon: Target, tone: 'pri' },
+          { code: 'ORV-109', labelAr: 'الأهداف', labelEn: 'Targets', descAr: 'الإنجاز والمتأخر والمتبقي', icon: Target, tone: 'pri' },
           { code: 'ORV-086', labelAr: 'مقارنة الأداء والترتيب', labelEn: 'Performance Ranking', descAr: 'ترتيب المندوبين والتوقع', icon: TrendingUp, tone: 'emerald' },
           { code: 'ORV-085', labelAr: 'شرائح العمولات', labelEn: 'Commission Tiers', descAr: 'حساب العمولات والمكافآت', icon: Percent, tone: 'gold' },
           { code: 'ORV-103', labelAr: 'تقرير الأهداف الشهري', labelEn: 'Targets Report', descAr: 'تقرير الفترة وتصديره', icon: FileSpreadsheet, tone: 'teal' },
@@ -524,12 +492,11 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
       },
       {
         id: 'tgt-field',
-        labelAr: 'العمل الميداني والفريق',
-        labelEn: 'Field & Team',
+        labelAr: 'العمل الميداني',
+        labelEn: 'Field',
         items: [
           { code: 'ORV-106', labelAr: 'خطة السير والزيارات', labelEn: 'Routes & Visits', descAr: 'جدولة ومتابعة الزيارات', icon: Route, tone: 'teal' },
           { code: 'ORV-011', labelAr: 'التقويم والمهام', labelEn: 'Calendar & Tasks', descAr: 'المواعيد والمهام اليومية', icon: Calendar, tone: 'pri' },
-          { code: 'ORV-079', labelAr: 'دليل الموظفين', labelEn: 'Employees', descAr: 'ملفات المندوبين والفريق', icon: Users, tone: 'neutral' },
         ],
       },
     ],
@@ -537,8 +504,8 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
 
   settings: {
     id: 'settings',
-    titleAr: 'الأقسام والإعدادات المتقدمة',
-    titleEn: 'Advanced Organization Settings',
+    titleAr: 'الإعدادات',
+    titleEn: 'Settings',
     primaryGroupId: 'set-org',
     groups: [
       {
@@ -554,33 +521,21 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
       },
       {
         id: 'set-ops',
-        labelAr: 'الطباعة والنسخ والمزامنة',
-        labelEn: 'Printing, Backup & Sync',
+        labelAr: 'الطباعة والنسخ والاتصال',
+        labelEn: 'Printing, Backup & Offline',
         items: [
-          { code: 'ORV-144', labelAr: 'إعدادات الطابعة', labelEn: 'Printer Setup', descAr: 'الحرارية واختبار الطباعة', icon: Printer, tone: 'pri' },
-          { code: 'ORV-115', labelAr: 'قوالب الطباعة', labelEn: 'Print Templates', descAr: 'مقاس 58/80/A4 والتذييل', icon: FileText, tone: 'teal' },
-          { code: 'ORV-117', labelAr: 'النسخ الاحتياطي', labelEn: 'Backup & Restore', descAr: 'حفظ واستعادة البيانات', icon: Database, tone: 'emerald' },
-          { code: 'ORV-119', labelAr: 'العمل دون إنترنت', labelEn: 'Offline & Sync', descAr: 'طابور المزامنة والتعارضات', icon: WifiOff, tone: 'gold' },
+          { code: 'ORV-144', labelAr: 'الطباعة', labelEn: 'Printing', descAr: 'الطابعة وقوالب 58/80/A4', icon: Printer, tone: 'pri' },
+          { code: 'ORV-117', labelAr: 'النسخ الاحتياطي', labelEn: 'Backup', descAr: 'حفظ واستعادة البيانات', icon: Database, tone: 'emerald' },
+          { code: 'ORV-119', labelAr: 'العمل بدون إنترنت', labelEn: 'Offline Mode', descAr: 'طابور المزامنة والتعارضات', icon: WifiOff, tone: 'gold' },
         ],
       },
       {
         id: 'set-team',
-        labelAr: 'الفريق والحساب والدعم',
-        labelEn: 'Team, Account & Support',
+        labelAr: 'الحساب والدعم',
+        labelEn: 'Account & Support',
         items: [
-          { code: 'ORV-080', labelAr: 'حسابات العمال', labelEn: 'Worker Accounts', descAr: 'إضافة عامل وصلاحياته', icon: UserCog, tone: 'emerald' },
           { code: 'ORV-120', labelAr: 'الحساب واللغة والمظهر', labelEn: 'Account & Theme', descAr: 'اللغة والوضع الداكن والقفل', icon: Lock, tone: 'pri' },
-          { code: 'ORV-082', labelAr: 'مصفوفة الصلاحيات', labelEn: 'Permissions Matrix', descAr: 'ضبط صلاحيات الفريق', icon: Shield, tone: 'neutral' },
           { code: 'ORV-146', labelAr: 'المساعدة وعن التطبيق', labelEn: 'Help & About', descAr: 'دليل التشغيل والخصوصية', icon: HelpCircle, tone: 'teal' },
-        ],
-      },
-      {
-        id: 'set-platform',
-        labelAr: 'أدوات المنصة المتقدمة',
-        labelEn: 'Platform Tools',
-        items: [
-          { code: 'ORV-138', labelAr: 'النشر وAndroid', labelEn: 'Android / AAB', descAr: 'إعدادات التطبيق والنشر', icon: Smartphone, tone: 'neutral' },
-          { code: 'ORV-139', labelAr: 'مختبر الاختبارات', labelEn: 'QA Test Lab', descAr: 'فحص المحاسبة والأمان', icon: Wrench, tone: 'neutral' },
         ],
       },
     ],

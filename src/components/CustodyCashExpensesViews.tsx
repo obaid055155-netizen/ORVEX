@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronDown, FileSpreadsheet, MoreHorizontal, Package, Plus, Repeat, Search, ShieldCheck, Wallet, X, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, FileSpreadsheet, MoreHorizontal, Package, Plus, Printer, Repeat, Search, Share2, ShieldCheck, Wallet, X, XCircle } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import type { AppCtx } from '../lib/appTypes';
+import type { AppCtx, DocRow } from '../lib/appTypes';
+import { openDocShare } from '../lib/docShareBus';
+import { printInvoiceHtml } from '../lib/exportPdfExcel';
 import { EXPENSE_SOURCE_LABELS, exportRowsCSV, formatDateAr, formatMoney, formatNum, getLocalToday, labelKind } from '../lib/i18n';
 import { useDraftState } from '../lib/navContext';
 import {
@@ -338,7 +340,11 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                     setAmount(0);
                     setExpMemo('');
                     if (res.pendingApproval) ctx.go('ORV-063');
-                    else ctx.go('ORV-058');
+                    else {
+                      ctx.go('ORV-058');
+                      const saved = (res as { doc?: DocRow } | null)?.doc;
+                      if (saved) openDocShare(saved, null);
+                    }
                   } catch (err) {
                     ctx.notify(err instanceof Error ? err.message : 'تعذر الترحيل', 'err');
                   }
@@ -411,10 +417,12 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                 type="button"
                 onClick={async () => {
                   try {
-                    await ctx.postDoc({ kind: 'expense', repId: selectedRep, source: expSource, expenseItem: expItem, amount, memo: expMemo });
+                    const res = await ctx.postDoc({ kind: 'expense', repId: selectedRep, source: expSource, expenseItem: expItem, amount, memo: expMemo });
                     setAmount(0);
                     setExpMemo('');
                     ctx.go('ORV-058');
+                    const saved = (res as { doc?: DocRow } | null)?.doc;
+                    if (saved) openDocShare(saved, null);
                   } catch (err) {
                     ctx.notify(err instanceof Error ? err.message : 'تعذر تسجيل المصروف', 'err');
                   }
@@ -1061,10 +1069,12 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                   type="button"
                   onClick={async () => {
                     try {
-                      await ctx.postDoc({ kind: 'expense', repId: selectedRep || null, source: expSource, expenseItem: expItem, amount, memo: expMemo });
+                      const res = await ctx.postDoc({ kind: 'expense', repId: selectedRep || null, source: expSource, expenseItem: expItem, amount, memo: expMemo });
                       setAmount(0);
                       setExpMemo('');
                       ctx.go('ORV-067');
+                      const saved = (res as { doc?: DocRow } | null)?.doc;
+                      if (saved) openDocShare(saved, null);
                     } catch (err) {
                       ctx.notify(err instanceof Error ? err.message : 'فشل الحفظ', 'err');
                     }
@@ -1199,8 +1209,28 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                   {d.source ? ` · ${EXPENSE_SOURCE_LABELS[d.source]?.ar}` : ''}
                 </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <div className="font-mono-num font-extrabold text-[15px] text-[var(--expense)]">{formatMoney(d.total, curr, ctx.lang)}</div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <div className="font-mono-num font-extrabold text-[14.5px] text-[var(--expense)]">{formatMoney(d.total, curr, ctx.lang)}</div>
+                <button
+                  type="button"
+                  aria-label={`طباعة ${d.code}`}
+                  onClick={() => {
+                    printInvoiceHtml({ doc: d, settings: ctx.settings, lang: ctx.lang }).catch(() =>
+                      ctx.notify('تعذر فتح الطباعة — اضغط مشاركة لتنزيل PDF', 'warn'),
+                    );
+                  }}
+                  className="w-9 h-9 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)] text-[var(--brand)] inline-flex items-center justify-center cursor-pointer active:scale-95"
+                >
+                  <Printer className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={`مشاركة ${d.code}`}
+                  onClick={() => openDocShare(d, null)}
+                  className="w-9 h-9 rounded-[var(--r-tile)] bg-[var(--income-soft)] border border-[var(--income)]/25 text-[var(--income)] inline-flex items-center justify-center cursor-pointer active:scale-95"
+                >
+                  <Share2 className="w-4 h-4" />
+                </button>
                 {ctx.can('ORV-147', 'add') && (
                   <button
                     type="button"
@@ -1215,7 +1245,7 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                         prefillMemo: d.memo || `نسخ من ${d.code}`,
                       })
                     }
-                    className="w-10 h-10 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)] inline-flex items-center justify-center cursor-pointer active:scale-95"
+                    className="w-9 h-9 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)] inline-flex items-center justify-center cursor-pointer active:scale-95"
                   >
                     <Repeat className="w-4 h-4 text-[var(--brand)]" />
                   </button>
@@ -1351,11 +1381,12 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                     }
                     const chosenAccObj = cashAccounts.find((a) => a.id === chosenFrom);
                     const payMethod = chosenAccObj?.code === '1010' ? 'bank' : 'cash';
-                    await ctx.postDoc({
+                    const chosenPartyId = !isTransfer && voucherCounterMode === 'party' ? voucherPartyId || null : null;
+                    const res = await ctx.postDoc({
                       kind: isTransfer ? 'transfer' : isPay ? 'payment' : 'receipt',
                       accountId: chosenFrom,
                       payMethod,
-                      partyId: !isTransfer && voucherCounterMode === 'party' ? voucherPartyId || null : null,
+                      partyId: chosenPartyId,
                       toAccountId: isTransfer ? effectiveToAcc : voucherCounterMode === 'account' ? voucherCounterAcc || defaultCounterId : null,
                       amount,
                       memo: expMemo,
@@ -1364,6 +1395,11 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                     setExpMemo('');
                     setVoucherPartyId('');
                     ctx.go('ORV-071');
+                    const saved = (res as { doc?: DocRow } | null)?.doc;
+                    if (saved) {
+                      const matchedParty = chosenPartyId ? ctx.parties.find((p) => p.id === chosenPartyId) || null : null;
+                      openDocShare(saved, matchedParty);
+                    }
                   } catch (err) {
                     ctx.notify(err instanceof Error ? err.message : 'تعذر الترحيل', 'err');
                   }
@@ -1761,20 +1797,36 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
           </div>
 
           <div className="divide-y divide-[var(--border)]">
-            {ledgerRows.map((r) => (
-              <div key={r.key} className="py-2.5 flex items-center justify-between gap-2.5">
-                <div className="min-w-0">
-                  <div className="text-[14.5px] font-bold text-[var(--text)] leading-snug truncate">{r.memo}</div>
-                  <div className="text-[12.5px] font-medium font-mono-num text-[var(--text-muted)] mt-0.5">
-                    {r.code} · <span dir="ltr" className="inline-block">{formatDateAr(r.date, ctx.lang)}</span>
+            {ledgerRows.map((r) => {
+              const matchedDoc = r.code ? ctx.docs.find((d) => d.code === r.code) : undefined;
+              const matchedParty = matchedDoc?.party_id ? ctx.parties.find((p) => p.id === matchedDoc.party_id) || null : null;
+              return (
+                <div key={r.key} className="py-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[14.5px] font-bold text-[var(--text)] leading-snug truncate">{r.memo}</div>
+                    <div className="text-[12.5px] font-medium font-mono-num text-[var(--text-muted)] mt-0.5">
+                      {r.code} · <span dir="ltr" className="inline-block">{formatDateAr(r.date, ctx.lang)}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div className="text-end font-mono-num text-[14.5px]">
+                      {r.debit > 0 && <div className="text-[var(--income)] font-extrabold">+{formatNum(r.debit)}</div>}
+                      {r.credit > 0 && <div className="text-[var(--expense)] font-extrabold">-{formatNum(r.credit)}</div>}
+                    </div>
+                    {matchedDoc && (
+                      <button
+                        type="button"
+                        aria-label={`مشاركة وطباعة ${matchedDoc.code}`}
+                        onClick={() => openDocShare(matchedDoc, matchedParty)}
+                        className="w-9 h-9 rounded-[var(--r-tile)] bg-[var(--income-soft)] border border-[var(--income)]/25 text-[var(--income)] inline-flex items-center justify-center shrink-0 cursor-pointer active:scale-95"
+                      >
+                        <Share2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
-                <div className="text-end font-mono-num text-[14.5px] shrink-0">
-                  {r.debit > 0 && <div className="text-[var(--income)] font-extrabold">+{formatNum(r.debit)}</div>}
-                  {r.credit > 0 && <div className="text-[var(--expense)] font-extrabold">-{formatNum(r.credit)}</div>}
-                </div>
-              </div>
-            ))}
+              );
+            })}
             {ledgerRows.length === 0 && <div className="py-5 text-center text-[14px] font-medium text-[var(--text-muted)]">لا توجد حركات مسجلة على هذا الحساب.</div>}
           </div>
         </div>

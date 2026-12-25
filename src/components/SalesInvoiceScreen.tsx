@@ -19,6 +19,7 @@ import {
   ScanBarcode,
   Search,
   Send,
+  Share2,
   Tag,
   Trash2,
   User,
@@ -28,9 +29,12 @@ import {
 } from 'lucide-react';
 import type { AppCtx, DocRow, ItemRow } from '../lib/appTypes';
 import { formatDateAr, formatMoney, formatNum, getLocalDateOffset, tafqeetArabic } from '../lib/i18n';
-import { exportInvoicePDF } from '../lib/exportPdfExcel';
+import { useViewport } from '../lib/useViewport';
+import { openDocShare } from '../lib/docShareBus';
+import { printInvoiceHtml } from '../lib/exportPdfExcel';
 import { buildInvoiceWhatsAppText } from '../lib/whatsapp';
 import { BarcodeScannerSheet } from './BarcodeScannerSheet';
+import { EntryScreenLayout } from './EntryScreenLayout';
 
 export interface SalesDraftLine {
   itemId: string;
@@ -122,6 +126,7 @@ export function SalesInvoiceScreen({
   submitting,
   setSubmitting,
 }: SalesInvoiceScreenProps) {
+  const { keyboardOpen } = useViewport();
   const isPurchase = mode === 'purchase';
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -139,16 +144,13 @@ export function SalesInvoiceScreen({
   const [pendingQty, setPendingQty] = useState<number>(1);
   const [qtyPadTarget, setQtyPadTarget] = useState<'next' | 'last'>('last');
 
-  // Checkout ("حاسب") modal state
+  // Checkout ("حاسب") modal state — never auto-select cash or credit
   const [checkoutOpen, setCheckoutOpen] = useState(false);
-  const [checkoutMethod, setCheckoutMethod] = useState<CheckoutMethod>(() => {
-    if (payMethod === 'credit') return 'credit';
-    if (payMethod === 'bank') return 'card';
-    return 'cash';
-  });
+  const [checkoutMethod, setCheckoutMethod] = useState<CheckoutMethod | null>(null);
+  const [checkoutError, setCheckoutError] = useState<string>('');
   const [invDiscountType, setInvDiscountType] = useState<'percent' | 'amount'>('percent');
   const [invDiscountInput, setInvDiscountInput] = useState<string>('0');
-  const [paidInputStr, setPaidInputStr] = useState<string>('0');
+  const [paidInputStr, setPaidInputStr] = useState<string>('');
   const [customerSearch, setCustomerSearch] = useState('');
   const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
   const [partyPickerOpen, setPartyPickerOpen] = useState(false);
@@ -173,6 +175,7 @@ export function SalesInvoiceScreen({
   const [priceCheckCamOpen, setPriceCheckCamOpen] = useState(false);
   const [savedDoc, setSavedDoc] = useState<DocRow | null>(null);
   const [savedKindLabel, setSavedKindLabel] = useState<string>('فاتورة مبيعات');
+  const [sharingDoc, setSharingDoc] = useState(false);
 
   const pendingSalesDrafts = useMemo(
     () =>
@@ -405,11 +408,11 @@ export function SalesInvoiceScreen({
       ctx.notify('أضف صنفاً واحداً على الأقل قبل المحاسبة.', 'warn');
       return;
     }
-    const initMethod: CheckoutMethod = payMethod === 'credit' ? 'credit' : payMethod === 'bank' ? 'card' : 'cash';
-    setCheckoutMethod(initMethod);
+    setCheckoutMethod(null);
+    setCheckoutError('');
     setInvDiscountType('percent');
     setInvDiscountInput('0');
-    setPaidInputStr(initMethod === 'credit' ? '0' : rawTotal.toFixed(2));
+    setPaidInputStr('');
     if (partyId) {
       const p = parties.find((x) => x.id === partyId);
       setCustomerSearch(p?.name || '');
@@ -423,6 +426,7 @@ export function SalesInvoiceScreen({
   // Keep paid input aligned when checkout method or invoice discount changes
   function selectCheckoutMethod(m: CheckoutMethod) {
     setCheckoutMethod(m);
+    setCheckoutError('');
     if (m === 'credit') {
       setPaidInputStr('0');
     } else if (m === 'quote') {
@@ -585,6 +589,11 @@ export function SalesInvoiceScreen({
       ctx.notify('أضف صنفاً واحداً على الأقل.', 'warn');
       return;
     }
+    if (!checkoutMethod) {
+      setCheckoutError('اختر طريقة الدفع');
+      ctx.notify('اختر طريقة الدفع', 'warn');
+      return;
+    }
 
     const isQuoteOrOrder = checkoutMethod === 'quote';
     let effectivePartyId: string | null = partyId || null;
@@ -595,6 +604,14 @@ export function SalesInvoiceScreen({
       const matched = parties.find((c) => (c.name || '').toLowerCase() === q);
       if (matched) effectivePartyId = matched.id;
     }
+
+    if (!isQuoteOrOrder && checkoutMethod === 'credit' && !effectivePartyId) {
+      const msg = isPurchase ? 'اختر المورد للشراء الآجل' : 'اختر العميل للبيع الآجل';
+      setCheckoutError(msg);
+      ctx.notify(msg, 'warn');
+      return;
+    }
+    setCheckoutError('');
 
     // Build enriched lines and distribute invoice-level discount proportionally for exact accounting balance
     const baseLines = lines.map((l) => {
@@ -658,6 +675,7 @@ export function SalesInvoiceScreen({
     // Resolve backend-compatible payMethod & paid amount
     let backendPayMethod: 'cash' | 'credit' | 'bank' | 'partial' = 'cash';
     let effectivePaid = finalTotal;
+    const effectivePaidInput = paidInputStr.trim() === '' && checkoutMethod !== 'credit' ? finalTotal : paidNum;
 
     if (checkoutMethod === 'credit') {
       if (paidNum > 0 && paidNum < finalTotal) {
@@ -671,17 +689,17 @@ export function SalesInvoiceScreen({
         effectivePaid = 0;
       }
     } else if (checkoutMethod === 'card' || checkoutMethod === 'cheque') {
-      if (paidNum > 0 && paidNum < finalTotal) {
+      if (effectivePaidInput > 0 && effectivePaidInput < finalTotal) {
         backendPayMethod = 'partial';
-        effectivePaid = round2(paidNum);
+        effectivePaid = round2(effectivePaidInput);
       } else {
         backendPayMethod = 'bank';
         effectivePaid = finalTotal;
       }
     } else if (checkoutMethod === 'cash') {
-      if (paidNum > 0 && paidNum < finalTotal) {
+      if (effectivePaidInput > 0 && effectivePaidInput < finalTotal) {
         backendPayMethod = 'partial';
-        effectivePaid = round2(paidNum);
+        effectivePaid = round2(effectivePaidInput);
       } else {
         backendPayMethod = 'cash';
         effectivePaid = finalTotal;
@@ -689,12 +707,9 @@ export function SalesInvoiceScreen({
     }
 
     if (!isQuoteOrOrder && (backendPayMethod === 'credit' || backendPayMethod === 'partial') && !effectivePartyId) {
-      ctx.notify(
-        isPurchase
-          ? 'الشراء الآجل أو الجزئي يتطلب اختيار مورد مسجل من القائمة.'
-          : 'البيع الآجل أو الجزئي يتطلب اختيار عميل مسجل من القائمة.',
-        'warn',
-      );
+      const msg = isPurchase ? 'اختر المورد للشراء الآجل' : 'اختر العميل للبيع الآجل';
+      setCheckoutError(msg);
+      ctx.notify(msg, 'warn');
       return;
     }
 
@@ -920,69 +935,68 @@ export function SalesInvoiceScreen({
 
   function handleShareSavedDoc(d: DocRow) {
     const p = d.party_id ? ctx.parties.find((x) => x.id === d.party_id) || null : null;
-    const text = buildInvoiceWhatsAppText(d, ctx.settings, p);
-    const phoneRaw = (p?.phone || '').replace(/\D+/g, '');
-    const phone = phoneRaw.startsWith('05') ? `966${phoneRaw.slice(1)}` : phoneRaw;
-    const url = phone ? `https://wa.me/${phone}?text=${encodeURIComponent(text)}` : `https://wa.me/?text=${encodeURIComponent(text)}`;
-    window.open(url, '_blank', 'noopener,noreferrer');
+    openDocShare(d, p);
   }
 
   return (
-    <div dir="rtl" className="min-h-dvh flex flex-col bg-[var(--bg)] text-[var(--tx)]">
-      {/* ==================== 1. TOP HEADER BAR ==================== */}
-      <header
-        dir="ltr"
-        className="sticky top-0 z-30 bg-[var(--card)] border-b border-[var(--bd)] pt-[env(safe-area-inset-top)] shadow-[var(--shadow-sm)]"
-      >
-        <div className="h-[52px] px-2 flex items-center justify-between gap-2">
-          {/* Left: Back (<) */}
-          <button
-            type="button"
-            aria-label="رجوع"
-            onClick={() => ctx.goBack()}
-            className="w-11 h-11 rounded-[var(--r-sm)] inline-flex items-center justify-center text-[var(--pri)] active:bg-[var(--surface-2)] cursor-pointer shrink-0"
-          >
-            <ChevronLeft className="w-6 h-6" strokeWidth={2.4} />
-          </button>
+    <EntryScreenLayout
+      header={
+        <div
+          dir="ltr"
+          className={`bg-[var(--card)] border-b border-[var(--bd)] ${keyboardOpen ? 'pt-0.5' : 'pt-[env(safe-area-inset-top)]'} shadow-[var(--shadow-sm)]`}
+        >
+          <div className={`${keyboardOpen ? 'h-[40px]' : 'h-[50px]'} px-2 flex items-center justify-between gap-2 transition-all duration-150`}>
+            {/* Left: Back (<) */}
+            <button
+              type="button"
+              aria-label="رجوع"
+              onClick={() => ctx.goBack()}
+              className={`${keyboardOpen ? 'w-9 h-9' : 'w-10 h-10'} rounded-[var(--r-sm)] inline-flex items-center justify-center text-[var(--pri)] active:bg-[var(--surface-2)] cursor-pointer shrink-0`}
+            >
+              <ChevronLeft className={keyboardOpen ? 'w-5 h-5' : 'w-6 h-6'} strokeWidth={2.4} />
+            </button>
 
-          {/* Center: Title */}
-          <h1 className="text-[18px] font-bold text-[var(--tx)] tracking-tight truncate">
-            {isPurchase ? 'المشتريات' : 'المبيعات'}
-          </h1>
+            {/* Center: Title */}
+            <h1 className={`${keyboardOpen ? 'text-[15px]' : 'text-[17.5px]'} font-bold text-[var(--tx)] tracking-tight truncate`}>
+              {isPurchase ? 'المشتريات' : 'المبيعات'}
+            </h1>
 
-          {/* Right: Menu (≡) */}
-          <button
-            type="button"
-            aria-label="القائمة"
-            onClick={() => window.dispatchEvent(new CustomEvent('orvex:open-menu'))}
-            className="w-11 h-11 rounded-[var(--r-sm)] inline-flex items-center justify-center text-[var(--tx)] active:bg-[var(--surface-2)] cursor-pointer shrink-0"
-          >
-            <Menu className="w-6 h-6" strokeWidth={2.2} />
-          </button>
-        </div>
-
-        {/* Compact Invoice Number + Customer Picker + Sales Quick Buttons (معلقة / فحص السعر) */}
-        <div dir="rtl" className="flex items-center gap-1.5 px-2.5 py-2 bg-[var(--surface-2)] border-t border-[var(--bd)]">
-          <div className="h-9 px-2 rounded-[var(--r-sm)] bg-[var(--card)] border border-[var(--bd)] inline-flex items-center gap-0.5 text-[12px] font-bold text-[var(--pri)] tabular-nums shrink-0">
-            <span className="text-[var(--mu)] font-semibold">#</span>
-            <span>{invoiceNumberLabel}</span>
+            {/* Right: Menu (≡) */}
+            <button
+              type="button"
+              aria-label="القائمة"
+              onClick={() => window.dispatchEvent(new CustomEvent('orvex:open-menu'))}
+              className={`${keyboardOpen ? 'w-9 h-9' : 'w-10 h-10'} rounded-[var(--r-sm)] inline-flex items-center justify-center text-[var(--tx)] active:bg-[var(--surface-2)] cursor-pointer shrink-0`}
+            >
+              <Menu className={keyboardOpen ? 'w-5 h-5' : 'w-6 h-6'} strokeWidth={2.2} />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setPartyPickerSearch('');
-              setPartyPickerOpen(true);
-            }}
-            className={`flex-1 min-w-0 h-9 px-2.5 rounded-[var(--r-sm)] border flex items-center justify-between gap-1 text-[12.5px] font-bold cursor-pointer transition-colors ${
-              selectedParty
-                ? 'bg-[var(--primary-soft)] border-[var(--pri)]/45 text-[var(--pri)]'
-                : 'bg-[var(--card)] border-[var(--border-strong)] text-[var(--tx)]'
-            }`}
-          >
+        </div>
+      }
+      metaRow={
+        <div className="bg-[var(--surface-2)] border-b border-[var(--bd)]">
+          {/* Compact Invoice Number + Customer Picker + Sales Quick Buttons (معلقة / فحص السعر) */}
+          <div dir="rtl" className={`flex items-center gap-1.5 px-2.5 ${keyboardOpen ? 'py-1' : 'py-1.5'}`}>
+            <div className={`${keyboardOpen ? 'h-7 px-1.5 text-[11px]' : 'h-9 px-2 text-[12px]'} rounded-[var(--r-sm)] bg-[var(--card)] border border-[var(--bd)] inline-flex items-center gap-0.5 font-bold text-[var(--pri)] tabular-nums shrink-0`}>
+              <span className="text-[var(--mu)] font-semibold">#</span>
+              <span>{invoiceNumberLabel}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setPartyPickerSearch('');
+                setPartyPickerOpen(true);
+              }}
+              className={`flex-1 min-w-0 ${keyboardOpen ? 'h-7 px-2 text-[11.5px]' : 'h-9 px-2.5 text-[12.5px]'} rounded-[var(--r-sm)] border flex items-center justify-between gap-1 font-bold cursor-pointer transition-colors ${
+                selectedParty
+                  ? 'bg-[var(--primary-soft)] border-[var(--pri)]/45 text-[var(--pri)]'
+                  : 'bg-[var(--card)] border-[var(--border-strong)] text-[var(--tx)]'
+              }`}
+            >
             <span className="inline-flex items-center gap-1 min-w-0">
               <User className="w-3.5 h-3.5 shrink-0 opacity-80" />
               <span className="truncate">
-                {selectedParty ? selectedParty.shop_name || selectedParty.name : isPurchase ? 'مورد نقدي' : 'عميل نقدي'}
+                {selectedParty ? selectedParty.shop_name || selectedParty.name : isPurchase ? 'مورد نقدي' : 'بدون عميل'}
               </span>
             </span>
             <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-70" />
@@ -1053,9 +1067,10 @@ export function SalesInvoiceScreen({
             </button>
           </div>
         )}
-
-        {/* ==================== 2. QUICK TOOLBAR & SEARCH ROW (RTL) ==================== */}
-        <div dir="rtl" className="px-2.5 py-2 bg-[var(--card)] border-t border-[var(--bd)] flex items-center gap-1.5">
+        </div>
+      }
+      toolbar={
+        <div dir="rtl" className={`px-2.5 ${keyboardOpen ? 'py-1.5' : 'py-2'} bg-[var(--card)] border-b border-[var(--bd)] flex items-center gap-1.5`}>
           {/* 1. Barcode Camera Scan */}
           <button
             type="button"
@@ -1170,11 +1185,11 @@ export function SalesInvoiceScreen({
             <span>حاسب</span>
           </button>
         </div>
-
-        {/* Table Column Header */}
+      }
+      tableHeader={
         <div
           dir="rtl"
-          className="grid grid-cols-[minmax(0,1fr)_58px_48px_64px_30px] gap-1 px-2 py-2 bg-[var(--surface-2)] border-t border-[var(--bd)] text-[12.5px] font-bold text-[var(--mu)] items-center"
+          className={`grid grid-cols-[minmax(0,1fr)_58px_48px_64px_30px] gap-1 px-2 ${keyboardOpen ? 'py-1' : 'py-1.5'} bg-[var(--surface-2)] border-b border-[var(--bd)] text-[12px] font-bold text-[var(--mu)] items-center`}
         >
           <div className="text-start pe-1">المنتج</div>
           <div className="text-center">السعر</div>
@@ -1182,11 +1197,52 @@ export function SalesInvoiceScreen({
           <div className="text-center">الإجمالي</div>
           <div className="text-center" aria-hidden="true" />
         </div>
-      </header>
+      }
+      bodyClassName="divide-y divide-[var(--bd)]"
+      footer={
+        <div dir="rtl">
+          <div className={`px-3 ${keyboardOpen ? 'py-1.5' : 'py-2'} flex items-center justify-between gap-2.5`}>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                aria-label="لوحة الأرقام والكمية"
+                onClick={openQtyPad}
+                className={`${keyboardOpen ? 'w-8 h-8' : 'w-9 h-9'} rounded-[10px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--pri)] inline-flex items-center justify-center active:bg-[var(--primary-soft)] cursor-pointer shrink-0 transition-colors`}
+              >
+                <Calculator className="w-4 h-4" />
+              </button>
+              <div className="text-[12px] font-bold text-[var(--tx)] leading-tight whitespace-nowrap">
+                {effectiveTaxRate > 0 ? 'الإجمالي + TAX' : 'الإجمالي'}
+              </div>
+            </div>
 
-      {/* ==================== 3. ITEMS TABLE BODY ==================== */}
-      <main className="flex-1 overflow-y-auto pb-[130px] divide-y divide-[var(--bd)]">
-        {lines.map((l, idx) => {
+            <button
+              type="button"
+              onClick={openCheckout}
+              className={`flex-1 min-w-0 ${keyboardOpen ? 'h-10' : 'h-12'} px-3 rounded-[13px] orvex-pri-grad flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-transform shadow-[var(--shadow-button)]`}
+            >
+              <span className={`${keyboardOpen ? 'text-[18px]' : 'text-[21px]'} font-extrabold tabular-nums leading-none truncate`}>
+                {rawTotal.toFixed(2)}
+              </span>
+              <span className="text-[12.5px] font-bold opacity-95 shrink-0">{currencyLabel}</span>
+            </button>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <span className="text-[12px] font-bold text-[var(--tx)]">ع.ق</span>
+              <div className={`min-w-[46px] ${keyboardOpen ? 'h-8' : 'h-10'} px-2 rounded-[10px] bg-[var(--surface-2)] border border-[var(--border-strong)] flex items-center justify-center text-[13.5px] font-bold tabular-nums text-[var(--pri)]`}>
+                {fmtCleanNum(totalQty)}
+              </div>
+            </div>
+          </div>
+          {!keyboardOpen && (
+            <div className="px-3.5 py-1 bg-[var(--surface-2)] border-t border-[var(--bd)] text-[12px] font-semibold text-[var(--mu)] truncate text-start">
+              {rawTotal > 0 ? tafqeetArabic(rawTotal, currency) : `فقط صفر ${currencyLabel} لا غير.`}
+            </div>
+          )}
+        </div>
+      }
+    >
+      {lines.map((l, idx) => {
           const itemName = resolveLineName(l, ctx.items);
           const itemBarcode = resolveLineBarcode(l, ctx.items);
           const rowNet = round2(Math.max(0, Number(l.qty || 0) * Number(l.price || 0) - Number(l.discount || 0)));
@@ -1253,77 +1309,32 @@ export function SalesInvoiceScreen({
         })}
 
         {lines.length === 0 && (
-          <div className="py-16 px-6 text-center space-y-2">
-            <div className="w-12 h-12 mx-auto rounded-2xl bg-[var(--primary-soft)] text-[var(--pri)] inline-flex items-center justify-center">
-              <Search className="w-6 h-6" />
-            </div>
+          <div className={`${keyboardOpen ? 'py-6' : 'py-14'} px-6 text-center space-y-2`}>
+            {!keyboardOpen && (
+              <div className="w-12 h-12 mx-auto rounded-2xl bg-[var(--primary-soft)] text-[var(--pri)] inline-flex items-center justify-center">
+                <Search className="w-6 h-6" />
+              </div>
+            )}
             <div className="text-[13.5px] font-semibold text-[var(--tx)]">الفاتورة فارغة</div>
             <div className="text-[12px] text-[var(--mu)]">
               ابحث عن منتج، أو استخدم الكاميرا، أو اضغط على أيقونة الأصناف لإضافتها.
             </div>
           </div>
         )}
-      </main>
-
-      {/* ==================== 4. FIXED BOTTOM TOTALS BAR + TAFQEET ==================== */}
-      <footer
-        dir="rtl"
-        className="fixed bottom-0 inset-x-0 z-30 max-w-[460px] mx-auto bg-[var(--card)]/98 backdrop-blur-md border-t border-[var(--border-strong)] shadow-[var(--shadow-sheet)] pb-[max(0.5rem,env(safe-area-inset-bottom))]"
-      >
-        <div className="px-3 py-2 flex items-center justify-between gap-2.5">
-          {/* Right: الإجمالي + TAX + Keypad icon separated cleanly (zero overlap) */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              aria-label="لوحة الأرقام والكمية"
-              onClick={openQtyPad}
-              className="w-9 h-9 rounded-[10px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--pri)] inline-flex items-center justify-center active:bg-[var(--primary-soft)] cursor-pointer shrink-0 transition-colors"
-            >
-              <Calculator className="w-4.5 h-4.5" />
-            </button>
-            <div className="text-[12.5px] font-bold text-[var(--tx)] leading-tight whitespace-nowrap">
-              {effectiveTaxRate > 0 ? 'الإجمالي + TAX' : 'الإجمالي'}
-            </div>
-          </div>
-
-          {/* Center: Prominent ORVEX Emerald Total Card */}
-          <button
-            type="button"
-            onClick={openCheckout}
-            className="flex-1 min-w-0 h-12 px-3.5 rounded-[13px] orvex-pri-grad flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-transform shadow-[var(--shadow-button)]"
-          >
-            <span className="text-[21px] font-extrabold tabular-nums leading-none truncate">
-              {rawTotal.toFixed(2)}
-            </span>
-            <span className="text-[13px] font-bold opacity-95 shrink-0">{currencyLabel}</span>
-          </button>
-
-          {/* Left: ع.ق + Total Quantity Box */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[12.5px] font-bold text-[var(--tx)]">ع.ق</span>
-            <div className="min-w-[50px] h-10 px-2 rounded-[10px] bg-[var(--surface-2)] border border-[var(--border-strong)] flex items-center justify-center text-[14px] font-bold tabular-nums text-[var(--pri)]">
-              {fmtCleanNum(totalQty)}
-            </div>
-          </div>
-        </div>
-
-        {/* Arabic Tafqeet line directly under bar */}
-        <div className="px-3.5 py-1.5 bg-[var(--surface-2)] border-t border-[var(--bd)] text-[12.5px] font-semibold text-[var(--mu)] truncate text-start">
-          {rawTotal > 0 ? tafqeetArabic(rawTotal, currency) : `فقط صفر ${currencyLabel} لا غير.`}
-        </div>
-      </footer>
 
       {/* ==================== 5. CHECKOUT MODAL "حاسب" (Screenshots 5 & 6) ==================== */}
       {checkoutOpen && (
         <div
           dir="rtl"
-          className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-[var(--backdrop)] backdrop-blur-[1.5px]"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-3 bg-[var(--backdrop)] backdrop-blur-[1.5px]"
+          style={{ height: 'var(--app-vvh, 100dvh)' }}
           onClick={() => !submitting && setCheckoutOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[420px] max-h-[90dvh] overflow-y-auto rounded-[var(--r-card)] bg-[var(--card)] border border-[var(--border-strong)] shadow-[var(--shadow-drawer)] p-4 space-y-3.5 orvex-sheet-enter"
+            className="w-full max-w-[440px] max-h-[calc(var(--app-vvh,100dvh)-0.5rem)] flex flex-col rounded-t-[20px] sm:rounded-[var(--r-card)] bg-[var(--card)] border border-[var(--border-strong)] shadow-[var(--shadow-drawer)] overflow-hidden orvex-sheet-enter"
           >
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3.5">
             {/* Payment Method (Horizontally Scrollable Radio Options) */}
             <div className="space-y-1.5">
               <div className="text-[12px] font-bold text-[var(--mu)]">طريقة الدفع</div>
@@ -1452,7 +1463,7 @@ export function SalesInvoiceScreen({
                     className="w-full h-11 px-3 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border-strong)] text-[14px] text-[var(--tx)] placeholder:text-[var(--mu)] focus:outline-none focus:border-[var(--pri)]"
                   />
                   {customerDropdownOpen && filteredParties.length > 0 && (
-                    <div className="absolute top-[46px] inset-x-0 z-50 rounded-[var(--r-sm)] bg-[var(--card)] border border-[var(--border-strong)] shadow-[var(--shadow-drawer)] max-h-[160px] overflow-y-auto divide-y divide-[var(--bd)]">
+                    <div className="mt-1.5 rounded-[var(--r-sm)] bg-[var(--card)] border border-[var(--border-strong)] shadow-[var(--shadow-drawer)] max-h-[160px] overflow-y-auto divide-y divide-[var(--bd)]">
                       {filteredParties.map((c) => (
                         <button
                           key={c.id}
@@ -1462,6 +1473,7 @@ export function SalesInvoiceScreen({
                             setPartyId(c.id);
                             setCustomerSearch(c.name);
                             setCustomerDropdownOpen(false);
+                            setCheckoutError('');
                           }}
                           className="w-full px-3 py-2.5 text-start flex items-center justify-between gap-2 active:bg-[var(--primary-soft)] cursor-pointer"
                         >
@@ -1494,21 +1506,25 @@ export function SalesInvoiceScreen({
               />
             </div>
 
-            {/* Warning when credit/partial selected on cash customer */}
-            {!isPurchase && !partyId && checkoutMethod !== 'quote' && (checkoutMethod === 'credit' || paidNum < finalTotal - 0.005) && (
-              <div className="px-3 py-2 rounded-[var(--r-sm)] bg-[var(--error-soft)] border border-[var(--er)]/35 text-[12.5px] font-bold text-[var(--er)]">
-                البيع الآجل ممنوع على «عميل نقدي» — اختر عميلاً مسجلاً لإتمام البيع.
-              </div>
-            )}
-
             {checkoutMethod === 'quote' && (
               <div className="px-3 py-2 rounded-[var(--r-sm)] bg-[var(--primary-soft)] border border-[var(--pri)]/30 text-[12.5px] font-bold text-[var(--pri)]">
                 عرض سعر فقط — لا يؤثر على المخزون أو الحسابات.
               </div>
             )}
+            </div>
 
-            {/* Bottom Actions: حفظ كعرض سعر / معلقة / متابعة */}
-            <div className="space-y-2 pt-2 border-t border-[var(--bd)]">
+            {/* Pinned Bottom Actions — always visible */}
+            <div className="shrink-0 px-4 pt-2.5 pb-[max(0.85rem,env(safe-area-inset-bottom))] bg-[var(--card)] border-t border-[var(--bd)] space-y-2">
+              {checkoutError && (
+                <div className="px-3 py-2 rounded-[var(--r-sm)] bg-[var(--error-soft)] border border-[var(--er)]/35 text-[13px] font-bold text-[var(--er)]">
+                  {checkoutError}
+                </div>
+              )}
+              {!checkoutError && !isPurchase && !partyId && checkoutMethod === 'credit' && (
+                <div className="px-3 py-2 rounded-[var(--r-sm)] bg-[var(--error-soft)] border border-[var(--er)]/35 text-[13px] font-bold text-[var(--er)]">
+                  اختر العميل للبيع الآجل
+                </div>
+              )}
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -1520,12 +1536,9 @@ export function SalesInvoiceScreen({
                 </button>
                 <button
                   type="button"
-                  disabled={
-                    submitting ||
-                    (!isPurchase && !partyId && checkoutMethod !== 'quote' && (checkoutMethod === 'credit' || paidNum < finalTotal - 0.005))
-                  }
+                  disabled={submitting}
                   onClick={handleCheckoutSubmit}
-                  className="flex-1 h-11 px-5 rounded-[var(--r-sm)] orvex-pri-grad font-bold text-[14px] cursor-pointer disabled:opacity-45"
+                  className="flex-1 h-11 px-5 rounded-[var(--r-sm)] orvex-pri-grad font-bold text-[14.5px] cursor-pointer disabled:opacity-45"
                 >
                   {submitting
                     ? 'جاري الحفظ...'
@@ -2034,7 +2047,7 @@ export function SalesInvoiceScreen({
                       : 'bg-[var(--card)] text-[var(--tx)] active:bg-[var(--primary-soft)]/50'
                   }`}
                 >
-                  <span className="text-[14.5px] font-bold">{isPurchase ? 'مورد نقدي (عام)' : 'عميل نقدي (عام)'}</span>
+                  <span className="text-[14.5px] font-bold">{isPurchase ? 'مورد نقدي (عام)' : 'بدون عميل'}</span>
                   {!partyId && <span className="text-[12.5px] font-extrabold">محدد</span>}
                 </button>
 
@@ -2115,7 +2128,7 @@ export function SalesInvoiceScreen({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="font-bold text-[14.5px] text-[var(--tx)] truncate">
-                          {d.party_shop_name || d.party_name || 'عميل نقدي'}
+                          {d.party_shop_name || d.party_name || 'بدون عميل'}
                         </div>
                         <div className="text-[12px] font-medium text-[var(--mu)] tabular-nums mt-0.5">
                           {d.code} · {formatDateAr(d.date, ctx.lang)}
@@ -2300,14 +2313,16 @@ export function SalesInvoiceScreen({
         <div
           dir="rtl"
           className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-[var(--backdrop)] backdrop-blur-[1.5px]"
+          style={{ height: 'var(--app-vvh, 100dvh)' }}
           onClick={() => {
+            if (sharingDoc) return;
             setSavedDoc(null);
             setTimeout(() => searchInputRef.current?.focus(), 80);
           }}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[380px] rounded-[18px] bg-[var(--card)] border border-[var(--border-strong)] shadow-[var(--shadow-drawer)] p-5 space-y-4 text-center orvex-sheet-enter"
+            className="w-full max-w-[380px] max-h-[calc(var(--app-vvh,100dvh)-1.5rem)] overflow-y-auto rounded-[18px] bg-[var(--card)] border border-[var(--border-strong)] shadow-[var(--shadow-drawer)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4 text-center orvex-sheet-enter"
           >
             <div className="w-12 h-12 mx-auto rounded-full bg-[var(--success-soft)] text-[var(--ok)] inline-flex items-center justify-center">
               <CheckCircle2 className="w-7 h-7" />
@@ -2315,7 +2330,8 @@ export function SalesInvoiceScreen({
             <div className="space-y-1">
               <div className="font-extrabold text-[17px] text-[var(--tx)]">تم حفظ {savedKindLabel}</div>
               <div className="text-[13px] font-semibold text-[var(--mu)] tabular-nums">
-                {savedDoc.code} · {savedDoc.party_shop_name || savedDoc.party_name || 'عميل نقدي'}
+                {savedDoc.code}
+                {savedDoc.party_shop_name || savedDoc.party_name ? ` · ${savedDoc.party_shop_name || savedDoc.party_name}` : ''}
               </div>
               <div className="text-[22px] font-extrabold text-[var(--pri)] tabular-nums pt-1">
                 {formatMoney(savedDoc.total, savedDoc.currency || currency, ctx.lang)}
@@ -2331,20 +2347,23 @@ export function SalesInvoiceScreen({
                 type="button"
                 onClick={() => {
                   const p = savedDoc.party_id ? ctx.parties.find((x) => x.id === savedDoc.party_id) || null : null;
-                  exportInvoicePDF({ doc: savedDoc, settings: ctx.settings, party: p, lang: ctx.lang });
+                  printInvoiceHtml({ doc: savedDoc, settings: ctx.settings, party: p, lang: ctx.lang }).catch(() =>
+                    ctx.notify('تعذر فتح الطباعة — استخدم زر مشاركة لتنزيل PDF', 'warn'),
+                  );
                 }}
                 className="h-11 rounded-[12px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] font-bold text-[13.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Printer className="w-4 h-4 text-[var(--pri)]" />
-                <span>طباعة / PDF</span>
+                <span>طباعة</span>
               </button>
               <button
                 type="button"
+                disabled={sharingDoc}
                 onClick={() => handleShareSavedDoc(savedDoc)}
-                className="h-11 rounded-[12px] bg-[var(--success-soft)] border border-[var(--ok)]/30 text-[var(--ok)] font-bold text-[13.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                className="h-11 rounded-[12px] bg-[var(--success-soft)] border border-[var(--ok)]/30 text-[var(--ok)] font-bold text-[13.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
-                <MessageCircle className="w-4 h-4" />
-                <span>مشاركة</span>
+                <Share2 className="w-4 h-4" />
+                <span>{sharingDoc ? 'جاري التجهيز...' : 'مشاركة'}</span>
               </button>
             </div>
             <button
@@ -2361,6 +2380,6 @@ export function SalesInvoiceScreen({
           </div>
         </div>
       )}
-    </div>
+    </EntryScreenLayout>
   );
 }

@@ -578,6 +578,14 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
   const partyById = new Map<string, PartyRef>();
   const itemById = new Map<string, ItemRef>();
   const phoneByNormalized = new Map<string, { phone: string; name: string }>();
+  const overdueInvoicePhones: Array<{
+    code: string;
+    customer: string;
+    partyId: string | null;
+    phone: string;
+    remaining: number;
+    sourceId?: string;
+  }> = [];
   const sourceRegistry = new Map<string, AssistantSourceLink>();
   const autoSourceIds: string[] = [];
   const unauthorizedTopics: string[] = [];
@@ -648,7 +656,7 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
         operatingExpenses: inc.opex,
         netProfit: inc.profit,
         todayNetProfit: todayInc.profit,
-        todayNetSales: todayInc.netSales,
+        todayNetSalesBeforeTax: todayInc.netSales,
         todayOpex: todayInc.opex,
         vatOutput: bs.taxOut,
         vatInput: bs.taxIn,
@@ -850,7 +858,7 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
           id: c.id,
           name: c.name,
           ...(canSeeCustomerBal ? { balanceOwedByCustomer: c.balance, creditLimit: c.creditLimit } : {}),
-          ...(canSeeCustomerPhone && c.normPhone ? { phone: c.normPhone } : {}),
+          ...(canSeeCustomerPhone && c.normPhone ? { hasPhone: true } : {}),
           sourceId: sourceRegistry.has(srcId) ? srcId : undefined,
         };
       };
@@ -899,7 +907,6 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
           id: s.id,
           name: s.name,
           ...(canSeeSupplierBal ? { balanceOwedToSupplier: s.balance } : {}),
-          ...(s.normPhone && (canView('ORV-030') || canView('ORV-033')) ? { phone: s.normPhone } : {}),
           sourceId: sourceRegistry.has(srcId) ? srcId : undefined,
         };
       };
@@ -935,18 +942,27 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
         .prepare(
           `SELECT kind, COUNT(*) AS cnt,
                   COALESCE(SUM(COALESCE(NULLIF(base_total, 0), total)), 0) AS total_amt,
+                  COALESCE(SUM(COALESCE(NULLIF(base_total, 0), total) - (COALESCE(tax_amount, 0) / COALESCE(NULLIF(exchange_rate, 0), 1))), 0) AS net_before_tax_amt,
                   COALESCE(SUM(remaining), 0) AS remaining_amt
            FROM docs
            WHERE ${baseWhere} ${extraWhere}
            GROUP BY kind`,
         )
-        .all(...baseParams, ...extraParams) as Array<{ kind: string; cnt: number; total_amt: number; remaining_amt: number }>;
+        .all(...baseParams, ...extraParams) as Array<{
+          kind: string;
+          cnt: number;
+          total_amt: number;
+          net_before_tax_amt: number;
+          remaining_amt: number;
+        }>;
       const agg = {
         salesCount: 0,
         salesTotal: 0,
+        salesNetBeforeTax: 0,
         salesRemaining: 0,
         salesReturnsCount: 0,
         returnsTotal: 0,
+        returnsNetBeforeTax: 0,
         purchasesCount: 0,
         purchasesTotal: 0,
         purchasesRemaining: 0,
@@ -962,10 +978,11 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
       };
       for (const r of rows) {
         const tot = r2(r.total_amt || 0);
+        const netBt = r2(r.net_before_tax_amt || 0);
         const rem = r2(r.remaining_amt || 0);
         const cnt = Number(r.cnt || 0);
-        if (r.kind === 'sale') { agg.salesCount = cnt; agg.salesTotal = tot; agg.salesRemaining = rem; }
-        else if (r.kind === 'sale_return') { agg.salesReturnsCount = cnt; agg.returnsTotal = tot; }
+        if (r.kind === 'sale') { agg.salesCount = cnt; agg.salesTotal = tot; agg.salesNetBeforeTax = netBt; agg.salesRemaining = rem; }
+        else if (r.kind === 'sale_return') { agg.salesReturnsCount = cnt; agg.returnsTotal = tot; agg.returnsNetBeforeTax = netBt; }
         else if (r.kind === 'purchase') { agg.purchasesCount = cnt; agg.purchasesTotal = tot; agg.purchasesRemaining = rem; }
         else if (r.kind === 'purchase_return') { agg.purchaseReturnsTotal = tot; }
         else if (r.kind === 'receipt') { agg.receiptsCount = cnt; agg.receiptsTotal = tot; }
@@ -987,6 +1004,11 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
     summary.todayOperations = todayAgg;
     summary.thisMonthOperations = monthAgg;
     summary.allTimeOperations = allTimeAgg;
+    if (summary.treasuryAndFinance && typeof summary.treasuryAndFinance === 'object' && allowedDocKinds.includes('sale')) {
+      const tf = summary.treasuryAndFinance as Record<string, unknown>;
+      tf.todaySalesTotalIncludingTax = todayAgg.salesTotal;
+      tf.todaySalesNetBeforeTax = todayAgg.salesNetBeforeTax;
+    }
 
     const reqPeriod = detectRequestedPeriod(userQuery, today);
     let reqAgg: typeof allTimeAgg | null = null;
@@ -1056,10 +1078,22 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
         if (nav) {
           registerSource({ id: srcId, label: `فاتورة ${o.code}`, screen: nav.screen, params: nav.params, value: formatMoneyForSource(r2(o.remaining), currency), kind: 'doc' });
         }
+        const safePhone = canSeeCustomerPhone && party?.phone ? sanitizePhoneDigits(party.phone) : '';
+        if (safePhone) {
+          overdueInvoicePhones.push({
+            code: o.code,
+            customer: party?.name || 'عميل',
+            partyId: o.party_id,
+            phone: safePhone,
+            remaining: r2(o.remaining),
+            sourceId: nav ? srcId : undefined,
+          });
+        }
         return {
           code: o.code,
           customer: party?.name || 'عميل',
-          customerPhone: canSeeCustomerPhone && party?.phone ? sanitizePhoneDigits(party.phone) : undefined,
+          customerId: o.party_id || undefined,
+          hasPhone: Boolean(safePhone),
           date: o.date,
           dueDate: o.due_date || o.date,
           remaining: r2(o.remaining),
@@ -1537,6 +1571,7 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
     partyById,
     itemById,
     phoneByNormalized,
+    overdueInvoicePhones,
     sourceRegistry,
     autoSourceIds,
     defaultWarehouse,
@@ -1692,7 +1727,7 @@ function validateDrafts(
         type: 'sale',
         title: String(d.title || 'مسودة فاتورة بيع').trim().slice(0, 60),
         partyId: validParty?.id || null,
-        partyName: validParty?.name || 'عميل نقدي',
+        partyName: validParty?.name || 'بدون عميل',
         payMethod,
         date: saleDate,
         memo: String(d.memo || '').trim().slice(0, 200),
@@ -1903,6 +1938,7 @@ function validateDrafts(
 function validateWhatsAppActions(
   rawList: unknown,
   phoneByNormalized: Map<string, { phone: string; name: string }>,
+  partyById?: Map<string, PartyRef>,
 ): AssistantWhatsAppAction[] {
   if (!Array.isArray(rawList)) return [];
   const seen = new Set<string>();
@@ -1911,16 +1947,55 @@ function validateWhatsAppActions(
     if (out.length >= 3) break;
     if (!raw || typeof raw !== 'object') continue;
     const item = raw as Record<string, unknown>;
-    const digits = sanitizePhoneDigits(String(item.phone || ''));
     const text = String(item.text || '').trim().slice(0, 600);
-    if (!digits || !text) continue;
-    const matched = phoneByNormalized.get(digits);
-    if (!matched || seen.has(digits)) continue;
-    seen.add(digits);
+    if (!text) continue;
+
+    let resolvedPhone = '';
+    let resolvedName = '';
+
+    // 1. Try matching by partyId (server-side verified customer phone)
+    const custId = String(item.customerId || item.partyId || '').trim();
+    if (custId && partyById) {
+      const p = partyById.get(custId);
+      const pDigits = p && p.type === 'customer' ? sanitizePhoneDigits(p.phone || '') : '';
+      if (p && pDigits) {
+        resolvedPhone = pDigits;
+        resolvedName = p.name;
+      }
+    }
+
+    // 2. Try matching by customerName (normalized exact match against permitted customer map)
+    if (!resolvedPhone && partyById && item.customerName) {
+      const normWanted = normalizeArText(String(item.customerName || ''));
+      if (normWanted) {
+        for (const p of partyById.values()) {
+          if (p.type !== 'customer') continue;
+          const pDigits = sanitizePhoneDigits(p.phone || '');
+          if (pDigits && normalizeArText(p.name) === normWanted) {
+            resolvedPhone = pDigits;
+            resolvedName = p.name;
+            break;
+          }
+        }
+      }
+    }
+
+    // 3. Internal fast-path fallback: verified normalized phone already checked against phoneByNormalized
+    if (!resolvedPhone && item.phone) {
+      const digits = sanitizePhoneDigits(String(item.phone || ''));
+      const matched = digits ? phoneByNormalized.get(digits) : undefined;
+      if (matched) {
+        resolvedPhone = matched.phone;
+        resolvedName = matched.name;
+      }
+    }
+
+    if (!resolvedPhone || seen.has(resolvedPhone)) continue;
+    seen.add(resolvedPhone);
     out.push({
-      label: String(item.label || `تذكير ${matched.name}`).trim().slice(0, 42),
-      customerName: matched.name,
-      phone: matched.phone,
+      label: String(item.label || `تذكير ${resolvedName}`).trim().slice(0, 42),
+      customerName: resolvedName,
+      phone: resolvedPhone,
       text,
     });
   }
@@ -2248,7 +2323,7 @@ function tryBuildDirectSqlReply(
   if (canView('ORV-026') || canView('ORV-027') || canView('ORV-022') || canView('ORV-012')) allowedDocKinds.push('receipt');
   if (canView('ORV-034') || canView('ORV-030') || canView('ORV-036')) allowedDocKinds.push('payment');
 
-  let salesTotal = 0; let salesCount = 0; let returnsTotal = 0;
+  let salesTotal = 0; let salesNetBeforeTax = 0; let salesCount = 0; let returnsTotal = 0;
   let purchasesTotal = 0; let purchasesCount = 0;
   let receiptsTotal = 0; let receiptsCount = 0;
   let paymentsTotal = 0; let expensesTotal = 0;
@@ -2258,16 +2333,24 @@ function tryBuildDirectSqlReply(
     const repDocParams = isFieldRep ? [u.repId, u.id] : [];
     const rows = db
       .prepare(
-        `SELECT kind, COUNT(*) AS cnt, COALESCE(SUM(COALESCE(NULLIF(base_total, 0), total)), 0) AS total_amt
+        `SELECT kind, COUNT(*) AS cnt,
+                COALESCE(SUM(COALESCE(NULLIF(base_total, 0), total)), 0) AS total_amt,
+                COALESCE(SUM(COALESCE(NULLIF(base_total, 0), total) - (COALESCE(tax_amount, 0) / COALESCE(NULLIF(exchange_rate, 0), 1))), 0) AS net_before_tax_amt
          FROM docs
          WHERE tenant_id = ? AND status = 'posted' AND kind IN (${ph}) ${bf.clause} ${repDocClause} AND date = ?
          GROUP BY kind`,
       )
-      .all(tId, ...allowedDocKinds, ...bf.params, ...repDocParams, today) as Array<{ kind: string; cnt: number; total_amt: number }>;
+      .all(tId, ...allowedDocKinds, ...bf.params, ...repDocParams, today) as Array<{
+        kind: string;
+        cnt: number;
+        total_amt: number;
+        net_before_tax_amt: number;
+      }>;
     for (const r of rows) {
       const amt = r2(r.total_amt || 0);
+      const netBt = r2(r.net_before_tax_amt || 0);
       const cnt = Number(r.cnt || 0);
-      if (r.kind === 'sale') { salesCount = cnt; salesTotal = amt; }
+      if (r.kind === 'sale') { salesCount = cnt; salesTotal = amt; salesNetBeforeTax = netBt; }
       else if (r.kind === 'sale_return') { returnsTotal = amt; }
       else if (r.kind === 'purchase') { purchasesCount = cnt; purchasesTotal = amt; }
       else if (r.kind === 'receipt') { receiptsCount = cnt; receiptsTotal = amt; }
@@ -2291,7 +2374,7 @@ function tryBuildDirectSqlReply(
   };
 
   if (allowedDocKinds.length > 0 && hasSalesPerm && topLines.length < 5) {
-    topLines.push(`- مبيعات اليوم: ${fmtAmt(salesTotal, currency)}`);
+    topLines.push(`- مبيعات اليوم (شامل الضريبة): ${fmtAmt(salesTotal, currency)} (الصافي قبل الضريبة: ${fmtAmt(salesNetBeforeTax, currency)})`);
     addSrc({ id: 'report:ORV-012', label: 'فواتير المبيعات', screen: 'ORV-012', value: formatMoneyForSource(salesTotal, currency), kind: 'report' });
   }
   if (allowedDocKinds.length > 0 && hasReceiptPerm && topLines.length < 5) {
@@ -2409,7 +2492,7 @@ function tryBuildFastQuickReply(
     const detailLines: string[] = [];
 
     if (hasSalesPerm) {
-      lines.push(`- مبيعات ${reqPeriod.label}: ${fmtAmt(reqOps.salesTotal, currency)}`);
+      lines.push(`- مبيعات ${reqPeriod.label} (شامل الضريبة): ${fmtAmt(reqOps.salesTotal, currency)} (الصافي قبل الضريبة: ${fmtAmt(reqOps.salesNetBeforeTax, currency)})`);
       pushSourceIf(srcIds, 'report:ORV-012');
       detailLines.push(`- عدد فواتير المبيعات: ${fmtInt(reqOps.salesCount)}`);
       detailLines.push(`- مرتجعات المبيعات: ${fmtAmt(reqOps.returnsTotal, currency)}`);
@@ -2610,7 +2693,7 @@ function tryBuildFastQuickReply(
     const lines: string[] = [];
     const srcIds: string[] = [];
     if (todayOps && hasSalesPerm) {
-      lines.push(`- مبيعات اليوم: ${fmtAmt(todayOps.salesTotal, currency)}`);
+      lines.push(`- مبيعات اليوم (شامل الضريبة): ${fmtAmt(todayOps.salesTotal, currency)} (الصافي قبل الضريبة: ${fmtAmt(todayOps.salesNetBeforeTax, currency)})`);
       pushSourceIf(srcIds, 'report:ORV-012');
     }
     if (hasTodayProfit) {
@@ -2700,15 +2783,17 @@ function tryBuildFastQuickReply(
   }
 
   if (isWhatsAppReminder) {
-    const waRaw = overdueInvoices
-      .filter((o) => o.customerPhone)
+    const overduePhones = Array.isArray(ctx.overdueInvoicePhones) ? ctx.overdueInvoicePhones : [];
+    const waRaw = overduePhones
       .slice(0, 3)
       .map((o) => ({
         label: `تذكير ${o.customer} (${o.code})`,
-        phone: String(o.customerPhone),
+        customerId: o.partyId || undefined,
+        customerName: o.customer,
+        phone: o.phone,
         text: `السلام عليكم ${o.customer}، نود تذكيركم بلطف بالفاتورة رقم ${o.code} بمبلغ متبقٍ ${fmtAmt(o.remaining, currency)}. شاكرين تعاونكم.`,
       }));
-    const wa = validateWhatsAppActions(waRaw, ctx.phoneByNormalized);
+    const wa = validateWhatsAppActions(waRaw, ctx.phoneByNormalized, ctx.partyById);
     if (wa.length === 0) {
       return {
         reply: 'تذكير واتساب:\nما لقيتها — لا توجد فواتير متأخرة بأرقام جوال صالحة لإرسال تذكير حالياً.',
@@ -2719,7 +2804,7 @@ function tryBuildFastQuickReply(
         whatsappActions: [],
       };
     }
-    const srcIds = overdueInvoices.filter((o) => o.customerPhone).slice(0, 3).map((o) => String(o.sourceId || '')).filter(Boolean);
+    const srcIds = overduePhones.slice(0, 3).map((o) => String(o.sourceId || '')).filter(Boolean);
     return {
       reply: `تذكير واتساب:\n- عدد التذكيرات الجاهزة: ${fmtInt(wa.length)}\nاضغط على زر واتساب أدناه لإرسال التذكير مباشرة.`,
       details: '',
@@ -2885,6 +2970,73 @@ export function finalizeAssistantAudit(opts: {
   return tx.immediate();
 }
 
+export function checkDuplicateAssistantRequest(u: Pick<UserSession, 'tenantId' | 'id'>, requestId?: string): boolean {
+  const cleanReqId = sanitizeRequestId(requestId);
+  if (!cleanReqId) return false;
+  const prev = db
+    .prepare('SELECT id FROM assistant_audit_logs WHERE tenant_id = ? AND user_id = ? AND request_id = ?')
+    .get(u.tenantId, u.id, cleanReqId) as { id: string } | undefined;
+  return Boolean(prev);
+}
+
+export function recordFastAssistantAudit(
+  u: UserSession,
+  opts: {
+    actionType: string;
+    requestId?: string;
+    monthKeyOverride?: string;
+    durationMs: number;
+    status?: 'ok' | 'error';
+    httpStatus?: number;
+    errorCode?: string;
+  },
+): AssistantQuotaInfo {
+  const monthKey =
+    opts.monthKeyOverride && /^\d{4}-\d{2}$/.test(opts.monthKeyOverride)
+      ? opts.monthKeyOverride
+      : resolveMonthKey();
+  const cleanReqId = sanitizeRequestId(opts.requestId);
+  const tx = db.transaction(() => {
+    if (cleanReqId) {
+      const prev = db
+        .prepare('SELECT id FROM assistant_audit_logs WHERE tenant_id = ? AND user_id = ? AND request_id = ?')
+        .get(u.tenantId, u.id, cleanReqId) as { id: string } | undefined;
+      if (prev) {
+        return { duplicate: true, quota: getAssistantQuota(u, monthKey) };
+      }
+    }
+    db.prepare(
+      `INSERT INTO assistant_audit_logs (
+        id, tenant_id, branch_id, user_id, user_name, role_key, request_id,
+        action_type, status, http_status, duration_ms, month_key, error_code, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      uid(),
+      u.tenantId,
+      u.branchId || null,
+      u.id,
+      u.name || '',
+      u.roleKey || '',
+      cleanReqId || null,
+      opts.actionType.slice(0, 40),
+      opts.status || 'ok',
+      Math.max(100, Math.min(599, Math.round(opts.httpStatus || 200))),
+      Math.max(0, Math.round(opts.durationMs || 0)),
+      monthKey,
+      String(opts.errorCode || '').slice(0, 40),
+      nowIso(),
+    );
+    return { duplicate: false, quota: getAssistantQuota(u, monthKey) };
+  });
+  const res = tx.immediate();
+  if (res.duplicate) {
+    const err = new Error('هذا الطلب قيد المعالجة أو تم تنفيذه بالفعل. لا داعي لإعادة إرساله.') as Error & { status?: number };
+    err.status = 409;
+    throw err;
+  }
+  return res.quota;
+}
+
 const ALLOWED_AUDIT_STATUSES = new Set(['ok', 'error', 'timeout', 'blocked_quota', 'in_progress']);
 
 export function listAssistantAuditLogs(
@@ -2944,6 +3096,229 @@ export function listAssistantAuditLogs(
   return { logs, quota: getAssistantQuota(u) };
 }
 
+function collectReferencedSourceIds(val: unknown, out = new Set<string>()): Set<string> {
+  if (!val || typeof val !== 'object') return out;
+  if (Array.isArray(val)) {
+    for (const item of val) collectReferencedSourceIds(item, out);
+    return out;
+  }
+  const obj = val as Record<string, unknown>;
+  if (typeof obj.sourceId === 'string' && obj.sourceId.trim()) out.add(obj.sourceId.trim());
+  if (obj.sources && typeof obj.sources === 'object') {
+    for (const v of Object.values(obj.sources as Record<string, unknown>)) {
+      if (typeof v === 'string' && v.trim()) out.add(v.trim());
+    }
+  }
+  for (const [k, v] of Object.entries(obj)) {
+    if (k !== 'sources' && v && typeof v === 'object') collectReferencedSourceIds(v, out);
+  }
+  return out;
+}
+
+export function buildGeminiMinimalPayload(
+  ctx: ReturnType<typeof buildBusinessContext>,
+  message: string,
+  hasImage: boolean,
+): {
+  minimalSummary: Record<string, unknown>;
+  relevantSources: AssistantSourceLink[];
+  relevantScreens: Array<{ code: string; label: string; hint: string }>;
+} {
+  const s = ctx.summary as Record<string, any>;
+  const q = normalizeArText(message);
+
+  const isActionOrDraft =
+    hasImage ||
+    /(سجل|اضف|انشئ|اعمل|سو|سوي|اصرف|قبض|سند|فاتور|مسود|تذكير|واتساب|مهم[هة]|سكان|ارشف)/.test(q);
+  const wantsSales =
+    isActionOrDraft ||
+    /(مبيع|بيع|ايراد|فواتير|مرتجع|عمليات|اليوم|امس|اسبوع|شهر|سن[هة]|مقارن|ملخص|نشاط)/.test(q);
+  const wantsPurchasesOrExpenses =
+    isActionOrDraft || /(مشتري|شرا|مصروف|مصاريف|سند|تحصيل|مورد|عمليات|اليوم|امس|اسبوع|شهر|سن[هة]|مقارن|ملخص|نشاط)/.test(q);
+  const wantsFinance =
+    /(ربح|ارباح|صافي|دخل|خزين|صندوق|بنك|سيول|نقد|ضريب|ميزان|مركز مالي|ذمم|اعمار|مستحق|متوقع|رادار|اخطاء|نشاط|مبيعات اليوم|اليوم)/.test(
+      q,
+    );
+  const wantsCustomers =
+    hasImage ||
+    /(عميل|عملا|زبون|مديون|باقي|متبقي|تحصيل|سند قبض|واتساب|تذكير|متاخر|ذمم)/.test(q) ||
+    (Array.isArray(s.matchedCustomers) && s.matchedCustomers.length > 0);
+  const wantsSuppliers =
+    hasImage ||
+    /(مورد|شرا|مشتري|صرف)/.test(q) ||
+    (Array.isArray(s.matchedSuppliers) && s.matchedSuppliers.length > 0);
+  const wantsLowStock = /(قرب تخلص|نفاد|ناقص|نواقص|منخفض|اعاد[هة] طلب|اقل من الحد)/.test(q);
+  const wantsInventory =
+    hasImage ||
+    wantsLowStock ||
+    /(منتج|صنف|اصناف|مخزون|كميه|كمي[هة]|بضاع|مستودع|مخزن|تالف|جرد|سعر|تكلف)/.test(q) ||
+    (Array.isArray(s.matchedItems) && s.matchedItems.length > 0);
+  const wantsCustody = /(عهد|مندوب|مناديب)/.test(q);
+  const wantsOrg = /(فرع|فروع|موظف|عمال)/.test(q);
+  const wantsNotifs = /(تنبيه|اشعار|رادار|اخطاء)/.test(q);
+  const wantsRecentDocs = /(اخر|احدث|مستندات|فواتير|سجل)/.test(q);
+  const wantsMonthOrAll = /(شهر|سن[هة]|اجمالي|كامل|تاريخ|مقارن)/.test(q);
+
+  const anyDomainMatched =
+    isActionOrDraft ||
+    wantsSales ||
+    wantsPurchasesOrExpenses ||
+    wantsFinance ||
+    wantsCustomers ||
+    wantsSuppliers ||
+    wantsInventory ||
+    wantsCustody ||
+    wantsOrg ||
+    wantsNotifs;
+
+  const minimalSummary: Record<string, unknown> = {
+    today: s.today,
+    companyName: s.companyName,
+    currency: s.currency,
+    taxEnabled: s.taxEnabled,
+    taxRate: s.taxRate,
+    taxMode: s.taxMode,
+    userName: s.userName,
+    userRole: s.userRole,
+    isFieldRep: s.isFieldRep,
+    ...(isActionOrDraft
+      ? {
+          canAddNewItem: s.canAddNewItem,
+          allowRepExpenseFromCustody: s.allowRepExpenseFromCustody,
+          allowedDraftKinds: s.allowedDraftKinds,
+        }
+      : {}),
+    ...(Array.isArray(s.unauthorizedTopics) && s.unauthorizedTopics.length > 0
+      ? { unauthorizedTopics: s.unauthorizedTopics }
+      : {}),
+  };
+
+  if (wantsFinance || !anyDomainMatched) {
+    if (s.treasuryAndFinance) minimalSummary.treasuryAndFinance = s.treasuryAndFinance;
+    if (s.requestedPeriodIncome) minimalSummary.requestedPeriodIncome = s.requestedPeriodIncome;
+    if (/(ذمم|اعمار|ديون|متوقع|سيول)/.test(q)) {
+      if (s.receivablesAging) minimalSummary.receivablesAging = s.receivablesAging;
+      if (s.payablesAging) minimalSummary.payablesAging = s.payablesAging;
+    }
+  }
+
+  if (wantsSales || wantsPurchasesOrExpenses || !anyDomainMatched) {
+    if (s.todayOperations) minimalSummary.todayOperations = s.todayOperations;
+    if (s.requestedPeriodOperations) minimalSummary.requestedPeriodOperations = s.requestedPeriodOperations;
+    if (wantsMonthOrAll || !anyDomainMatched) {
+      if (s.thisMonthOperations) minimalSummary.thisMonthOperations = s.thisMonthOperations;
+      if (/اجمالي|كامل|كل الفتر|من البداي|تاريخ/.test(q) && s.allTimeOperations) {
+        minimalSummary.allTimeOperations = s.allTimeOperations;
+      }
+    }
+    if (s.matchedDocuments) minimalSummary.matchedDocuments = s.matchedDocuments;
+    if (wantsRecentDocs && s.recentDocuments) {
+      minimalSummary.recentDocuments = (s.recentDocuments as unknown[]).slice(0, 8);
+    }
+  } else if (s.matchedDocuments) {
+    minimalSummary.matchedDocuments = s.matchedDocuments;
+  }
+
+  if (wantsCustomers || !anyDomainMatched) {
+    if (s.customersSummary) minimalSummary.customersSummary = s.customersSummary;
+    if (Array.isArray(s.matchedCustomers) && s.matchedCustomers.length > 0) {
+      minimalSummary.matchedCustomers = s.matchedCustomers;
+    } else if (wantsCustomers && Array.isArray(s.customers)) {
+      minimalSummary.customers = (s.customers as unknown[]).slice(0, 10);
+    }
+    if (/(متاخر|واتساب|تذكير|تحصيل|ذمم|باقي|مديون)/.test(q) || !anyDomainMatched) {
+      if (s.overdueSummary) minimalSummary.overdueSummary = s.overdueSummary;
+      if (Array.isArray(s.overdueInvoices)) {
+        minimalSummary.overdueInvoices = (s.overdueInvoices as unknown[]).slice(0, 8);
+      }
+    }
+  }
+
+  if (wantsSuppliers || !anyDomainMatched) {
+    if (s.suppliersSummary) minimalSummary.suppliersSummary = s.suppliersSummary;
+    if (Array.isArray(s.matchedSuppliers) && s.matchedSuppliers.length > 0) {
+      minimalSummary.matchedSuppliers = s.matchedSuppliers;
+    } else if (wantsSuppliers && Array.isArray(s.suppliers)) {
+      minimalSummary.suppliers = (s.suppliers as unknown[]).slice(0, 10);
+    }
+  }
+
+  if (wantsInventory || !anyDomainMatched) {
+    if (s.inventorySummary) minimalSummary.inventorySummary = s.inventorySummary;
+    if (s.warehousesSummary) minimalSummary.warehousesSummary = s.warehousesSummary;
+    if (wantsLowStock || !anyDomainMatched) {
+      if (s.lowStockItems) minimalSummary.lowStockItems = s.lowStockItems;
+    }
+    if (Array.isArray(s.matchedItems) && s.matchedItems.length > 0) {
+      minimalSummary.matchedItems = s.matchedItems;
+    } else if (!wantsLowStock && (isActionOrDraft || /قائم|كل الاصناف|الاسعار|سعر/.test(q)) && Array.isArray(s.items)) {
+      minimalSummary.items = (s.items as unknown[]).slice(0, 20);
+    }
+  }
+
+  if (wantsCustody) {
+    if (s.custodyTotals) minimalSummary.custodyTotals = s.custodyTotals;
+    if (s.custody) minimalSummary.custody = s.custody;
+  }
+
+  if (wantsOrg) {
+    if (s.branchesSummary) minimalSummary.branchesSummary = s.branchesSummary;
+    if (s.employeesSummary) minimalSummary.employeesSummary = s.employeesSummary;
+    if (/موظف|عمال|اسماء/.test(q) && s.employees) minimalSummary.employees = (s.employees as unknown[]).slice(0, 20);
+  }
+
+  if (wantsNotifs || !anyDomainMatched) {
+    if (s.anomalyRadar) minimalSummary.anomalyRadar = (s.anomalyRadar as unknown[]).slice(0, 6);
+    if (wantsNotifs && s.notifications) minimalSummary.notifications = (s.notifications as unknown[]).slice(0, 8);
+  }
+
+  const neededSrcIds = collectReferencedSourceIds(minimalSummary);
+  for (const autoId of ctx.autoSourceIds) neededSrcIds.add(autoId);
+  if (wantsSales) neededSrcIds.add('report:ORV-012');
+  if (wantsFinance) {
+    neededSrcIds.add('report:ORV-093');
+    neededSrcIds.add('report:ORV-071');
+    neededSrcIds.add('report:ORV-094');
+  }
+  if (wantsInventory) {
+    neededSrcIds.add('report:ORV-042');
+    if (wantsLowStock) neededSrcIds.add('report:ORV-049');
+  }
+  if (wantsCustomers) {
+    neededSrcIds.add('report:ORV-022');
+    neededSrcIds.add('report:ORV-027');
+  }
+  if (wantsSuppliers) neededSrcIds.add('report:ORV-030');
+
+  const relevantSources: AssistantSourceLink[] = [];
+  const addedSrc = new Set<string>();
+  for (const id of neededSrcIds) {
+    const src = ctx.sourceRegistry.get(id);
+    if (src && !addedSrc.has(src.id)) {
+      addedSrc.add(src.id);
+      relevantSources.push(src);
+    }
+    if (relevantSources.length >= 25) break;
+  }
+  if (relevantSources.length === 0) {
+    for (const src of ctx.sourceRegistry.values()) {
+      relevantSources.push(src);
+      if (relevantSources.length >= 15) break;
+    }
+  }
+
+  const targetScreenCodes = new Set(relevantSources.map((src) => src.screen));
+  const relevantScreens = isActionOrDraft
+    ? ctx.permittedScreens
+    : ctx.permittedScreens.filter((sc) => targetScreenCodes.has(sc.code) || sc.code === 'ORV-007').slice(0, 12);
+
+  return {
+    minimalSummary,
+    relevantSources,
+    relevantScreens: relevantScreens.length > 0 ? relevantScreens : ctx.permittedScreens.slice(0, 10),
+  };
+}
+
 export async function handleAssistantChat(
   u: UserSession,
   rawBody: unknown,
@@ -2967,10 +3342,46 @@ export async function handleAssistantChat(
   }
 
   const requestId = sanitizeRequestId(body.requestId || headerRequestId);
+  if (checkDuplicateAssistantRequest(u, requestId)) {
+    const err = new Error('هذا الطلب قيد المعالجة أو تم تنفيذه بالفعل. لا داعي لإعادة إرساله.') as Error & { status?: number };
+    err.status = 409;
+    throw err;
+  }
+
   const initialActionType = image ? 'ai_image_scan' : 'ai_chat';
   const monthKey = resolveMonthKey();
+  const today = todayIso();
 
-  // Atomically check idempotency and reserve 1 monthly quota unit on the server
+  // Fast SQL & deterministic replies do NOT invoke Gemini and MUST NOT deduct from monthly quota
+  if (!image) {
+    const directSql = tryBuildDirectSqlReply(message, u, today);
+    if (directSql) {
+      const qInfo = recordFastAssistantAudit(u, {
+        actionType: directSql.actionType,
+        requestId,
+        monthKeyOverride: monthKey,
+        durationMs: Date.now() - startedAt,
+      });
+      return { ...directSql.result, quota: qInfo };
+    }
+  }
+
+  const ctx = buildBusinessContext(u, message);
+  if (!image) {
+    const fast = tryBuildFastQuickReply(message, ctx, u, today);
+    if (fast) {
+      const fastActionType = fast.reply.includes('الفرق (المبيعات − المصروفات)') ? 'period_comparison' : 'fast_summary';
+      const qInfo = recordFastAssistantAudit(u, {
+        actionType: fastActionType,
+        requestId,
+        monthKeyOverride: monthKey,
+        durationMs: Date.now() - startedAt,
+      });
+      return { ...fast, quota: qInfo };
+    }
+  }
+
+  // Only Gemini requests reserve 1 monthly quota unit on the server
   const reservation = reserveAssistantQuotaAndAudit(u, {
     actionType: initialActionType,
     requestId,
@@ -2991,7 +3402,7 @@ export async function handleAssistantChat(
   }
 
   const auditId = reservation.auditId;
-  let finalActionType = initialActionType;
+  const finalActionType = initialActionType;
 
   try {
     const rawHistory = Array.isArray(body.history) ? body.history : [];
@@ -3005,46 +3416,9 @@ export async function handleAssistantChat(
       })
       .map((h) => ({ role: h.role, text: h.text.trim().slice(0, 1200) }));
 
-    const today = todayIso();
-    if (!image) {
-      const directSql = tryBuildDirectSqlReply(message, u, today);
-      if (directSql) {
-        finalActionType = directSql.actionType;
-        const qInfo = finalizeAssistantAudit({
-          auditId,
-          tenantId: u.tenantId,
-          userId: u.id,
-          monthKey,
-          actionType: finalActionType,
-          status: 'ok',
-          httpStatus: 200,
-          durationMs: Date.now() - startedAt,
-        });
-        return { ...directSql.result, quota: qInfo };
-      }
-    }
-
-    const ctx = buildBusinessContext(u, message);
-    if (!image) {
-      const fast = tryBuildFastQuickReply(message, ctx, u, today);
-      if (fast) {
-        finalActionType = fast.reply.includes('الفرق (المبيعات − المصروفات)') ? 'period_comparison' : 'fast_summary';
-        const qInfo = finalizeAssistantAudit({
-          auditId,
-          tenantId: u.tenantId,
-          userId: u.id,
-          monthKey,
-          actionType: finalActionType,
-          status: 'ok',
-          httpStatus: 200,
-          durationMs: Date.now() - startedAt,
-        });
-        return { ...fast, quota: qInfo };
-      }
-    }
-
     const ai = getGeminiClient();
     const allowedScreenSet = new Set(ctx.permittedScreens.map((s) => s.code));
+    const { minimalSummary, relevantSources, relevantScreens } = buildGeminiMinimalPayload(ctx, message, Boolean(image));
 
   const systemInstruction = [
     'أنت المساعد الذكي لمنصة ORVEX | أورفكس. ترد بالعربية المختصرة المباشرة بدون مقدمات أو مجاملات أو شرح مطوّل.',
@@ -3060,25 +3434,25 @@ export async function handleAssistantChat(
     '7. «صافي ربح اليوم» (todayNetProfit) يُعرض لليوم فقط، وللمقارنات استخدم requestedPeriodOperations وsalesMinusExpenses باسم «الفرق (المبيعات − المصروفات)».',
     '8. المسح الضوئي وتوجيه الفواتير (استخدم allowedDraftKinds فقط): «سكان/أرشيف» -> scan_archive؛ «مشتريات/مخزون» -> purchase؛ «مبيعات» -> sale مع itemId؛ «مصروف» -> expense؛ «سند قبض» -> receipt؛ «مهمة» -> task. أدرج الحقول الضبابية أو غير المؤكدة في unclearFields.',
     '9. رادار الأخطاء والسيولة: استخدم anomalyRadar وtreasuryAndFinance وreceivablesAging وoverdueSummary وoverdueInvoices وlowStockItems.',
-    '10. تذكيرات واتساب (whatsappActions): أرقام الهاتف الموجودة حرفياً فقط.',
+    '10. تذكيرات واتساب (whatsappActions): اختر فقط العملاء المتأخرين الذين لديهم hasPhone: true وأعد customerId (أو customerName) والنص؛ الخادم يضيف رقم الجوال محلياً.',
     '11. أزرار الوصول السريع (actions): حتى 4 أزرار من الشاشات المسموحة فقط. أعد JSON مطابقاً للـ schema المطلوب.',
+    '12. «مبيعات اليوم» رقم واحد موحد في كل مكان: اعرض دائماً «مبيعات اليوم (شامل الضريبة)» من todayOperations.salesTotal كرقم أساسي أول، واذكر بجانبه «الصافي قبل الضريبة» من todayOperations.salesNetBeforeTax (أو treasuryAndFinance.todayNetSalesBeforeTax) بتسميته الصريحة دون الخلط بينهما.',
   ].join('\n');
 
-  const sourceListText = Array.from(ctx.sourceRegistry.values())
-    .slice(0, 60)
+  const sourceListText = relevantSources
     .map((s) => `${s.id}: ${s.label}${s.value ? ` (${s.value})` : ''}`)
     .join('\n');
 
   const historyLines = history.map((h) => `${h.role === 'user' ? 'المستخدم' : 'المساعد'}: ${h.text}`).join('\n');
   const promptText = [
     'ملخص بيانات المنشأة المحسوب على الخادم (مصرح لهذا المستخدم فقط):',
-    JSON.stringify(ctx.summary),
+    JSON.stringify(minimalSummary),
     '',
     'المصادر المتاحة للاستشهاد في sources (استخدم id حرفياً فقط):',
     sourceListText || 'لا توجد مصادر متاحة',
     '',
     'الشاشات المسموحة في actions:',
-    ctx.permittedScreens.map((s) => `${s.code}: ${s.label} — ${s.hint}`).join('\n'),
+    relevantScreens.map((s) => `${s.code}: ${s.label} — ${s.hint}`).join('\n'),
     historyLines ? `\nالمحادثة السابقة:\n${historyLines}` : '',
     `\nطلب المستخدم الآن:\n${message}`,
   ].filter(Boolean).join('\n');
@@ -3187,15 +3561,16 @@ export async function handleAssistantChat(
             },
             whatsappActions: {
               type: 'array',
-              description: 'رسائل واتساب جاهزة لتذكير عملاء متأخرين (بحد أقصى 3، أرقام موجودة فقط).',
+              description: 'رسائل واتساب جاهزة لتذكير عملاء متأخرين (بحد أقصى 3، بدون إرجاع رقم جوال؛ استخدم customerId أو customerName).',
               items: {
                 type: 'object',
                 properties: {
                   label: { type: 'string' },
-                  phone: { type: 'string' },
+                  customerId: { type: 'string' },
+                  customerName: { type: 'string' },
                   text: { type: 'string' },
                 },
-                required: ['label', 'phone', 'text'],
+                required: ['label', 'customerName', 'text'],
               },
             },
           },
@@ -3254,7 +3629,7 @@ export async function handleAssistantChat(
     const sourceScreens = new Set(sources.map((src) => src.screen));
     const dedupedActions = actions.filter((act) => !sourceScreens.has(act.screen));
     const drafts = validateDrafts(parsed.drafts, ctx, u, today);
-    const whatsappActions = validateWhatsAppActions(parsed.whatsappActions, ctx.phoneByNormalized);
+    const whatsappActions = validateWhatsAppActions(parsed.whatsappActions, ctx.phoneByNormalized, ctx.partyById);
 
     const qInfo = finalizeAssistantAudit({
       auditId,

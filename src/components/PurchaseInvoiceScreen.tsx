@@ -19,16 +19,20 @@ import {
   ScanBarcode,
   Search,
   Send,
+  Share2,
   Trash2,
   UserPlus,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { AppCtx, DocRow, ItemRow, PartyRow } from '../lib/appTypes';
-import { exportInvoicePDF } from '../lib/exportPdfExcel';
+import { openDocShare } from '../lib/docShareBus';
+import { printInvoiceHtml } from '../lib/exportPdfExcel';
 import { formatDateAr, formatMoney, formatNum, getLocalToday, labelPayMethod } from '../lib/i18n';
+import { useViewport } from '../lib/useViewport';
 import { buildInvoiceWhatsAppText } from '../lib/whatsapp';
 import { BarcodeScannerSheet } from './BarcodeScannerSheet';
+import { EntryScreenLayout } from './EntryScreenLayout';
 import { BottomSheet, EmptyState, btnEmerald, btnPrimary, btnSecondary, inputCls } from './UiPrimitives';
 import type { SalesDraftLine } from './SalesInvoiceScreen';
 
@@ -101,6 +105,7 @@ export function PurchaseInvoiceScreen({
   submitting,
   setSubmitting,
 }: PurchaseInvoiceScreenProps) {
+  const { keyboardOpen } = useViewport();
   const curr = currency || ctx.settings.currency || 'SAR';
   const suppliers = useMemo(() => ctx.parties.filter((p) => p.type === 'supplier'), [ctx.parties]);
   const selectedSupplier = useMemo(() => suppliers.find((p) => p.id === partyId) || null, [suppliers, partyId]);
@@ -750,262 +755,285 @@ export function PurchaseInvoiceScreen({
 
   const handlePrintDoc = async (d: DocRow) => {
     try {
-      const party = ctx.parties.find((p) => p.id === d.party_id) || null;
-      await exportInvoicePDF({ doc: d, settings: ctx.settings, party, lang: ctx.lang });
-      ctx.notify('تم تجهيز نسخة الطباعة PDF', 'ok');
+      const party = d.party_id ? ctx.parties.find((p) => p.id === d.party_id) || null : null;
+      const ok = await printInvoiceHtml({ doc: d, settings: ctx.settings, party, lang: ctx.lang });
+      if (!ok) {
+        ctx.notify('إذا لم تظهر نافذة الطباعة اضغط «مشاركة» لتنزيل PDF', 'warn');
+      }
     } catch (err) {
-      ctx.notify(err instanceof Error ? err.message : 'تعذر تصدير الفاتورة', 'err');
+      ctx.notify(err instanceof Error ? err.message : 'تعذر فتح الطباعة', 'err');
     }
   };
 
   const handleShareWhatsApp = (d: DocRow) => {
-    const party = ctx.parties.find((p) => p.id === d.party_id) || null;
-    const text = buildInvoiceWhatsAppText(d, ctx.settings, party, ctx.lang);
-    const phone = (party?.phone || '').replace(/\D/g, '');
-    const waUrl = phone
-      ? `https://wa.me/${phone.startsWith('0') ? `966${phone.slice(1)}` : phone}?text=${encodeURIComponent(text)}`
-      : `https://wa.me/?text=${encodeURIComponent(text)}`;
-    window.open(waUrl, '_blank', 'noopener,noreferrer');
+    const party = d.party_id ? ctx.parties.find((p) => p.id === d.party_id) || null : null;
+    openDocShare(d, party);
   };
 
-  // ==================== RENDER (Matches Owner Image 1 exactly with ORVEX identity) ====================
+  // ==================== RENDER (Unified EntryScreenLayout 100dvh) ====================
   return (
-    <div className="flex flex-col min-h-[calc(100dvh-132px)] max-h-[calc(100dvh-120px)] bg-[var(--bg)] text-[var(--text)] -mx-3 -mt-2 px-0">
-      {/* Top Bar: Menu right (start), Title center, Back left (end) */}
-      <div className="flex items-center justify-between px-3 py-2.5 bg-[var(--surface)] border-b border-[var(--border)] shrink-0">
-        <button
-          type="button"
-          onClick={() => setMenuOpen(true)}
-          aria-label="قائمة المشتريات"
-          className="relative w-10 h-10 rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface-2)] flex items-center justify-center text-[var(--text)] active:scale-95 transition"
+    <EntryScreenLayout
+      header={
+        <div
+          className={`flex items-center justify-between px-3 bg-[var(--surface)] border-b border-[var(--border)] transition-all duration-150 ${
+            keyboardOpen ? 'py-1' : 'py-2 pt-[max(0.5rem,env(safe-area-inset-top))]'
+          }`}
         >
-          <Menu className="w-5 h-5" />
-          {draftPurchases.length > 0 && (
-            <span className="absolute -top-1 -end-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--warning)] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-              {draftPurchases.length}
-            </span>
-          )}
-        </button>
-
-        <div className="text-center min-w-0">
-          <h1 className="text-[17px] font-bold text-[var(--text)] leading-tight truncate">
-            {editingDraftId ? 'تعديل مسودة شراء' : 'المشتريات'}
-          </h1>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => ctx.go('ORV-001')}
-          aria-label="رجوع"
-          className="w-10 h-10 rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface-2)] flex items-center justify-center text-[var(--text)] active:scale-95 transition"
-        >
-          <ChevronLeft className="w-5 h-5" />
-        </button>
-      </div>
-
-      {/* Row 1: Invoice Number & Date (Device local time) */}
-      <div className="grid grid-cols-2 gap-2 px-3 py-2 bg-[var(--surface)] border-b border-[var(--border)] shrink-0">
-        <div className="flex items-center justify-between gap-2 px-2.5 h-10 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border)]">
-          <span className="text-[11px] font-semibold text-[var(--text-muted)] shrink-0">رقم الفاتورة</span>
-          <span className="text-[12.5px] font-bold font-mono-num text-[var(--brand)] truncate">{nextAutoNo}</span>
-        </div>
-
-        <label className="flex items-center justify-between gap-1.5 px-2 h-10 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border)]">
-          <span className="text-[11px] font-semibold text-[var(--text-muted)] shrink-0">التاريخ</span>
-          <input
-            type="date"
-            value={docDate}
-            onChange={(e) => setDocDate(e.target.value)}
-            className="bg-transparent text-[12px] font-mono-num font-semibold text-[var(--text)] outline-none w-full text-end min-w-0"
-          />
-        </label>
-      </div>
-
-      {/* Row 2: Barcode | Search | Mic | Save */}
-      <div className="relative px-3 py-2 bg-[var(--surface)] border-b border-[var(--border)] shrink-0">
-        <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setScannerOpen(true)}
-            aria-label="مسح الباركود"
-            className="w-10 h-10 shrink-0 rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface-2)] flex items-center justify-center text-[var(--brand)] active:scale-95 transition"
-          >
-            <ScanBarcode className="w-5 h-5" />
-          </button>
-
-          <div className="relative flex-1 min-w-0">
-            <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-2.5 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onFocus={() => setSearchFocused(true)}
-              onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
-              onKeyDown={handleSearchKeyDown}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                setSearchFocused(true);
-              }}
-              placeholder="ابحث عن منتج أو باركود"
-              className="w-full h-10 ps-8 pe-7 rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface-2)] text-[13px] text-[var(--text)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--brand)]"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute top-1/2 -translate-y-1/2 end-2 text-[var(--text-muted)]"
-                aria-label="مسح البحث"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={toggleVoiceSearch}
-            aria-label="بحث صوتي"
-            className={`w-10 h-10 shrink-0 rounded-[var(--r-sm)] border flex items-center justify-center active:scale-95 transition ${
-              voiceActive
-                ? 'border-[var(--expense)] bg-[var(--expense)]/15 text-[var(--expense)]'
-                : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]'
+            onClick={() => setMenuOpen(true)}
+            aria-label="قائمة المشتريات"
+            className={`relative rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface-2)] flex items-center justify-center text-[var(--text)] active:scale-95 transition ${
+              keyboardOpen ? 'w-8 h-8' : 'w-10 h-10'
             }`}
           >
-            {voiceActive ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            <Menu className={keyboardOpen ? 'w-4 h-4' : 'w-5 h-5'} />
+            {draftPurchases.length > 0 && (
+              <span className="absolute -top-1 -end-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--warning)] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                {draftPurchases.length}
+              </span>
+            )}
           </button>
+
+          <div className="text-center min-w-0">
+            <h1 className={`${keyboardOpen ? 'text-[14.5px]' : 'text-[17px]'} font-bold text-[var(--text)] leading-tight truncate`}>
+              {editingDraftId ? 'تعديل مسودة شراء' : 'المشتريات'}
+            </h1>
+          </div>
 
           <button
             type="button"
-            onClick={openSaveModal}
-            aria-label="حفظ الفاتورة"
-            className="h-10 px-3 shrink-0 rounded-[var(--r-sm)] bg-[var(--brand)] text-white text-[13px] font-bold flex items-center gap-1.5 shadow-sm active:scale-95 transition"
+            onClick={() => ctx.go('ORV-001')}
+            aria-label="رجوع"
+            className={`rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface-2)] flex items-center justify-center text-[var(--text)] active:scale-95 transition ${
+              keyboardOpen ? 'w-8 h-8' : 'w-10 h-10'
+            }`}
           >
-            <Save className="w-4 h-4" />
-            <span>حفظ</span>
+            <ChevronLeft className={keyboardOpen ? 'w-4 h-4' : 'w-5 h-5'} />
           </button>
         </div>
-
-        {/* Live Search Results Dropdown */}
-        {searchFocused && filteredItems.length > 0 && (
-          <div className="absolute left-3 right-3 top-full z-40 mt-1 max-h-64 overflow-y-auto rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface)] shadow-xl divide-y divide-[var(--border)]">
-            {filteredItems.map((it) => (
-              <button
-                key={it.id}
-                type="button"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  addItemLine(it);
-                }}
-                className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-start hover:bg-[var(--surface-2)] active:bg-[var(--primary-soft)]"
-              >
-                <div className="min-w-0">
-                  <div className="text-[13px] font-semibold text-[var(--text)] truncate">{it.name}</div>
-                  <div className="text-[11px] text-[var(--text-muted)] font-mono-num">
-                    {it.barcode || it.sku || 'بدون باركود'} · المتاح: {formatNum(it.stockQty ?? 0, 2)}
-                  </div>
-                </div>
-                <div className="text-end shrink-0">
-                  <div className="text-[12.5px] font-bold font-mono-num text-[var(--brand)]">
-                    {formatMoney(Number(it.cost || it.price || 0), curr, ctx.lang)}
-                  </div>
-                  <div className="text-[10.5px] text-[var(--text-muted)]">تكلفة الشراء</div>
-                </div>
-              </button>
-            ))}
+      }
+      metaRow={
+        <div
+          className={`flex items-center gap-1.5 px-3 bg-[var(--surface)] border-b border-[var(--border)] transition-all duration-150 ${
+            keyboardOpen ? 'py-1' : 'py-1.5'
+          }`}
+        >
+          <div
+            className={`flex-1 min-w-0 flex items-center justify-between gap-1.5 px-2 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border)] ${
+              keyboardOpen ? 'h-7' : 'h-9'
+            }`}
+          >
+            <span className={`${keyboardOpen ? 'text-[10px]' : 'text-[11px]'} font-semibold text-[var(--text-muted)] shrink-0`}>
+              {keyboardOpen ? '#' : 'رقم الفاتورة'}
+            </span>
+            <span className={`${keyboardOpen ? 'text-[11px]' : 'text-[12.5px]'} font-bold font-mono-num text-[var(--brand)] truncate`}>
+              {nextAutoNo}
+            </span>
           </div>
-        )}
-      </div>
 
-      {/* Table Header + Body (Takes most of the screen height) */}
-      <div className="flex-1 min-h-0 flex flex-col bg-[var(--bg)]">
-        <div className="grid grid-cols-[1.8fr_0.9fr_0.75fr_1fr] gap-1 px-3 py-2 bg-[var(--surface-2)] border-b border-[var(--border)] text-[11.5px] font-bold text-[var(--text-muted)] shrink-0">
+          <label
+            className={`flex-1 min-w-0 flex items-center justify-between gap-1 px-2 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border)] ${
+              keyboardOpen ? 'h-7' : 'h-9'
+            }`}
+          >
+            {!keyboardOpen && <span className="text-[11px] font-semibold text-[var(--text-muted)] shrink-0">التاريخ</span>}
+            <input
+              type="date"
+              value={docDate}
+              onChange={(e) => setDocDate(e.target.value)}
+              className={`bg-transparent font-mono-num font-semibold text-[var(--text)] outline-none w-full min-w-0 ${
+                keyboardOpen ? 'text-[11px] text-center' : 'text-[12px] text-end'
+              }`}
+            />
+          </label>
+        </div>
+      }
+      toolbar={
+        <div className={`relative px-3 bg-[var(--surface)] border-b border-[var(--border)] ${keyboardOpen ? 'py-1.5' : 'py-2'}`}>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setScannerOpen(true)}
+              aria-label="مسح الباركود"
+              className={`${keyboardOpen ? 'w-9 h-9' : 'w-10 h-10'} shrink-0 rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface-2)] flex items-center justify-center text-[var(--brand)] active:scale-95 transition`}
+            >
+              <ScanBarcode className={keyboardOpen ? 'w-4 h-4' : 'w-5 h-5'} />
+            </button>
+
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-2.5 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onFocus={() => setSearchFocused(true)}
+                onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
+                onKeyDown={handleSearchKeyDown}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setSearchFocused(true);
+                }}
+                placeholder="ابحث عن منتج أو باركود"
+                className={`w-full ${keyboardOpen ? 'h-9' : 'h-10'} ps-8 pe-7 rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface-2)] text-[13px] text-[var(--text)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--brand)]`}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute top-1/2 -translate-y-1/2 end-2 text-[var(--text-muted)]"
+                  aria-label="مسح البحث"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={toggleVoiceSearch}
+              aria-label="بحث صوتي"
+              className={`${keyboardOpen ? 'w-9 h-9' : 'w-10 h-10'} shrink-0 rounded-[var(--r-sm)] border flex items-center justify-center active:scale-95 transition ${
+                voiceActive
+                  ? 'border-[var(--expense)] bg-[var(--expense)]/15 text-[var(--expense)]'
+                  : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]'
+              }`}
+            >
+              {voiceActive ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={openSaveModal}
+              aria-label="حفظ الفاتورة"
+              className={`${keyboardOpen ? 'h-9 px-2.5' : 'h-10 px-3'} shrink-0 rounded-[var(--r-sm)] bg-[var(--brand)] text-white text-[13px] font-bold flex items-center gap-1.5 shadow-sm active:scale-95 transition`}
+            >
+              <Save className="w-4 h-4" />
+              <span>حفظ</span>
+            </button>
+          </div>
+
+          {/* Live Search Results Dropdown */}
+          {searchFocused && filteredItems.length > 0 && (
+            <div className="absolute left-3 right-3 top-full z-40 mt-1 max-h-56 overflow-y-auto rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface)] shadow-xl divide-y divide-[var(--border)]">
+              {filteredItems.map((it) => (
+                <button
+                  key={it.id}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    addItemLine(it);
+                  }}
+                  className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-start hover:bg-[var(--surface-2)] active:bg-[var(--primary-soft)]"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-semibold text-[var(--text)] truncate">{it.name}</div>
+                    <div className="text-[11px] text-[var(--text-muted)] font-mono-num">
+                      {it.barcode || it.sku || 'بدون باركود'} · المتاح: {formatNum(it.stockQty ?? 0, 2)}
+                    </div>
+                  </div>
+                  <div className="text-end shrink-0">
+                    <div className="text-[12.5px] font-bold font-mono-num text-[var(--brand)]">
+                      {formatMoney(Number(it.cost || it.price || 0), curr, ctx.lang)}
+                    </div>
+                    <div className="text-[10.5px] text-[var(--text-muted)]">تكلفة الشراء</div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      }
+      tableHeader={
+        <div className={`grid grid-cols-[1.8fr_0.9fr_0.75fr_1fr] gap-1 px-3 ${keyboardOpen ? 'py-1' : 'py-2'} bg-[var(--surface-2)] border-b border-[var(--border)] text-[11.5px] font-bold text-[var(--text-muted)]`}>
           <div className="text-start">المنتج</div>
           <div className="text-center">التكلفة</div>
           <div className="text-center">الكمية</div>
           <div className="text-end">الإجمالي</div>
         </div>
-
-        <div className="flex-1 overflow-y-auto px-3 pb-3">
-          {lines.length === 0 ? (
-            <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center px-6">
-              <div className="w-12 h-12 rounded-2xl bg-[var(--surface-2)] border border-[var(--border)] flex items-center justify-center mb-3 text-[var(--text-muted)]">
-                <ScanBarcode className="w-6 h-6" />
-              </div>
-              <p className="text-[13.5px] font-semibold text-[var(--text)]">ابدأ بإضافة الأصناف</p>
-              <p className="text-[12px] text-[var(--text-muted)] mt-1">
-                امسح الباركود أو ابحث عن المنتج بالاسم أو المايك ثم اضغط «حفظ»
-              </p>
+      }
+      bodyClassName="px-3 pb-2"
+      footer={
+        <div className={`px-3 ${keyboardOpen ? 'py-1.5' : 'py-2'} flex items-center justify-between gap-3`}>
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <span className="text-[12px] font-bold text-[var(--text-muted)] shrink-0">الإجمالي</span>
+            <div className={`flex-1 min-w-0 ${keyboardOpen ? 'h-8' : 'h-9'} px-3 rounded-[var(--r-sm)] bg-[var(--primary-soft)] border border-[var(--brand)]/25 flex items-center justify-center`}>
+              <span className={`${keyboardOpen ? 'text-[14.5px]' : 'text-[15.5px]'} font-bold font-mono-num text-[var(--brand)] truncate`}>
+                {formatNum(totals.total, 2)}
+              </span>
+              <span className="text-[11px] font-semibold text-[var(--text-muted)] ms-1 shrink-0">
+                {curr === 'SAR' ? 'ر.س' : curr}
+              </span>
             </div>
-          ) : (
-            <div className="divide-y divide-[var(--border)] bg-[var(--surface)] border border-[var(--border)] rounded-[var(--r-sm)] mt-2 overflow-hidden">
-              {lines.map((line, idx) => {
-                const lineNet = round2(Number(line.qty || 0) * Number(line.price || 0) - Number(line.discount || 0));
-                return (
-                  <div
-                    key={`${line.itemId}-${idx}`}
-                    onClick={() => openEditLine(idx)}
-                    className="grid grid-cols-[1.8fr_0.9fr_0.75fr_1fr] gap-1 px-3 py-2.5 items-center active:bg-[var(--primary-soft)] cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-semibold text-[var(--text)] truncate leading-snug">
-                        {line.name || line.itemName || 'صنف'}
-                      </div>
-                      {Number(line.discount || 0) > 0 && (
-                        <div className="text-[10.5px] text-[var(--expense)] font-mono-num">
-                          خصم: {formatNum(line.discount, 2)}
-                        </div>
-                      )}
-                    </div>
-                    <div className="text-center text-[12.5px] font-mono-num text-[var(--text)]">
-                      {formatNum(line.price, 2)}
-                    </div>
-                    <div className="text-center text-[12.5px] font-mono-num font-bold text-[var(--brand)]">
-                      {formatNum(line.qty, 2)}
-                    </div>
-                    <div className="flex items-center justify-end gap-1.5">
-                      <span className="text-[12.5px] font-bold font-mono-num text-[var(--text)]">
-                        {formatNum(lineNet, 2)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          removeLine(idx);
-                        }}
-                        aria-label="حذف السطر"
-                        className="p-1 text-[var(--expense)]/80 hover:text-[var(--expense)]"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="text-[12px] font-bold text-[var(--text-muted)]">ع.ق</span>
+            <div className={`min-w-[54px] ${keyboardOpen ? 'h-8' : 'h-9'} px-2.5 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border)] flex items-center justify-center`}>
+              <span className="text-[14px] font-bold font-mono-num text-[var(--text)]">{formatNum(totals.qtySum, 2)}</span>
+            </div>
+          </div>
+        </div>
+      }
+    >
+      {lines.length === 0 ? (
+        <div className={`h-full flex flex-col items-center justify-center text-center px-6 ${keyboardOpen ? 'py-4' : 'min-h-[220px] py-10'}`}>
+          {!keyboardOpen && (
+            <div className="w-12 h-12 rounded-2xl bg-[var(--surface-2)] border border-[var(--border)] flex items-center justify-center mb-3 text-[var(--text-muted)]">
+              <ScanBarcode className="w-6 h-6" />
             </div>
           )}
+          <p className="text-[13.5px] font-semibold text-[var(--text)]">ابدأ بإضافة الأصناف</p>
+          <p className="text-[12px] text-[var(--text-muted)] mt-1">
+            امسح الباركود أو ابحث عن المنتج بالاسم أو المايك ثم اضغط «حفظ»
+          </p>
         </div>
-      </div>
-
-      {/* Bottom Thin Fixed Bar: ONLY Total & Piece Count (Matches Image 1) */}
-      <div className="shrink-0 px-3 py-2 bg-[var(--surface)] border-t border-[var(--border)] shadow-[0_-4px_14px_rgba(0,0,0,0.06)] flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          <span className="text-[12px] font-bold text-[var(--text-muted)] shrink-0">الإجمالي</span>
-          <div className="flex-1 min-w-0 h-9 px-3 rounded-[var(--r-sm)] bg-[var(--primary-soft)] border border-[var(--brand)]/25 flex items-center justify-center">
-            <span className="text-[15.5px] font-bold font-mono-num text-[var(--brand)] truncate">
-              {formatNum(totals.total, 2)}
-            </span>
-            <span className="text-[11px] font-semibold text-[var(--text-muted)] ms-1 shrink-0">
-              {curr === 'SAR' ? 'ر.س' : curr}
-            </span>
-          </div>
+      ) : (
+        <div className="divide-y divide-[var(--border)] bg-[var(--surface)] border border-[var(--border)] rounded-[var(--r-sm)] mt-2 overflow-hidden">
+          {lines.map((line, idx) => {
+            const lineNet = round2(Number(line.qty || 0) * Number(line.price || 0) - Number(line.discount || 0));
+            return (
+              <div
+                key={`${line.itemId}-${idx}`}
+                onClick={() => openEditLine(idx)}
+                className="grid grid-cols-[1.8fr_0.9fr_0.75fr_1fr] gap-1 px-3 py-2.5 items-center active:bg-[var(--primary-soft)] cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <div className="text-[13px] font-semibold text-[var(--text)] truncate leading-snug">
+                    {line.name || line.itemName || 'صنف'}
+                  </div>
+                  {Number(line.discount || 0) > 0 && (
+                    <div className="text-[10.5px] text-[var(--expense)] font-mono-num">
+                      خصم: {formatNum(line.discount, 2)}
+                    </div>
+                  )}
+                </div>
+                <div className="text-center text-[12.5px] font-mono-num text-[var(--text)]">
+                  {formatNum(line.price, 2)}
+                </div>
+                <div className="text-center text-[12.5px] font-mono-num font-bold text-[var(--brand)]">
+                  {formatNum(line.qty, 2)}
+                </div>
+                <div className="flex items-center justify-end gap-1.5">
+                  <span className="text-[12.5px] font-bold font-mono-num text-[var(--text)]">
+                    {formatNum(lineNet, 2)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      removeLine(idx);
+                    }}
+                    aria-label="حذف السطر"
+                    className="p-1 text-[var(--expense)]/80 hover:text-[var(--expense)]"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <span className="text-[12px] font-bold text-[var(--text-muted)]">ع.ق</span>
-          <div className="min-w-[54px] h-9 px-2.5 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border)] flex items-center justify-center">
-            <span className="text-[14px] font-bold font-mono-num text-[var(--text)]">{formatNum(totals.qtySum, 2)}</span>
-          </div>
-        </div>
-      </div>
+      )}
 
       {/* ==================== SAVE & PAYMENT MODAL (Matches Image 2) ==================== */}
       <BottomSheet
@@ -1716,7 +1744,7 @@ export function PurchaseInvoiceScreen({
                 <span>طباعة</span>
               </button>
               <button type="button" onClick={() => handleShareWhatsApp(savedDoc)} className={`${btnEmerald} justify-center gap-1.5`}>
-                <MessageCircle className="w-4 h-4" />
+                <Share2 className="w-4 h-4" />
                 <span>مشاركة</span>
               </button>
             </div>
@@ -1734,6 +1762,6 @@ export function PurchaseInvoiceScreen({
           </div>
         )}
       </BottomSheet>
-    </div>
+    </EntryScreenLayout>
   );
 }

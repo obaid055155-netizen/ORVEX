@@ -7,5 +7,9 @@ coverage/
 .env*
 !.env.example
 data/
+backups/
+*.db
+*.db-wal
+*.db-shm
 dev-dist/
 *.tar.gz

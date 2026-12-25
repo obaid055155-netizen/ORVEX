@@ -63,6 +63,7 @@ import {
   getScreenDisplayName,
 } from '../lib/navContext';
 import { usePWAInstall } from '../lib/pwa';
+import { useViewport } from '../lib/useViewport';
 import { SCREENS } from '../shared/catalog';
 import { GlobalSearchSheet } from './GlobalSearchSheet';
 import { QuickAddSheet } from './QuickAddFab';
@@ -111,7 +112,8 @@ export function ShellLayout({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [sidebarOpen]);
 
-  const isFullscreenSales = ['ORV-013', 'ORV-014', 'ORV-015', 'ORV-037'].includes(ctx.screen);
+  const { keyboardOpen } = useViewport();
+  const isFullscreenSales = ['ORV-013', 'ORV-014', 'ORV-015', 'ORV-037', 'ORV-089'].includes(ctx.screen);
 
   type SidebarItemDef = {
     id: string;
@@ -145,27 +147,44 @@ export function ShellLayout({
       },
       {
         id: 'sec-sales',
-        title: ar ? 'إدارة المبيعات' : 'Sales Management',
+        title: ar ? 'المبيعات' : 'Sales',
         icon: ShoppingCart,
         items: [
           { id: 'sales-new', code: 'ORV-013', label: ar ? 'فاتورة بيع جديدة' : 'New Sale Invoice', icon: FilePlus2 },
-          { id: 'sales-cust', code: 'ORV-022', label: ar ? 'العملاء' : 'Customers', icon: Users },
-          { id: 'sales-inv', code: 'ORV-012', label: ar ? 'كل الفواتير' : 'All Invoices', icon: ShoppingCart },
-          { id: 'sales-qte', code: 'ORV-019', label: ar ? 'كل العروض' : 'All Quotes', icon: FileText },
-          { id: 'sales-col', code: 'ORV-026', label: ar ? 'سند قبض' : 'Receipt Voucher', icon: CreditCard },
-          { id: 'sales-stmt', code: 'ORV-025', label: ar ? 'كشف حساب عميل' : 'Customer Statement', icon: FileText },
+          { id: 'sales-qte', code: 'ORV-019', label: ar ? 'عروض الأسعار' : 'Quotations', icon: FileText },
+          { id: 'sales-prc', code: 'ORV-142', label: ar ? 'فحص السعر' : 'Price Check', icon: FileSearch },
+        ],
+      },
+      {
+        id: 'sec-customers',
+        title: ar ? 'العملاء' : 'Customers',
+        icon: Users,
+        items: [
+          { id: 'cust-list', code: 'ORV-022', label: ar ? 'العملاء' : 'Customers', icon: Users },
+          { id: 'cust-inv', code: 'ORV-012', label: ar ? 'فواتير البيع' : 'Sales Invoices', icon: ShoppingCart },
+          { id: 'cust-col', code: 'ORV-026', label: ar ? 'سند قبض' : 'Receipt Voucher', icon: CreditCard },
+          { id: 'cust-stmt', code: 'ORV-025', label: ar ? 'كشف حساب عميل' : 'Customer Statement', icon: FileText },
+          { id: 'cust-debt', code: 'ORV-027', label: ar ? 'ديون العملاء' : 'Customer Debts', icon: TrendingUp },
         ],
       },
       {
         id: 'sec-purchases',
-        title: ar ? 'إدارة المشتريات' : 'Purchases Management',
+        title: ar ? 'المشتريات' : 'Purchases',
         icon: ShoppingBag,
         items: [
           { id: 'pur-new', code: 'ORV-037', label: ar ? 'فاتورة شراء جديدة' : 'New Purchase Bill', icon: ShoppingBag },
-          { id: 'pur-sup', code: 'ORV-030', label: ar ? 'الموردون' : 'Suppliers', icon: Truck },
-          { id: 'pur-inv', code: 'ORV-036', label: ar ? 'كل فواتير الشراء' : 'All Purchase Bills', icon: FileText },
-          { id: 'pur-pay', code: 'ORV-034', label: ar ? 'سند دفع' : 'Supplier Payment', icon: CreditCard },
-          { id: 'pur-stmt', code: 'ORV-033', label: ar ? 'كشف حساب مورد' : 'Supplier Statement', icon: FileText },
+          { id: 'pur-inv', code: 'ORV-036', label: ar ? 'فواتير الشراء' : 'Purchase Bills', icon: FileText },
+        ],
+      },
+      {
+        id: 'sec-suppliers',
+        title: ar ? 'الموردون' : 'Suppliers',
+        icon: Truck,
+        items: [
+          { id: 'sup-list', code: 'ORV-030', label: ar ? 'الموردون' : 'Suppliers', icon: Truck },
+          { id: 'sup-pay', code: 'ORV-034', label: ar ? 'سند دفع' : 'Supplier Payment', icon: CreditCard },
+          { id: 'sup-stmt', code: 'ORV-033', label: ar ? 'كشف حساب مورد' : 'Supplier Statement', icon: FileText },
+          { id: 'sup-debt', code: 'ORV-035', label: ar ? 'ديون الموردين' : 'Supplier Debts', icon: TrendingUp },
         ],
       },
       {
@@ -173,21 +192,25 @@ export function ShellLayout({
         title: ar ? 'المرتجعات' : 'Returns',
         icon: RotateCcw,
         items: [
-          { id: 'ret-sale', code: 'ORV-021', label: ar ? 'مرتجعات المبيعات' : 'Sales Returns', icon: RotateCcw },
-          { id: 'ret-pur', code: 'ORV-039', label: ar ? 'مرتجعات المشتريات' : 'Purchase Returns', icon: RotateCcw },
+          { id: 'ret-sale', code: 'ORV-021', label: ar ? 'مرتجع المبيعات' : 'Sales Returns', icon: RotateCcw },
+          { id: 'ret-pur', code: 'ORV-039', label: ar ? 'مرتجع المشتريات' : 'Purchase Returns', icon: RotateCcw },
         ],
       },
       {
         id: 'sec-inventory',
-        title: ar ? 'إدارة المخزون' : 'Inventory Management',
+        title: ar ? 'المخزون' : 'Inventory',
         icon: Boxes,
         items: [
-          { id: 'inv-prod', code: 'ORV-042', label: ar ? 'المنتجات والأرصدة' : 'Products & Balances', icon: Boxes },
-          { id: 'inv-move', code: 'ORV-044', label: ar ? 'حركة المخزون' : 'Stock Movements', icon: ArrowLeftRight },
-          { id: 'inv-wh', code: 'ORV-046', label: ar ? 'المخازن والمستودعات' : 'Warehouses', icon: Warehouse },
-          { id: 'inv-tr', code: 'ORV-048', label: ar ? 'التحويل وصرف المخزون' : 'Inventory Transfers', icon: ArrowLeftRight },
-          { id: 'inv-stk', code: 'ORV-052', label: ar ? 'محاضر الجرد' : 'Stocktaking', icon: ClipboardCheck },
-          { id: 'inv-low', code: 'ORV-049', label: ar ? 'تنبيهات إعادة الطلب' : 'Reorder Alerts', icon: AlertTriangle },
+          { id: 'inv-prod', code: 'ORV-042', label: ar ? 'المنتجات' : 'Products', icon: Boxes },
+          { id: 'inv-move', code: 'ORV-044', label: ar ? 'حركة المنتج' : 'Product Movement', icon: ArrowLeftRight },
+          ...(ctx.settings.operationMode === 'solo' && ctx.warehouses.length <= 1
+            ? []
+            : [
+                { id: 'inv-wh', code: 'ORV-046', label: ar ? 'المخازن والمستودعات' : 'Warehouses', icon: Warehouse },
+                { id: 'inv-tr', code: 'ORV-048', label: ar ? 'التحويل وصرف المخزون' : 'Inventory Transfers', icon: ArrowLeftRight },
+              ]),
+          { id: 'inv-stk', code: 'ORV-052', label: ar ? 'الجرد' : 'Stocktake', icon: ClipboardCheck },
+          { id: 'inv-low', code: 'ORV-049', label: ar ? 'نواقص المخزون' : 'Low Stock', icon: AlertTriangle },
         ],
       },
       {
@@ -195,8 +218,9 @@ export function ShellLayout({
         title: ar ? 'الإدارة المالية' : 'Financial Management',
         icon: Wallet,
         items: [
-          { id: 'fin-acc', code: 'ORV-087', label: ar ? 'المحاسبة والدفاتر' : 'Accounting', icon: BookOpen },
-          { id: 'fin-jrn', code: 'ORV-090', label: ar ? 'القيود اليومية' : 'Journal Entries', icon: FileText },
+          { id: 'fin-acc', code: 'ORV-087', label: ar ? 'المحاسبة' : 'Accounting', icon: BookOpen },
+          { id: 'fin-jrn', code: 'ORV-090', label: ar ? 'دفتر اليومية' : 'Journal Ledger', icon: FileText },
+          { id: 'fin-man', code: 'ORV-089', label: ar ? 'قيد يدوي' : 'Manual Entry', icon: FilePlus2 },
           { id: 'fin-cash', code: 'ORV-071', label: ar ? 'الصناديق والبنوك' : 'Cashboxes & Banks', icon: Landmark },
           { id: 'fin-exp', code: 'ORV-067', label: ar ? 'المصروفات' : 'Expenses', icon: Receipt },
           { id: 'fin-cust', code: 'ORV-058', label: ar ? 'إدارة العهد' : 'Custody Management', icon: Briefcase },
@@ -205,13 +229,12 @@ export function ShellLayout({
       },
       {
         id: 'sec-hr',
-        title: ar ? 'الموارد البشرية' : 'Human Resources',
+        title: ar ? 'الموظفون' : 'Employees',
         icon: Users,
         items: [
-          { id: 'hr-emp', code: 'ORV-079', label: ar ? 'الموظفون' : 'Employees', icon: Users },
-          { id: 'hr-wrk', code: 'ORV-080', label: ar ? 'حسابات العمال' : 'User Accounts', icon: UserCog },
-          { id: 'hr-rep', code: 'ORV-109', label: ar ? 'المناديب والأهداف' : 'Sales Reps & Targets', icon: Target },
-          { id: 'hr-prm', code: 'ORV-082', label: ar ? 'الصلاحيات' : 'Permissions', icon: Shield },
+          { id: 'hr-emp', code: 'ORV-079', label: ar ? 'قائمة الموظفين' : 'Employees List', icon: Users },
+          { id: 'hr-wrk', code: 'ORV-080', label: ar ? 'المستخدمون والصلاحيات' : 'Users & Permissions', icon: UserCog },
+          { id: 'hr-rep', code: 'ORV-109', label: ar ? 'الأهداف' : 'Targets', icon: Target },
         ],
       },
       {
@@ -221,27 +244,30 @@ export function ShellLayout({
         items: [
           { id: 'rep-hub', code: 'ORV-098', label: ar ? 'مركز التقارير' : 'Reports Center', icon: BarChart2 },
           { id: 'rep-sp', code: 'ORV-099', label: ar ? 'تقارير المبيعات والمشتريات' : 'Sales & Purchase Reports', icon: FileBarChart2 },
-          { id: 'rep-age', code: 'ORV-100', label: ar ? 'أعمار الديون والتحصيل' : 'Debt Aging Reports', icon: TrendingUp },
+          { id: 'rep-age', code: 'ORV-100', label: ar ? 'تقرير أعمار الديون' : 'Debt Aging Report', icon: TrendingUp },
           { id: 'rep-inv', code: 'ORV-102', label: ar ? 'تقارير المخزون والجرد' : 'Inventory Reports', icon: Boxes },
           { id: 'rep-exp', code: 'ORV-101', label: ar ? 'تقارير العهد والمصروفات' : 'Custody & Expense Reports', icon: Receipt },
-          { id: 'rep-inc', code: 'ORV-093', label: ar ? 'القوائم المالية والدخل' : 'Financial Reports', icon: BookOpen },
         ],
       },
       {
         id: 'sec-settings',
-        title: ar ? 'الإعدادات والنظام' : 'Settings & System',
+        title: ar ? 'الإعدادات' : 'Settings',
         icon: Settings,
         items: [
           { id: 'set-gen', code: 'ORV-110', label: ar ? 'إعدادات المنشأة العامة' : 'Organization Settings', icon: Settings },
           { id: 'set-br', code: 'ORV-111', label: ar ? 'الفروع والمواقع' : 'Branch Settings', icon: Building2 },
           { id: 'set-tax', code: 'ORV-112', label: ar ? 'الضرائب والعملات' : 'Tax & Currencies', icon: Percent },
-          { id: 'set-prt', code: 'ORV-144', label: ar ? 'الطابعة وقوالب الطباعة' : 'Printer & Templates', icon: Printer },
-          { id: 'set-bkp', code: 'ORV-117', label: ar ? 'النسخ الاحتياطي والاستعادة' : 'Backup & Restore', icon: Database },
-          { id: 'set-syn', code: 'ORV-119', label: ar ? 'المزامنة دون إنترنت' : 'Offline & Sync', icon: RefreshCw, badgeType: 'sync' },
+          { id: 'set-prt', code: 'ORV-144', label: ar ? 'الطباعة' : 'Printing', icon: Printer },
+          { id: 'set-bkp', code: 'ORV-117', label: ar ? 'النسخ الاحتياطي' : 'Backup', icon: Database },
+          { id: 'set-syn', code: 'ORV-119', label: ar ? 'العمل بدون إنترنت' : 'Offline Mode', icon: RefreshCw, badgeType: 'sync' },
           { id: 'set-app', code: 'ORV-120', label: ar ? 'المظهر واللغة والأمان' : 'Theme, Language & Security', icon: Palette },
           { id: 'set-hlp', code: 'ORV-146', label: ar ? 'المساعدة والدعم الفني' : 'Help & Support', icon: HelpCircle },
-          { id: 'set-and', code: 'ORV-138', label: ar ? 'النشر وAndroid / AAB' : 'Deploy & Android / AAB', icon: Smartphone },
-          { id: 'set-qa', code: 'ORV-139', label: ar ? 'مختبر الاختبارات' : 'QA Test Lab', icon: ServerCog },
+          ...(ctx.user.roleKey === 'platform'
+            ? [
+                { id: 'set-and', code: 'ORV-138', label: ar ? 'النشر وAndroid / AAB' : 'Deploy & Android / AAB', icon: Smartphone },
+                { id: 'set-qa', code: 'ORV-139', label: ar ? 'مختبر الاختبارات' : 'QA Test Lab', icon: ServerCog },
+              ]
+            : []),
         ],
       },
     ];
@@ -529,7 +555,11 @@ export function ShellLayout({
   );
 
   return (
-    <div className="min-h-dvh flex flex-col items-center bg-[var(--bg)] text-[var(--tx)]">
+    <div
+      className={`flex flex-col items-center bg-[var(--bg)] text-[var(--tx)] ${
+        isFullscreenSales ? 'h-[var(--app-vvh,100dvh)] max-h-[var(--app-vvh,100dvh)] overflow-hidden' : 'min-h-[var(--app-vvh,100dvh)]'
+      }`}
+    >
       {/* Mobile Slide-over Navigation Drawer */}
       {sidebarOpen && (
         <div className="fixed inset-0 z-50 flex justify-center no-print">
@@ -543,56 +573,53 @@ export function ShellLayout({
       )}
 
       {/* Mobile App Frame (Android-only 460px centered column) */}
-      <div className="relative flex-1 w-full max-w-[460px] min-h-dvh flex flex-col bg-[var(--bg)] border-x border-[var(--bd)]/70 min-w-0 overflow-x-clip">
-        {/* Flowing Curved Aqua Ribbon Background Accents (matched to reference) */}
-        <div className="pointer-events-none fixed inset-x-0 top-0 bottom-0 z-0 flex justify-center no-print overflow-hidden">
-          <div className="relative w-full max-w-[460px] h-full">
-            <svg
-              viewBox="0 0 430 420"
-              preserveAspectRatio="xMidYMin slice"
-              aria-hidden="true"
-              className="w-full h-[380px] opacity-95"
-            >
-              <path
-                d="M-20 0 H450 V88 C360 150 230 92 118 158 C55 195 10 218 -20 205 Z"
-                fill="var(--wave-1)"
-              />
-              <path
-                d="M150 -10 C215 62 325 32 450 92 L450 -10 Z"
-                fill="var(--wave-2)"
-                opacity="0.55"
-              />
-              <path
-                d="M-20 185 C45 215 105 245 195 232 C105 278 40 265 -20 245 Z"
-                fill="var(--wave-3)"
-                opacity="0.7"
-              />
-            </svg>
-            <svg
-              viewBox="0 0 430 140"
-              preserveAspectRatio="xMidYMax slice"
-              aria-hidden="true"
-              className="absolute bottom-0 inset-x-0 w-full h-[130px] opacity-80"
-            >
-              <path
-                d="M-20 140 L-20 92 C75 48 165 112 270 72 C345 45 405 64 450 42 L450 140 Z"
-                fill="var(--wave-1)"
-              />
-            </svg>
+      <div
+        className={`relative flex-1 w-full max-w-[460px] flex flex-col bg-[var(--bg)] border-x border-[var(--bd)]/70 min-w-0 overflow-x-clip ${
+          isFullscreenSales ? 'min-h-0 h-full overflow-hidden' : 'min-h-[var(--app-vvh,100dvh)]'
+        }`}
+      >
+        {/* Subtle top aqua accent ONLY on Home dashboard — bottom wave removed globally */}
+        {!isFullscreenSales && ctx.screen === 'ORV-007' && !keyboardOpen && (
+          <div className="pointer-events-none fixed inset-x-0 top-0 bottom-0 z-0 flex justify-center no-print overflow-hidden">
+            <div className="relative w-full max-w-[460px] h-full">
+              <svg
+                viewBox="0 0 430 420"
+                preserveAspectRatio="xMidYMin slice"
+                aria-hidden="true"
+                className="w-full h-[360px] opacity-95"
+              >
+                <path
+                  d="M-20 0 H450 V88 C360 150 230 92 118 158 C55 195 10 218 -20 205 Z"
+                  fill="var(--wave-1)"
+                />
+                <path
+                  d="M150 -10 C215 62 325 32 450 92 L450 -10 Z"
+                  fill="var(--wave-2)"
+                  opacity="0.55"
+                />
+                <path
+                  d="M-20 185 C45 215 105 245 195 232 C105 278 40 265 -20 245 Z"
+                  fill="var(--wave-3)"
+                  opacity="0.7"
+                />
+              </svg>
+            </div>
           </div>
-        </div>
+        )}
 
-        {/* Mobile Top Header */}
+        {/* Mobile Top Header — auto-compacts when soft keyboard is open */}
         {!isFullscreenSales && (
           <header
-          className={`sticky top-0 z-30 pt-[max(0.45rem,env(safe-area-inset-top))] px-4 pb-1.5 text-[var(--tx)] no-print transition-colors duration-150 ${
-            ctx.screen !== 'ORV-007' || headerScrolled
+          className={`sticky top-0 z-30 px-3.5 text-[var(--tx)] no-print transition-all duration-150 ${
+            keyboardOpen ? 'pt-1 pb-1' : 'pt-[max(0.45rem,env(safe-area-inset-top))] pb-1.5'
+          } ${
+            ctx.screen !== 'ORV-007' || headerScrolled || keyboardOpen
               ? 'bg-[var(--bg)]/94 backdrop-blur-md border-b border-[var(--bd)]/55 shadow-[var(--shadow-sm)]'
               : 'bg-transparent'
           }`}
         >
             {ctx.screen !== 'ORV-007' ? (
-              <div className="min-h-[50px] flex items-center justify-between gap-2">
+              <div className={`${keyboardOpen ? 'min-h-[38px]' : 'min-h-[50px]'} flex items-center justify-between gap-2`}>
                 <div className="flex items-center gap-2 min-w-0 flex-1">
                   <button
                     type="button"
@@ -604,53 +631,59 @@ export function ShellLayout({
                         ? `${ctx.lang === 'ar' ? 'رجوع إلى' : 'Back to'}: ${getScreenDisplayName(ctx.previousScreen, ctx.lang)}`
                         : undefined
                     }
-                    className="w-[42px] h-[44px] inline-flex items-center justify-center rounded-[13px] bg-[var(--card)]/90 border border-[var(--bd)]/80 shadow-[var(--shadow-sm)] active:border-[var(--pri)] active:scale-95 text-[var(--tx)] shrink-0 cursor-pointer transition-all"
+                    className={`${
+                      keyboardOpen ? 'w-[34px] h-[34px] rounded-[10px]' : 'w-[42px] h-[44px] rounded-[13px]'
+                    } inline-flex items-center justify-center bg-[var(--card)]/90 border border-[var(--bd)]/80 shadow-[var(--shadow-sm)] active:border-[var(--pri)] active:scale-95 text-[var(--tx)] shrink-0 cursor-pointer transition-all`}
                   >
                     <BackIcon className="w-[18px] h-[18px] text-[var(--pri)]" strokeWidth={2.2} />
                   </button>
                   <div className="min-w-0 flex-1">
-                    <div className="text-[16.5px] font-extrabold text-[var(--tx)] truncate leading-[1.28]">
+                    <div className={`${keyboardOpen ? 'text-[14.5px]' : 'text-[16.5px]'} font-extrabold text-[var(--tx)] truncate leading-[1.28]`}>
                       {subScreenLabel}
                     </div>
-                    <div className="text-[12px] font-semibold text-[var(--mu)] truncate leading-[1.35]">
-                      {ctx.settings.name}
-                    </div>
+                    {!keyboardOpen && (
+                      <div className="text-[12px] font-semibold text-[var(--mu)] truncate leading-[1.35]">
+                        {ctx.settings.name}
+                      </div>
+                    )}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1 shrink-0">
-                  {!hasInlineSearch && (
+                {!keyboardOpen && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    {!hasInlineSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchOpen(true)}
+                        aria-label="بحث"
+                        className="w-[42px] h-[44px] rounded-[13px] bg-[var(--card)]/90 border border-[var(--bd)]/80 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] active:scale-95 cursor-pointer transition-all"
+                      >
+                        <Search className="w-[18px] h-[18px]" strokeWidth={1.9} />
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => setSearchOpen(true)}
-                      aria-label="بحث"
+                      onClick={() => setNotifOpen(true)}
+                      aria-label="تنبيهات"
+                      className="relative w-[42px] h-[44px] rounded-[13px] bg-[var(--card)]/90 border border-[var(--bd)]/80 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] active:scale-95 cursor-pointer transition-all"
+                    >
+                      <Bell className="w-[18px] h-[18px]" strokeWidth={1.9} />
+                      {unreadCount > 0 && (
+                        <span className="absolute -top-1.5 -left-1.5 min-w-[19px] h-[19px] px-1 rounded-full bg-[#DC4C46] text-white text-[10.5px] tabular-nums font-bold flex items-center justify-center shadow-sm">
+                          {unreadCount}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => ctx.setDark(!ctx.dark)}
+                      aria-label="تبديل الوضع فاتح/داكن"
                       className="w-[42px] h-[44px] rounded-[13px] bg-[var(--card)]/90 border border-[var(--bd)]/80 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] active:scale-95 cursor-pointer transition-all"
                     >
-                      <Search className="w-[18px] h-[18px]" strokeWidth={1.9} />
+                      {ctx.dark ? <Sun className="w-[18px] h-[18px] text-[var(--gold)]" /> : <Moon className="w-[18px] h-[18px]" strokeWidth={1.9} />}
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setNotifOpen(true)}
-                    aria-label="تنبيهات"
-                    className="relative w-[42px] h-[44px] rounded-[13px] bg-[var(--card)]/90 border border-[var(--bd)]/80 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] active:scale-95 cursor-pointer transition-all"
-                  >
-                    <Bell className="w-[18px] h-[18px]" strokeWidth={1.9} />
-                    {unreadCount > 0 && (
-                      <span className="absolute -top-1.5 -left-1.5 min-w-[19px] h-[19px] px-1 rounded-full bg-[#DC4C46] text-white text-[10.5px] tabular-nums font-bold flex items-center justify-center shadow-sm">
-                        {unreadCount}
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => ctx.setDark(!ctx.dark)}
-                    aria-label="تبديل الوضع فاتح/داكن"
-                    className="w-[42px] h-[44px] rounded-[13px] bg-[var(--card)]/90 border border-[var(--bd)]/80 shadow-[var(--shadow-sm)] inline-flex items-center justify-center text-[var(--tx)] active:border-[var(--pri)] active:scale-95 cursor-pointer transition-all"
-                  >
-                    {ctx.dark ? <Sun className="w-[18px] h-[18px] text-[var(--gold)]" /> : <Moon className="w-[18px] h-[18px]" strokeWidth={1.9} />}
-                  </button>
-                </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="min-h-[50px] flex items-center justify-between gap-1.5">
@@ -740,15 +773,19 @@ export function ShellLayout({
 
           <main
             className={`relative z-10 flex-1 w-full min-w-0 ${
-              isFullscreenSales ? 'px-0 pt-0 pb-0' : 'px-4 pt-2 pb-[calc(112px+env(safe-area-inset-bottom))]'
+              isFullscreenSales
+                ? 'min-h-0 flex flex-col overflow-hidden px-0 pt-0 pb-0'
+                : keyboardOpen
+                  ? 'px-3.5 pt-1.5 pb-3'
+                  : 'px-4 pt-2 pb-[calc(92px+env(safe-area-inset-bottom))]'
             }`}
           >
             {children}
           </main>
       </div>
 
-      {/* 5-Item Mobile Bottom Navigation with Raised Center + FAB */}
-      {!isFullscreenSales && (
+      {/* 5-Item Mobile Bottom Navigation with Raised Center + FAB (hidden on fullscreen entry & while typing) */}
+      {!isFullscreenSales && !keyboardOpen && (
         <nav
         aria-label="التنقل السفلي"
         className="fixed bottom-0 inset-x-0 z-40 max-w-[460px] mx-auto bg-[var(--card)] rounded-t-[24px] border-t border-x border-[var(--bd)]/80 shadow-[var(--shadow-sheet)] flex items-end justify-around px-2 pt-2 pb-[max(0.6rem,env(safe-area-inset-bottom))] no-print"

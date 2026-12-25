@@ -5,6 +5,8 @@ import type { AppCtx } from '../lib/appTypes';
 import { exportReportTablePDF, exportRowsXLSX } from '../lib/exportPdfExcel';
 import { downloadFile, exportRowsCSV, formatDateAr, formatMoney, formatNum, getLocalDateOffset, getLocalToday, labelKind } from '../lib/i18n';
 import { useDraftState } from '../lib/navContext';
+import { useViewport } from '../lib/useViewport';
+import { EntryScreenLayout } from './EntryScreenLayout';
 import { SmartAnalyticsPanel } from './SmartAnalyticsPanel';
 import { BottomSheet, Chip, PrintButton, ScreenHeader, SectionTabs, btnDanger, btnEmerald, btnPrimary, btnSecondary, cardCls, inputCls, listGroupCls } from './UiPrimitives';
 import { ModuleInternalNav } from './ModuleInternalNav';
@@ -17,6 +19,7 @@ interface AgingReportData {
 }
 
 export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
+  const { keyboardOpen } = useViewport();
   const sc = ctx.screen;
   const curr = ctx.settings.currency || 'SAR';
   const acc = ctx.accounting;
@@ -248,102 +251,116 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
     const balanced = dr > 0 && Math.abs(dr - cr) < 0.01;
     const canPost = ctx.can('ORV-089', 'post') || ctx.can('ORV-089', 'add');
     return (
-      <div className="space-y-3">
-        <ScreenHeader code="ORV-089" lang={ctx.lang} />
-        <SectionTabs tabs={accountingTabs} activeId="ORV-089" onSelect={(id) => ctx.go(id)} />
-        <div className={`${cardCls} p-4 space-y-3`}>
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">التاريخ</label>
-              <input type="date" className={`${inputCls} font-mono-num`} value={jDate} onChange={(e) => setJDate(e.target.value)} />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">البيان</label>
-              <input className={inputCls} value={jMemo} onChange={(e) => setJMemo(e.target.value)} placeholder="شرح القيد..." />
+      <EntryScreenLayout
+        header={
+          <div className={`px-3 bg-[var(--card)] border-b border-[var(--bd)] ${keyboardOpen ? 'py-1.5' : 'py-2 pt-[max(0.5rem,env(safe-area-inset-top))]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <button type="button" onClick={() => ctx.go('ORV-087')} className={`${btnSecondary} ${keyboardOpen ? 'min-h-[34px] px-2.5 text-[12px]' : 'min-h-[40px] px-3 text-[13px]'}`}>
+                رجوع
+              </button>
+              <h1 className={`${keyboardOpen ? 'text-[14.5px]' : 'text-[16.5px]'} font-extrabold text-[var(--tx)] truncate`}>قيد محاسبي يدوي</h1>
+              <button
+                type="button"
+                onClick={() => setJLines((p) => [...p, { accountCode: '1000', debit: 0, credit: 0 }])}
+                className={`${btnSecondary} ${keyboardOpen ? 'min-h-[34px] px-2 text-[12px]' : 'min-h-[40px] px-2.5 text-[13px]'}`}
+              >
+                <Plus className="w-4 h-4" />
+                <span>سطر</span>
+              </button>
             </div>
           </div>
-
-          <div className="space-y-2">
-            {jLines.map((ln, idx) => (
-              <div key={idx} className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)] space-y-2">
-                <div className="flex items-center gap-2">
-                  <select
-                    className={`${inputCls} flex-1`}
-                    value={ln.accountCode}
-                    onChange={(e) => setJLines((p) => p.map((r, i) => (i === idx ? { ...r, accountCode: e.target.value } : r)))}
-                  >
-                    {(acc?.accounts || []).map((a) => (
-                      <option key={a.code} value={a.code}>{a.code} — {a.name_ar}</option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => setJLines((p) => p.filter((_, i) => i !== idx))}
-                    className="min-w-[48px] min-h-[48px] inline-flex items-center justify-center text-[var(--expense)] bg-[var(--expense-soft)] rounded-[var(--r-sm)] cursor-pointer shrink-0"
-                    title="حذف السطر"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[11px] text-[var(--text-muted)] mb-0.5">مدين</label>
-                    <input
-                      type="number"
-                      className={`${inputCls} text-end font-mono-num`}
-                      value={ln.debit}
-                      onChange={(e) => setJLines((p) => p.map((r, i) => (i === idx ? { ...r, debit: Number(e.target.value) } : r)))}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-[var(--text-muted)] mb-0.5">دائن</label>
-                    <input
-                      type="number"
-                      className={`${inputCls} text-end font-mono-num`}
-                      value={ln.credit}
-                      onChange={(e) => setJLines((p) => p.map((r, i) => (i === idx ? { ...r, credit: Number(e.target.value) } : r)))}
-                    />
-                  </div>
-                </div>
-              </div>
-            ))}
+        }
+        metaRow={
+          <div className={`px-3 bg-[var(--surface-2)] border-b border-[var(--bd)] grid grid-cols-2 gap-2 ${keyboardOpen ? 'py-1' : 'py-2'}`}>
+            <input
+              type="date"
+              className={`${inputCls} font-mono-num ${keyboardOpen ? 'min-h-[34px] py-1 text-[12px]' : ''}`}
+              value={jDate}
+              onChange={(e) => setJDate(e.target.value)}
+            />
+            <input
+              className={`${inputCls} ${keyboardOpen ? 'min-h-[34px] py-1 text-[12px]' : ''}`}
+              value={jMemo}
+              onChange={(e) => setJMemo(e.target.value)}
+              placeholder="شرح القيد..."
+            />
           </div>
-
-          <div className="pt-2.5 border-t border-[var(--border)] space-y-2.5">
-            <div className="flex items-center justify-between gap-2 text-xs font-mono-num text-[var(--text-muted)]">
+        }
+        bodyClassName="p-3 space-y-2.5"
+        footer={
+          <div className={`px-3 ${keyboardOpen ? 'py-1.5' : 'py-2.5'} space-y-2`}>
+            <div className="flex items-center justify-between gap-2 text-[12.5px] font-mono-num text-[var(--text-muted)]">
               <span>مدين: <strong className="text-[var(--text)]">{formatNum(dr)}</strong></span>
               <span>دائن: <strong className="text-[var(--text)]">{formatNum(cr)}</strong></span>
               <span>
                 الفرق: <strong className={balanced ? 'text-[var(--income)]' : 'text-[var(--expense)]'}>{formatNum(dr - cr)}</strong>
               </span>
             </div>
-            <div className="flex gap-2">
-              <button type="button" onClick={() => setJLines((p) => [...p, { accountCode: '1000', debit: 0, credit: 0 }])} className={btnSecondary}>
-                <Plus className="w-4 h-4" />
-                <span>إضافة سطر</span>
+            {canPost && (
+              <button
+                type="button"
+                disabled={!balanced}
+                onClick={async () => {
+                  try {
+                    await ctx.postDoc({ kind: 'manual_journal', date: jDate, memo: jMemo, journalLines: jLines });
+                    setJMemo('');
+                    ctx.go('ORV-090');
+                  } catch (err) {
+                    ctx.notify(err instanceof Error ? err.message : 'تعذر الحفظ', 'err');
+                  }
+                }}
+                className={`${btnPrimary} w-full ${keyboardOpen ? 'min-h-[40px] py-1.5' : 'min-h-[46px]'}`}
+              >
+                ترحيل القيد المتوازن
               </button>
-              {canPost && (
-                <button
-                  type="button"
-                  disabled={!balanced}
-                  onClick={async () => {
-                    try {
-                      await ctx.postDoc({ kind: 'manual_journal', date: jDate, memo: jMemo, journalLines: jLines });
-                      setJMemo('');
-                      ctx.go('ORV-090');
-                    } catch (err) {
-                      ctx.notify(err instanceof Error ? err.message : 'تعذر الحفظ', 'err');
-                    }
-                  }}
-                  className={`${btnPrimary} flex-1`}
-                >
-                  ترحيل القيد المتوازن
-                </button>
-              )}
+            )}
+          </div>
+        }
+      >
+        {jLines.map((ln, idx) => (
+          <div key={idx} className="p-2.5 rounded-[var(--r-tile)] bg-[var(--card)] border border-[var(--border)] space-y-2 shadow-[var(--shadow-sm)]">
+            <div className="flex items-center gap-2">
+              <select
+                className={`${inputCls} flex-1`}
+                value={ln.accountCode}
+                onChange={(e) => setJLines((p) => p.map((r, i) => (i === idx ? { ...r, accountCode: e.target.value } : r)))}
+              >
+                {(acc?.accounts || []).map((a) => (
+                  <option key={a.code} value={a.code}>{a.code} — {a.name_ar}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setJLines((p) => p.filter((_, i) => i !== idx))}
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-[var(--expense)] bg-[var(--expense-soft)] rounded-[var(--r-sm)] cursor-pointer shrink-0"
+                title="حذف السطر"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] text-[var(--text-muted)] mb-0.5">مدين</label>
+                <input
+                  type="number"
+                  className={`${inputCls} text-end font-mono-num`}
+                  value={ln.debit}
+                  onChange={(e) => setJLines((p) => p.map((r, i) => (i === idx ? { ...r, debit: Number(e.target.value) } : r)))}
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[var(--text-muted)] mb-0.5">دائن</label>
+                <input
+                  type="number"
+                  className={`${inputCls} text-end font-mono-num`}
+                  value={ln.credit}
+                  onChange={(e) => setJLines((p) => p.map((r, i) => (i === idx ? { ...r, credit: Number(e.target.value) } : r)))}
+                />
+              </div>
             </div>
           </div>
-        </div>
-      </div>
+        ))}
+      </EntryScreenLayout>
     );
   }
 

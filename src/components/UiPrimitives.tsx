@@ -1007,7 +1007,7 @@ export function BottomSheet({
       <div
         role="dialog"
         aria-modal="true"
-        className={`w-full ${wide ? 'max-w-[460px]' : 'max-w-[440px]'} bg-[var(--card)] border-t border-x border-[var(--border-strong)] rounded-t-[var(--r-sheet)] shadow-[var(--shadow-sheet)] max-h-[90dvh] flex flex-col overflow-hidden orvex-sheet-enter`}
+        className={`w-full ${wide ? 'max-w-[460px]' : 'max-w-[440px]'} bg-[var(--card)] border-t border-x border-[var(--border-strong)] rounded-t-[var(--r-sheet)] shadow-[var(--shadow-sheet)] max-h-[min(90dvh,calc(var(--app-vvh,100dvh)-12px))] flex flex-col overflow-hidden orvex-sheet-enter`}
       >
         {/* Mobile Drag Handle */}
         <div className="flex justify-center pt-3 pb-1.5 shrink-0">
