@@ -19,6 +19,7 @@ import {
   postDocumentTx,
   runAccountingQA,
   saveDraftTx,
+  validateDocAmountsAndLines,
   voidDocumentTx,
 } from './server/accounting.js';
 import {
@@ -26,6 +27,11 @@ import {
   buildApiKeySession,
   canAccessBranchRow,
   canAccessWarehouseLoc,
+  canUserViewCost,
+  canUserViewStockValue,
+  canViewEmployeePayroll,
+  checkLoginRateLimit,
+  clearLoginFailures,
   DOC_POST_PERM_MAP,
   getAllowedOrigin,
   getBranchWarehouseIds,
@@ -35,9 +41,11 @@ import {
   isDemoModeEnabled,
   isFieldRepUser,
   parseAllowedWarehouses,
+  recordLoginFailure,
   resolveEffectivePerms,
   resolveTargetBranchId,
   sanitizePermsInput,
+  stripEmployeePayrollFields,
   validateKvBucketAccess,
 } from './server/authPolicy.js';
 import { canPerm, db, hashPassword, initSchema, nowIso, r2, seedTenantCore, todayIso, uid, verifyPassword, writeAudit } from './server/db.js';
@@ -355,7 +363,18 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
     res.status(400).json({ error: 'يرجى إدخال البريد/الجوال وكلمة المرور.' });
     return;
   }
-  const user = db.prepare('SELECT * FROM users WHERE lower(email) = lower(?) OR phone = ?').get(email.trim(), email.trim()) as
+  const loginIdentifier = String(email).trim();
+  const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+  const rateCheck = checkLoginRateLimit(clientIp, loginIdentifier);
+  if (!rateCheck.allowed) {
+    res.setHeader('Retry-After', String(rateCheck.retryAfterSeconds));
+    res.status(429).json({
+      error: 'تم تجاوز عدد محاولات تسجيل الدخول الفاشلة. يرجى المحاولة لاحقاً.',
+      retryAfterSeconds: rateCheck.retryAfterSeconds,
+    });
+    return;
+  }
+  const user = db.prepare('SELECT * FROM users WHERE lower(email) = lower(?) OR phone = ?').get(loginIdentifier, loginIdentifier) as
     | {
         id: string;
         tenant_id: string;
@@ -374,6 +393,7 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
       }
     | undefined;
   if (!user || !user.active || !verifyPassword(password, user.pass_hash)) {
+    recordLoginFailure(clientIp, loginIdentifier);
     res.status(401).json({ error: 'بيانات الدخول غير صحيحة أو الحساب معطل.' });
     return;
   }
@@ -389,6 +409,7 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
     return;
   }
 
+  clearLoginFailures(clientIp, loginIdentifier);
   const rawToken = crypto.randomBytes(32).toString('hex');
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
   const now = nowIso();
@@ -1085,26 +1106,8 @@ app.get(
     const scopedWhIds = whScopeIds ? Array.from(whScopeIds) : branchScoped ? getBranchWarehouseIds(tId, u.branchId!) : [];
     const defaultWh = warehouses.find((w) => w.kind !== 'damaged')?.id || `${tId}:wh-main`;
 
-    const tenantSettings = getTenantSettings(tId);
-    const canViewCost =
-      u.roleKey === 'owner' ||
-      canPerm(u.perms, 'ORV-036', 'view') ||
-      canPerm(u.perms, 'ORV-037', 'add') ||
-      canPerm(u.perms, 'ORV-043', 'edit') ||
-      canPerm(u.perms, 'ORV-046', 'view') ||
-      canPerm(u.perms, 'ORV-087', 'view') ||
-      canPerm(u.perms, 'ORV-093', 'view') ||
-      canPerm(u.perms, 'ORV-098', 'view') ||
-      Boolean(tenantSettings.showCostOnSale) ||
-      Boolean(tenantSettings.preventBelowCost);
-    const canViewStockValue =
-      u.roleKey === 'owner' ||
-      canPerm(u.perms, 'ORV-036', 'view') ||
-      canPerm(u.perms, 'ORV-046', 'view') ||
-      canPerm(u.perms, 'ORV-051', 'view') ||
-      canPerm(u.perms, 'ORV-087', 'view') ||
-      canPerm(u.perms, 'ORV-093', 'view') ||
-      canPerm(u.perms, 'ORV-098', 'view');
+    const canViewCost = canUserViewCost(u);
+    const canViewStockValue = canUserViewStockValue(u);
 
     const enriched = items.map((it) => {
       const id = String(it.id);
@@ -1146,45 +1149,137 @@ app.get(
 app.post('/api/inventory/items', requireAuth, forbidPlatformFinancial, requireActiveSubscription, (req: AuthRequest, res: Response) => {
   const u = req.sessionUser!;
   const b = req.body as Record<string, unknown>;
-  const reqAct: PermissionAction = b.id ? 'edit' : 'add';
+  const reqId = typeof b.id === 'string' ? b.id.trim() : '';
+  const reqAct: PermissionAction = reqId ? 'edit' : 'add';
   if (!canPerm(u.perms, 'ORV-043', reqAct)) {
     res.status(403).json({ error: `لا تملك صلاحية (${reqAct}) للأصناف.` });
     return;
   }
-  if (!b.name) {
+  const itemName = typeof b.name === 'string' ? b.name.trim() : '';
+  if (!itemName) {
     res.status(400).json({ error: 'اسم الصنف مطلوب.' });
     return;
   }
-  const id = (b.id as string) || uid();
-  const barcode = String(b.barcode || `628${Date.now().toString().slice(-9)}`);
+  if (b.price === undefined || b.price === null || String(b.price).trim() === '') {
+    res.status(400).json({ error: 'سعر البيع مطلوب.' });
+    return;
+  }
+  const priceNum = Number(b.price);
+  if (!Number.isFinite(priceNum) || priceNum < 0) {
+    res.status(400).json({ error: 'سعر البيع يجب أن يكون رقماً غير سالب.' });
+    return;
+  }
+  const hasCostInput = b.cost !== undefined && b.cost !== null && String(b.cost).trim() !== '';
+  const costInputNum = hasCostInput ? Number(b.cost) : 0;
+  if (hasCostInput && (!Number.isFinite(costInputNum) || costInputNum < 0)) {
+    res.status(400).json({ error: 'سعر التكلفة يجب أن يكون رقماً غير سالب.' });
+    return;
+  }
+  const unitFactorNum = b.unitFactor !== undefined && b.unitFactor !== null && String(b.unitFactor).trim() !== '' ? Number(b.unitFactor) : 1;
+  if (!Number.isFinite(unitFactorNum) || unitFactorNum <= 0) {
+    res.status(400).json({ error: 'معامل الوحدة يجب أن يكون أكبر من صفر.' });
+    return;
+  }
   const tenantSettings = getTenantSettings(u.tenantId);
   const resolvedMinStock =
     b.minStock !== undefined && b.minStock !== null && b.minStock !== ''
       ? Number(b.minStock)
       : Number(tenantSettings.defaultMinStock ?? 5);
-  db.prepare(
-    `INSERT OR REPLACE INTO items (id, tenant_id, name, sku, barcode, category_id, unit_id, unit_name, unit_factor, is_service, price, cost, min_stock, active, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    id,
-    u.tenantId,
-    String(b.name),
-    String(b.sku || barcode),
-    barcode,
-    String(b.categoryId || ''),
-    String(b.unitId || ''),
-    String(b.unitName || 'حبة'),
-    Number(b.unitFactor || 1),
-    b.isService ? 1 : 0,
-    Number(b.price || 0),
-    Number(b.cost || 0),
-    resolvedMinStock,
-    b.active === false ? 0 : 1,
-    nowIso(),
-  );
-  const saved = db.prepare('SELECT * FROM items WHERE id = ?').get(id);
-  writeAudit(u.tenantId, b.id ? 'edit' : 'add', 'items', id, null, saved, u);
-  res.json({ item: saved });
+  if (!Number.isFinite(resolvedMinStock) || resolvedMinStock < 0) {
+    res.status(400).json({ error: 'الحد الأدنى للمخزون لا يمكن أن يكون سالباً.' });
+    return;
+  }
+
+  const canViewCost = canUserViewCost(u);
+  let existingItem:
+    | {
+        id: string;
+        tenant_id: string;
+        barcode: string;
+        sku: string;
+        cost: number;
+        created_at: string;
+      }
+    | undefined;
+  if (reqId) {
+    existingItem = db.prepare('SELECT * FROM items WHERE id = ?').get(reqId) as
+      | { id: string; tenant_id: string; barcode: string; sku: string; cost: number; created_at: string }
+      | undefined;
+    if (existingItem && existingItem.tenant_id !== u.tenantId) {
+      res.status(403).json({ error: 'ممنوع التعديل على صنف يخص منشأة أخرى.' });
+      return;
+    }
+    if (!existingItem) {
+      res.status(404).json({ error: 'الصنف غير موجود.' });
+      return;
+    }
+  }
+
+  const id = existingItem ? existingItem.id : uid();
+  const requestedBarcode = typeof b.barcode === 'string' ? b.barcode.trim() : '';
+  const barcode = requestedBarcode || existingItem?.barcode || `628${Date.now().toString().slice(-9)}`;
+  const dupBarcode = db
+    .prepare('SELECT id FROM items WHERE tenant_id = ? AND trim(barcode) = ? AND id != ?')
+    .get(u.tenantId, barcode, id) as { id: string } | undefined;
+  if (dupBarcode) {
+    res.status(400).json({ error: 'الباركود مستخدم مسبقاً لصنف آخر في نفس المنشأة.' });
+    return;
+  }
+
+  const finalCost = existingItem
+    ? canViewCost && hasCostInput
+      ? r2(costInputNum)
+      : Number(existingItem.cost || 0)
+    : canViewCost
+      ? r2(costInputNum)
+      : 0;
+
+  if (existingItem) {
+    db.prepare(
+      `UPDATE items
+       SET name = ?, sku = ?, barcode = ?, category_id = ?, unit_id = ?, unit_name = ?, unit_factor = ?, is_service = ?, price = ?, cost = ?, min_stock = ?, active = ?
+       WHERE id = ? AND tenant_id = ?`,
+    ).run(
+      itemName,
+      String(b.sku || existingItem.sku || barcode),
+      barcode,
+      String(b.categoryId || ''),
+      String(b.unitId || ''),
+      String(b.unitName || 'حبة'),
+      unitFactorNum,
+      b.isService ? 1 : 0,
+      r2(priceNum),
+      finalCost,
+      resolvedMinStock,
+      b.active === false ? 0 : 1,
+      id,
+      u.tenantId,
+    );
+  } else {
+    db.prepare(
+      `INSERT INTO items (id, tenant_id, name, sku, barcode, category_id, unit_id, unit_name, unit_factor, is_service, price, cost, min_stock, active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      u.tenantId,
+      itemName,
+      String(b.sku || barcode),
+      barcode,
+      String(b.categoryId || ''),
+      String(b.unitId || ''),
+      String(b.unitName || 'حبة'),
+      unitFactorNum,
+      b.isService ? 1 : 0,
+      r2(priceNum),
+      finalCost,
+      resolvedMinStock,
+      b.active === false ? 0 : 1,
+      nowIso(),
+    );
+  }
+  const saved = db.prepare('SELECT * FROM items WHERE id = ?').get(id) as Record<string, unknown>;
+  writeAudit(u.tenantId, existingItem ? 'edit' : 'add', 'items', id, existingItem || null, saved, u);
+  res.json({ item: canViewCost ? saved : { ...saved, cost: 0 } });
 });
 
 app.get(
@@ -1201,8 +1296,30 @@ app.get(
         ? db.prepare('SELECT m.*, i.name as item_name FROM moves m LEFT JOIN items i ON m.item_id = i.id WHERE m.tenant_id = ? AND m.item_id = ? ORDER BY m.date ASC, m.created_at ASC').all(tId, itemId)
         : db.prepare('SELECT m.*, i.name as item_name FROM moves m LEFT JOIN items i ON m.item_id = i.id WHERE m.tenant_id = ? ORDER BY m.created_at DESC LIMIT 200').all(tId)
     ) as Array<{ loc?: string } & Record<string, unknown>>;
-    const filtered = isBranchScopedRole(u) ? allMoves.filter((m) => canAccessWarehouseLoc(m.loc, u)) : allMoves;
-    res.json({ moves: filtered });
+    const branchScoped = isBranchScopedRole(u);
+    const whScopeIds = getUserWarehouseScopeIds(u);
+    const repBranchCache = new Map<string, string | null>();
+    const filtered = allMoves.filter((m) => {
+      if (m.loc && m.loc.startsWith('cust:')) {
+        if (isFieldRepUser(u) && u.repId) return m.loc === `cust:${u.repId}`;
+        if (branchScoped) {
+          const repIdFromLoc = m.loc.slice(5);
+          if (!repBranchCache.has(repIdFromLoc)) {
+            const emp = db.prepare('SELECT branch_id FROM employees WHERE id = ? AND tenant_id = ?').get(repIdFromLoc, tId) as
+              | { branch_id: string | null }
+              | undefined;
+            repBranchCache.set(repIdFromLoc, emp ? emp.branch_id : '__MISSING__');
+          }
+          const bId = repBranchCache.get(repIdFromLoc);
+          return bId !== '__MISSING__' && canAccessBranchRow(bId, u);
+        }
+        return whScopeIds === null;
+      }
+      return canAccessWarehouseLoc(m.loc, u);
+    });
+    const canViewCost = canUserViewCost(u);
+    const safeMoves = canViewCost ? filtered : filtered.map((m) => ({ ...m, cost: 0, value: 0 }));
+    res.json({ moves: safeMoves });
   },
 );
 
@@ -1289,84 +1406,178 @@ app.get(
   },
 );
 
-app.post('/api/docs/post', requireAuth, forbidPlatformFinancial, requireActiveSubscription, (req: AuthRequest, res: Response) => {
-  const u = req.sessionUser!;
-  const body = req.body as Record<string, unknown>;
-  const kind = String(body.kind || '');
-  const opId = (req.headers['x-op-id'] as string) || (body.opId as string) || undefined;
+function createHttpError(statusCode: number, message: string): Error & { statusCode: number } {
+  const err = new Error(message) as Error & { statusCode: number };
+  err.statusCode = statusCode;
+  return err;
+}
 
-  const permCheck = DOC_POST_PERM_MAP[kind];
-  if (!permCheck) {
-    res.status(400).json({ error: `نوع المستند غير معروف (${kind}).` });
-    return;
-  }
-  if (!canPerm(u.perms, permCheck[0], permCheck[1])) {
-    res.status(403).json({ error: `لا تملك صلاحية (${permCheck[1]}) لتنفيذ عملية (${kind}) على ${permCheck[0]}.` });
-    return;
+function prepareAuthorizedDocPayload(
+  u: UserSession,
+  rawBody: Record<string, unknown>,
+  options: { checkPostPerm?: boolean; defaultKind?: string; forcedBranchId?: string },
+): { kind: string; settings: ReturnType<typeof getTenantSettings>; normalizedPayload: Record<string, unknown> } {
+  const body = rawBody || {};
+  const kind = String(body.kind || options.defaultKind || '');
+
+  if (options.checkPostPerm) {
+    const permCheck = DOC_POST_PERM_MAP[kind];
+    if (!permCheck) {
+      throw createHttpError(400, `نوع المستند غير معروف (${kind}).`);
+    }
+    if (!canPerm(u.perms, permCheck[0], permCheck[1])) {
+      throw createHttpError(403, `لا تملك صلاحية (${permCheck[1]}) لتنفيذ عملية (${kind}) على ${permCheck[0]}.`);
+    }
   }
 
-  let resolvedBranchId: string;
-  try {
-    resolvedBranchId = resolveTargetBranchId(u, body.branchId as string | undefined);
-  } catch (err) {
-    const statusCode = (err as Error & { statusCode?: number }).statusCode || 403;
-    res.status(statusCode).json({ error: err instanceof Error ? err.message : 'غير مصرح بالفرع المحدد.' });
-    return;
+  const resolvedBranchId = resolveTargetBranchId(u, (body.branchId as string | undefined) || options.forcedBranchId);
+  const settings = getTenantSettings(u.tenantId);
+
+  if (body.warehouseId !== undefined && body.warehouseId !== null && String(body.warehouseId).trim() !== '') {
+    const whId = String(body.warehouseId);
+    const whExists = db.prepare('SELECT id FROM warehouses WHERE id = ? AND tenant_id = ?').get(whId, u.tenantId);
+    if (!whExists) {
+      throw createHttpError(400, 'المستودع المحدد غير موجود أو لا يتبع للمنشأة.');
+    }
+    if (!canAccessWarehouseLoc(`wh:${whId}`, u)) {
+      throw createHttpError(403, 'لا يمكنك الصرف أو التعديل على مستودع خارج نطاق فرعك.');
+    }
   }
+
+  const effectiveDefaultWh =
+    (body.warehouseId && String(body.warehouseId)) ||
+    (settings.defaultWarehouseId &&
+      db.prepare('SELECT id FROM warehouses WHERE id = ? AND tenant_id = ?').get(settings.defaultWarehouseId, u.tenantId)
+      ? settings.defaultWarehouseId
+      : `${u.tenantId}:wh-main`);
 
   if (Array.isArray(body.lines)) {
     for (const line of body.lines as Array<{ loc?: string }>) {
       if (line.loc && !canAccessWarehouseLoc(line.loc, u)) {
-        res.status(403).json({ error: 'لا يمكنك الصرف أو التعديل على مستودع خارج نطاق فرعك.' });
-        return;
+        throw createHttpError(403, 'لا يمكنك الصرف أو التعديل على مستودع خارج نطاق فرعك.');
+      }
+      if (!line.loc && ['stock_transfer', 'isolate', 'stocktake'].includes(kind)) {
+        if (!canAccessWarehouseLoc(`wh:${effectiveDefaultWh}`, u)) {
+          throw createHttpError(403, 'لا يمكنك الصرف أو التعديل على مستودع خارج نطاق فرعك.');
+        }
       }
     }
   }
-  if (body.toAccountId && kind === 'stock_transfer' && !canAccessWarehouseLoc(String(body.toAccountId), u)) {
-    res.status(403).json({ error: 'لا يمكنك التحويل إلى مستودع خارج نطاق فرعك بهذه الصلاحية.' });
-    return;
+  if (body.toAccountId && (kind === 'stock_transfer' || kind === 'isolate') && !canAccessWarehouseLoc(String(body.toAccountId), u)) {
+    throw createHttpError(403, 'لا يمكنك التحويل إلى مستودع خارج نطاق فرعك بهذه الصلاحية.');
   }
 
   const { allowClosedOverride: _ignoredOverride, ...safeBody } = body;
-  const normalizedPayload = {
+
+  // Validate taxRate, taxMode, taxKind, and exchangeRate authorizations for non-owners
+  const canTaxOverride = u.roleKey === 'owner' || canPerm(u.perms, 'ORV-112', 'edit') || canPerm(u.perms, 'ORV-112', 'add');
+  const canRateOverride = u.roleKey === 'owner' || canPerm(u.perms, 'ORV-113', 'edit') || canPerm(u.perms, 'ORV-113', 'add');
+  const tenantTaxMode: 'exclusive' | 'inclusive' = settings.taxMode === 'inclusive' ? 'inclusive' : 'exclusive';
+  const currency = String(safeBody.currency || settings.currency || 'SAR');
+  const rateRow = db
+    .prepare('SELECT rate_to_base FROM exchange_rates WHERE tenant_id = ? AND currency = ?')
+    .get(u.tenantId, currency) as { rate_to_base: number } | undefined;
+  const expectedExchangeRate = rateRow && Number(rateRow.rate_to_base) > 0 ? Number(rateRow.rate_to_base) : 1;
+
+  if (!canTaxOverride) {
+    if (safeBody.taxRate !== undefined && safeBody.taxRate !== null && String(safeBody.taxRate).trim() !== '') {
+      throw createHttpError(403, 'لا تملك صلاحية تعديل نسبة الضريبة.');
+    }
+    if (
+      safeBody.taxMode !== undefined &&
+      safeBody.taxMode !== null &&
+      String(safeBody.taxMode).trim() !== '' &&
+      safeBody.taxMode !== tenantTaxMode
+    ) {
+      throw createHttpError(403, 'لا تملك صلاحية تغيير نمط احتساب الضريبة.');
+    }
+    if (
+      safeBody.taxKind !== undefined &&
+      safeBody.taxKind !== null &&
+      String(safeBody.taxKind).trim() !== '' &&
+      safeBody.taxKind !== 'standard'
+    ) {
+      throw createHttpError(403, 'لا تملك صلاحية تغيير نوع المعاملة الضريبية.');
+    }
+  }
+  if (!canRateOverride && safeBody.exchangeRate !== undefined && safeBody.exchangeRate !== null && String(safeBody.exchangeRate).trim() !== '') {
+    const reqRate = Number(safeBody.exchangeRate);
+    if (!Number.isFinite(reqRate) || reqRate <= 0 || Math.abs(reqRate - expectedExchangeRate) > 0.0001) {
+      throw createHttpError(403, 'لا تملك صلاحية تعديل سعر الصرف.');
+    }
+  }
+
+  const normalizedPayload: Record<string, unknown> = {
     ...safeBody,
+    kind,
     branchId: resolvedBranchId,
     repId: isFieldRepUser(u) ? u.repId || (safeBody.repId as string) : (safeBody.repId as string),
   };
+  if (!canTaxOverride) {
+    delete normalizedPayload.taxRate;
+    normalizedPayload.taxMode = tenantTaxMode;
+    normalizedPayload.taxKind = 'standard';
+  }
+  if (!canRateOverride) {
+    normalizedPayload.exchangeRate = expectedExchangeRate;
+  }
 
-  // Maker-checker check for company reps on custody delivery / stocktake
-  const settings = getTenantSettings(u.tenantId);
+  try {
+    validateDocAmountsAndLines(normalizedPayload as never);
+  } catch (err) {
+    throw createHttpError(400, err instanceof Error ? err.message : 'بيانات المستند غير صالحة.');
+  }
 
-  // Enforce edit_prices permission server-side for sale/pos documents
-  if ((kind === 'sale' || kind === 'pos') && u.roleKey !== 'owner' && Array.isArray(body.lines)) {
+  // Enforce edit_prices & discount lock permission server-side for sale/pos documents
+  if ((kind === 'sale' || kind === 'pos') && u.roleKey !== 'owner') {
     const screenCode = kind === 'pos' ? 'ORV-130' : 'ORV-013';
     const priceLocked = Boolean(settings.lockPriceOnSale) || !canPerm(u.perms, screenCode, 'edit');
     if (priceLocked) {
-      const priceStmt = db.prepare('SELECT price FROM items WHERE id = ? AND tenant_id = ?');
-      for (const line of body.lines as Array<{ itemId?: string; price?: number; unitFactor?: number }>) {
-        if (!line.itemId || line.price === undefined) continue;
-        const itemRow = priceStmt.get(String(line.itemId), u.tenantId) as { price: number } | undefined;
-        if (!itemRow) continue;
-        const expectedPrice = r2(Number(itemRow.price) * Number(line.unitFactor || 1));
-        if (Math.abs(r2(Number(line.price)) - expectedPrice) > 0.01) {
-          res.status(403).json({ error: 'لا تملك صلاحية تعديل أسعار البيع.' });
-          return;
+      const invDisc = Number(normalizedPayload.discountValue ?? normalizedPayload.discountAmount ?? 0);
+      if (Number.isFinite(invDisc) && invDisc > 0) {
+        throw createHttpError(403, 'لا تملك صلاحية منح خصم على الفاتورة عند تفعيل قفل السعر.');
+      }
+      if (Array.isArray(normalizedPayload.lines)) {
+        const priceStmt = db.prepare('SELECT price FROM items WHERE id = ? AND tenant_id = ?');
+        for (const line of normalizedPayload.lines as Array<{ itemId?: string; price?: number; discount?: number; unitFactor?: number }>) {
+          if (Number(line.discount || 0) > 0) {
+            throw createHttpError(403, 'لا تملك صلاحية منح خصم على البنود عند تفعيل قفل السعر.');
+          }
+          if (!line.itemId || line.price === undefined) continue;
+          const itemRow = priceStmt.get(String(line.itemId), u.tenantId) as { price: number } | undefined;
+          if (!itemRow) continue;
+          const expectedPrice = r2(Number(itemRow.price) * Number(line.unitFactor || 1));
+          if (Math.abs(r2(Number(line.price)) - expectedPrice) > 0.01) {
+            throw createHttpError(403, 'لا تملك صلاحية تعديل أسعار البيع.');
+          }
         }
       }
     }
   }
 
+  return { kind, settings, normalizedPayload };
+}
+
+function executeAuthorizedDocPost(
+  u: UserSession,
+  rawBody: Record<string, unknown>,
+  opId?: string,
+): { statusCode: 200 | 202; pendingApproval?: boolean; approvalId?: string; doc?: unknown } {
+  const { kind, settings, normalizedPayload } = prepareAuthorizedDocPayload(u, rawBody, { checkPostPerm: true });
+
+  // Maker-checker check for company reps on custody delivery / stocktake
   if (settings.makerCheckerEnabled && isFieldRepUser(u) && ['custody_deliver', 'stocktake'].includes(kind)) {
     const appId = uid();
+    const payloadForApproval = opId ? { ...normalizedPayload, opId } : normalizedPayload;
     db.prepare(
       'INSERT INTO approvals (id, tenant_id, kind, doc_payload_json, summary, amount, requested_by, requested_by_name, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(
       appId,
       u.tenantId,
       kind,
-      JSON.stringify(normalizedPayload),
-      `طلب اعتماد (${kind}) بقيمة ${r2(Number(body.amount || 0))}`,
-      r2(Number(body.amount || 0)),
+      JSON.stringify(payloadForApproval),
+      `طلب اعتماد (${kind}) بقيمة ${r2(Number(normalizedPayload.amount || 0))}`,
+      r2(Number(normalizedPayload.amount || 0)),
       u.id,
       u.name,
       'pending',
@@ -1380,15 +1591,31 @@ app.post('/api/docs/post', requireAuth, forbidPlatformFinancial, requireActiveSu
       'ORV-063',
       nowIso(),
     );
-    res.status(202).json({ pendingApproval: true, approvalId: appId });
-    return;
+    return { statusCode: 202, pendingApproval: true, approvalId: appId };
   }
 
   try {
     const doc = postDocumentTx(u.tenantId, u, normalizedPayload as never, opId);
-    res.json({ doc });
+    return { statusCode: 200, doc };
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'تعذر ترحيل المستند.' });
+    throw createHttpError(400, err instanceof Error ? err.message : 'تعذر ترحيل المستند.');
+  }
+}
+
+app.post('/api/docs/post', requireAuth, forbidPlatformFinancial, requireActiveSubscription, (req: AuthRequest, res: Response) => {
+  const u = req.sessionUser!;
+  const body = req.body as Record<string, unknown>;
+  const opId = (req.headers['x-op-id'] as string) || (body.opId as string) || undefined;
+  try {
+    const result = executeAuthorizedDocPost(u, body, opId);
+    if (result.pendingApproval) {
+      res.status(202).json({ pendingApproval: true, approvalId: result.approvalId });
+      return;
+    }
+    res.json({ doc: result.doc });
+  } catch (err) {
+    const statusCode = (err as Error & { statusCode?: number }).statusCode || 400;
+    res.status(statusCode).json({ error: err instanceof Error ? err.message : 'تعذر ترحيل المستند.' });
   }
 });
 
@@ -1423,25 +1650,13 @@ app.post('/api/docs/draft', requireAuth, forbidPlatformFinancial, requireActiveS
     res.status(403).json({ error: `لا تملك صلاحية الإضافة (add) للمسودات على ${screenCheck}.` });
     return;
   }
-  let resolvedBranchId: string;
   try {
-    resolvedBranchId = resolveTargetBranchId(u, body.branchId as string | undefined);
-  } catch (err) {
-    const statusCode = (err as Error & { statusCode?: number }).statusCode || 403;
-    res.status(statusCode).json({ error: err instanceof Error ? err.message : 'فرع غير مصرح.' });
-    return;
-  }
-  try {
-    const payload = {
-      ...body,
-      kind,
-      branchId: resolvedBranchId,
-      repId: isFieldRepUser(u) ? u.repId || (body.repId as string) : (body.repId as string),
-    };
-    const doc = saveDraftTx(u.tenantId, u, payload as never);
+    const { normalizedPayload } = prepareAuthorizedDocPayload(u, body, { defaultKind: 'sale' });
+    const doc = saveDraftTx(u.tenantId, u, normalizedPayload as never);
     res.json({ doc });
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'تعذر حفظ المسودة.' });
+    const statusCode = (err as Error & { statusCode?: number }).statusCode || 400;
+    res.status(statusCode).json({ error: err instanceof Error ? err.message : 'تعذر حفظ المسودة.' });
   }
 });
 
@@ -1473,16 +1688,20 @@ app.put('/api/docs/:id', requireAuth, forbidPlatformFinancial, requireActiveSubs
   }
   try {
     const body = req.body as Record<string, unknown>;
-    const resolvedBranchId = resolveTargetBranchId(u, (body.branchId as string | undefined) || existing.branch_id);
+    const { normalizedPayload } = prepareAuthorizedDocPayload(u, body, {
+      defaultKind: existing.kind,
+      forcedBranchId: existing.branch_id || undefined,
+    });
     const doc = saveDraftTx(u.tenantId, u, {
-      ...body,
+      ...normalizedPayload,
       id: existing.id,
-      branchId: resolvedBranchId,
-      repId: isFieldRepUser(u) ? u.repId : (body.repId as string),
+      kind: existing.kind,
+      repId: isFieldRepUser(u) ? u.repId : (normalizedPayload.repId as string),
     } as never);
     res.json({ doc });
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'تعذر تحديث المسودة.' });
+    const statusCode = (err as Error & { statusCode?: number }).statusCode || 400;
+    res.status(statusCode).json({ error: err instanceof Error ? err.message : 'تعذر تحديث المسودة.' });
   }
 });
 
@@ -1715,9 +1934,10 @@ app.get(
       sql += bf.clause;
       params.push(...bf.params);
     }
-    const emps = db.prepare(sql).all(...params) as Array<{ id: string; name: string; job: string; branch_id?: string | null }>;
+    const emps = db.prepare(sql).all(...params) as Array<Record<string, unknown> & { id: string; name: string; job: string; branch_id?: string | null }>;
+    const canViewPayroll = canViewEmployeePayroll(u);
     const summary = emps.map((e) => ({
-      employee: e,
+      employee: stripEmployeePayrollFields(e, canViewPayroll),
       ...getCustodySummary(u.tenantId, e.id),
     }));
     res.json({ custody: summary });
@@ -1966,14 +2186,16 @@ app.get(
       LIMIT 200
     `).all(u.tenantId, repId);
 
-    const goodsMoves = db.prepare(`
+    const rawGoodsMoves = db.prepare(`
       SELECT m.*, i.name as item_name, i.sku, i.barcode
       FROM moves m
       LEFT JOIN items i ON i.id = m.item_id
       WHERE m.tenant_id = ? AND m.loc = ?
       ORDER BY m.date DESC, m.created_at DESC
       LIMIT 200
-    `).all(u.tenantId, `cust:${repId}`);
+    `).all(u.tenantId, `cust:${repId}`) as Array<Record<string, unknown>>;
+    const canViewCost = canUserViewCost(u);
+    const goodsMoves = canViewCost ? rawGoodsMoves : rawGoodsMoves.map((m) => ({ ...m, cost: 0, value: 0 }));
 
     const settlements = db.prepare(`
       SELECT * FROM custody_settlements WHERE tenant_id = ? AND rep_id = ? ORDER BY created_at DESC LIMIT 50
@@ -2311,11 +2533,15 @@ app.get('/api/operations/bundle', requireAuth, (req: AuthRequest, res: Response)
   }));
 
   const empBrFilter = branchFilterSql('branch_id', u);
-  const employees = db.prepare(`SELECT * FROM employees WHERE tenant_id = ?${empBrFilter.clause}`).all(tId, ...empBrFilter.params) as Array<{
-    id: string;
-    branch_id?: string | null;
-  }>;
-  const branchEmpIds = new Set(employees.map((e) => e.id));
+  const rawEmployees = db.prepare(`SELECT * FROM employees WHERE tenant_id = ?${empBrFilter.clause}`).all(tId, ...empBrFilter.params) as Array<
+    Record<string, unknown> & {
+      id: string;
+      branch_id?: string | null;
+    }
+  >;
+  const branchEmpIds = new Set(rawEmployees.map((e) => e.id));
+  const canViewPayroll = canViewEmployeePayroll(u);
+  const employees = rawEmployees.map((e) => stripEmployeePayrollFields(e, canViewPayroll));
 
   const allAtt = db.prepare('SELECT * FROM attendance WHERE tenant_id = ? ORDER BY date DESC LIMIT 100').all(tId) as Array<{ employee_id: string }>;
   const attendance = branchScoped ? allAtt.filter((a) => branchEmpIds.has(a.employee_id) || a.employee_id === u.id) : allAtt;
@@ -3879,65 +4105,31 @@ app.get('/api/backup/export', requireAuth, forbidPlatformFinancial, requireOwner
 app.post('/api/sync/push', requireAuth, forbidPlatformFinancial, requireActiveSubscription, (req: AuthRequest, res: Response) => {
   const u = req.sessionUser!;
   const ops = (req.body.ops || []) as Array<{ id: string; endpoint: string; payload: Record<string, unknown> }>;
-  const results: Array<{ id: string; status: 'sent' | 'conflict'; code?: number; error?: string }> = [];
+  const results: Array<{
+    id: string;
+    status: 'sent' | 'conflict';
+    pendingApproval?: boolean;
+    approvalId?: string;
+    code?: number;
+    error?: string;
+  }> = [];
   for (const op of ops) {
     try {
       const kind = String(op.payload?.kind || 'sale');
       if (op.endpoint === '/api/docs/post') {
-        const permCheck = DOC_POST_PERM_MAP[kind];
-        if (!permCheck || !canPerm(u.perms, permCheck[0], permCheck[1])) {
-          results.push({ id: op.id, status: 'conflict', code: 403, error: `لا تملك صلاحية تنفيذ (${kind})` });
+        const postResult = executeAuthorizedDocPost(u, op.payload || {}, op.id);
+        if (postResult.pendingApproval) {
+          results.push({ id: op.id, status: 'sent', pendingApproval: true, approvalId: postResult.approvalId });
           continue;
         }
-        const branchId = resolveTargetBranchId(u, op.payload?.branchId as string | undefined);
-        const lines = Array.isArray(op.payload?.lines) ? (op.payload.lines as Array<{ itemId?: string; price?: number; unitFactor?: number; loc?: string }>) : [];
-        const deniedWh = lines.some((line) => line.loc && !canAccessWarehouseLoc(line.loc, u));
-        if (deniedWh || (op.payload?.toAccountId && kind === 'stock_transfer' && !canAccessWarehouseLoc(String(op.payload.toAccountId), u))) {
-          results.push({ id: op.id, status: 'conflict', code: 403, error: 'لا يمكنك الصرف أو التحويل على مستودع خارج نطاق فرعك.' });
-          continue;
-        }
-        if ((kind === 'sale' || kind === 'pos') && u.roleKey !== 'owner' && lines.length > 0) {
-          const syncSettings = getTenantSettings(u.tenantId);
-          const screenCode = kind === 'pos' ? 'ORV-130' : 'ORV-013';
-          if (Boolean(syncSettings.lockPriceOnSale) || !canPerm(u.perms, screenCode, 'edit')) {
-            const priceStmt = db.prepare('SELECT price FROM items WHERE id = ? AND tenant_id = ?');
-            let priceTampered = false;
-            for (const line of lines) {
-              if (!line.itemId || line.price === undefined) continue;
-              const itemRow = priceStmt.get(String(line.itemId), u.tenantId) as { price: number } | undefined;
-              if (!itemRow) continue;
-              const expectedPrice = r2(Number(itemRow.price) * Number(line.unitFactor || 1));
-              if (Math.abs(r2(Number(line.price)) - expectedPrice) > 0.01) {
-                priceTampered = true;
-                break;
-              }
-            }
-            if (priceTampered) {
-              results.push({ id: op.id, status: 'conflict', code: 403, error: 'لا تملك صلاحية تعديل أسعار البيع.' });
-              continue;
-            }
-          }
-        }
-        const { allowClosedOverride: _ignoredSyncOverride, ...safeSyncPayload } = op.payload || {};
-        const payload = {
-          ...safeSyncPayload,
-          branchId,
-          repId: isFieldRepUser(u) ? u.repId || (safeSyncPayload.repId as string) : (safeSyncPayload.repId as string),
-        };
-        postDocumentTx(u.tenantId, u, payload as never, op.id);
       } else if (op.endpoint === '/api/docs/draft') {
         const sc = kind === 'purchase' ? 'ORV-037' : 'ORV-013';
         if (!canPerm(u.perms, sc, 'add')) {
           results.push({ id: op.id, status: 'conflict', code: 403, error: `لا تملك صلاحية حفظ المسودة (${sc})` });
           continue;
         }
-        const branchId = resolveTargetBranchId(u, op.payload?.branchId as string | undefined);
-        const payload = {
-          ...op.payload,
-          branchId,
-          repId: isFieldRepUser(u) ? u.repId || (op.payload.repId as string) : (op.payload.repId as string),
-        };
-        saveDraftTx(u.tenantId, u, payload as never);
+        const { normalizedPayload } = prepareAuthorizedDocPayload(u, op.payload || {}, { defaultKind: 'sale' });
+        saveDraftTx(u.tenantId, u, normalizedPayload as never);
       } else if (op.endpoint === '/api/visits') {
         if (!canPerm(u.perms, 'ORV-106', 'add')) {
           results.push({ id: op.id, status: 'conflict', code: 403, error: 'لا تملك صلاحية تسجيل الزيارات' });
@@ -4329,17 +4521,91 @@ app.post('/api/backup/restore', requireAuth, forbidPlatformFinancial, requireOwn
     res.status(400).json({ error: 'ملف النسخة الاحتياطية لا يحتوي على بيانات جداول صالحة.' });
     return;
   }
+
+  let parsedRestoredSettingsJson: string | null = null;
+  let restoredTenantName = 'منشأة';
+  if (snap.tenant && typeof snap.tenant === 'object') {
+    const t = snap.tenant as { name?: string; settings_json?: string };
+    restoredTenantName = t.name || 'منشأة';
+    if (t.settings_json) {
+      try {
+        const parsedSettings = JSON.parse(t.settings_json) as Record<string, unknown>;
+        if (!parsedSettings || typeof parsedSettings !== 'object' || Array.isArray(parsedSettings)) {
+          res.status(400).json({ error: 'إعدادات المنشأة داخل النسخة الاحتياطية غير صالحة.' });
+          return;
+        }
+        const liveSettings = getTenantSettings(u.tenantId);
+        // Never accept subscription details from uploaded backup JSON; always preserve live tenant subscription.
+        parsedSettings.subscription = liveSettings.subscription;
+        parsedRestoredSettingsJson = JSON.stringify(parsedSettings);
+      } catch {
+        res.status(400).json({ error: 'تنسيق settings_json في النسخة الاحتياطية غير صالح.' });
+        return;
+      }
+    }
+  }
+
+  // Reject restore if it alters/removes closed accounting periods or records inside any closed period
+  const closedPeriods = db
+    .prepare("SELECT period, status FROM closed_periods WHERE tenant_id = ? AND status = 'closed'")
+    .all(u.tenantId) as Array<{ period: string; status: string }>;
+  if (closedPeriods.length > 0) {
+    const closedSet = new Set(closedPeriods.map((c) => c.period));
+    const incomingClosed = Array.isArray(tablesSource.closed_periods)
+      ? (tablesSource.closed_periods as Array<Record<string, unknown>>)
+      : null;
+    if (!incomingClosed) {
+      res.status(403).json({ error: 'لا يمكن استعادة نسخة احتياطية بدون بيانات الفترات المقفلة الحالية.' });
+      return;
+    }
+    for (const cp of closedPeriods) {
+      const match = incomingClosed.find((r) => String(r.period || '') === cp.period && String(r.status || '') === 'closed');
+      if (!match) {
+        res.status(403).json({ error: `لا يمكن استعادة نسخة احتياطية تعيد فتح أو تحذف الفترة المحاسبية المقفلة (${cp.period}).` });
+        return;
+      }
+    }
+    const canonicalizeRows = (rows: Array<Record<string, unknown>>) =>
+      rows
+        .map((r) => {
+          const out: Record<string, unknown> = {};
+          const keys = Object.keys(r).filter((k) => /^[a-zA-Z0-9_]+$/.test(k) && k !== 'tenant_id').sort();
+          for (const k of keys) {
+            out[k] = r[k] === undefined ? null : r[k];
+          }
+          return out;
+        })
+        .sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+
+    for (const tbl of ['docs', 'journals', 'moves'] as const) {
+      const existingClosedRows = (db.prepare(`SELECT * FROM ${tbl} WHERE tenant_id = ?`).all(u.tenantId) as Array<Record<string, unknown>>).filter(
+        (r) => closedSet.has(String(r.date || '').slice(0, 7)),
+      );
+      if (Array.isArray(tablesSource[tbl])) {
+        const incomingClosedRows = (tablesSource[tbl] as Array<Record<string, unknown>>).filter((r) =>
+          closedSet.has(String(r.date || '').slice(0, 7)),
+        );
+        if (JSON.stringify(canonicalizeRows(existingClosedRows)) !== JSON.stringify(canonicalizeRows(incomingClosedRows))) {
+          res.status(403).json({
+            error: `لا يمكن استعادة نسخة احتياطية تعدّل أو تحذف بيانات فترة محاسبية مقفلة (${Array.from(closedSet).join(', ')}).`,
+          });
+          return;
+        }
+      } else if (existingClosedRows.length > 0) {
+        res.status(403).json({ error: `لا يمكن استعادة نسخة ناقصة مع وجود بيانات في فترة مقفلة (${Array.from(closedSet).join(', ')}).` });
+        return;
+      }
+    }
+  }
+
   let restored = 0;
   const tx = db.transaction(() => {
-    if (snap.tenant && typeof snap.tenant === 'object') {
-      const t = snap.tenant as { name?: string; settings_json?: string };
-      if (t.settings_json) {
-        db.prepare('UPDATE tenants SET name = ?, settings_json = ? WHERE id = ?').run(
-          t.name || 'منشأة',
-          t.settings_json,
-          u.tenantId,
-        );
-      }
+    if (parsedRestoredSettingsJson) {
+      db.prepare('UPDATE tenants SET name = ?, settings_json = ? WHERE id = ?').run(
+        restoredTenantName,
+        parsedRestoredSettingsJson,
+        u.tenantId,
+      );
     }
     for (const tbl of SYSTEM_BACKUP_TABLES) {
       const rowsList = Array.isArray(tablesSource[tbl]) ? (tablesSource[tbl] as Array<Record<string, unknown>>) : [];
@@ -4663,11 +4929,19 @@ app.post('/api/snapshots/:id/restore', requireAuth, forbidPlatformFinancial, req
   let restoredRows = 0;
   const restoreTx = db.transaction(() => {
     if (parsed.tenant?.settings_json) {
-      db.prepare('UPDATE tenants SET name = ?, settings_json = ? WHERE id = ?').run(
-        parsed.tenant.name || 'منشأة',
-        parsed.tenant.settings_json,
-        tId,
-      );
+      try {
+        const snapSettings = JSON.parse(parsed.tenant.settings_json) as Record<string, unknown>;
+        if (snapSettings && typeof snapSettings === 'object' && !Array.isArray(snapSettings)) {
+          snapSettings.subscription = getTenantSettings(tId).subscription;
+          db.prepare('UPDATE tenants SET name = ?, settings_json = ? WHERE id = ?').run(
+            parsed.tenant.name || 'منشأة',
+            JSON.stringify(snapSettings),
+            tId,
+          );
+        }
+      } catch {
+        // ignore invalid settings_json inside snapshot
+      }
     }
 
     for (const tbl of SNAPSHOT_TABLES) {

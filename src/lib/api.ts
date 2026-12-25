@@ -1,18 +1,86 @@
-import type { OutboxItem } from '../shared/types';
+import type { OutboxItem, TenantSettings, UserSession } from '../shared/types';
 import { cacheGet, cacheSet, enqueueOutbox, listOutbox, removeOutboxItem, updateOutboxItem } from './offline';
+
+const TOKEN_KEY = 'orvex_auth_token';
+const SESSION_KEY = 'orvex_cached_session';
 
 let memoryToken = '';
 
 export function setAuthToken(token: string): void {
   memoryToken = token;
+  try {
+    if (token) {
+      window.localStorage.setItem(TOKEN_KEY, token);
+    } else {
+      window.localStorage.removeItem(TOKEN_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
 }
 
 export function clearAuthToken(): void {
   memoryToken = '';
+  try {
+    window.localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export function getAuthToken(): string {
-  return memoryToken;
+  if (memoryToken) return memoryToken;
+  try {
+    const stored = window.localStorage.getItem(TOKEN_KEY);
+    if (stored) {
+      memoryToken = stored;
+      return stored;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return '';
+}
+
+export interface CachedAuthSession {
+  token: string;
+  user: UserSession;
+  settings: TenantSettings;
+  cachedAt: string;
+}
+
+export function saveCachedSession(data: { token?: string; user: UserSession; settings?: TenantSettings }): void {
+  try {
+    const existing = getCachedSession();
+    const token = data.token || getAuthToken() || existing?.token || '';
+    const payload: CachedAuthSession = {
+      token,
+      user: data.user,
+      settings: data.settings || existing?.settings || ({} as TenantSettings),
+      cachedAt: new Date().toISOString(),
+    };
+    window.localStorage.setItem(SESSION_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function getCachedSession(): CachedAuthSession | null {
+  try {
+    const raw = window.localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as CachedAuthSession;
+  } catch {
+    return null;
+  }
+}
+
+export function clearCachedSession(): void {
+  try {
+    window.localStorage.removeItem(SESSION_KEY);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export function resolveApiUrl(url: string): string {
@@ -25,20 +93,42 @@ export function resolveApiUrl(url: string): string {
 
 export async function apiFetch<T = Record<string, unknown>>(
   url: string,
-  options: RequestInit & { cacheKey?: string; offlineLabel?: string; tenantId?: string } = {},
+  options: RequestInit & { cacheKey?: string; offlineLabel?: string; tenantId?: string; userId?: string } = {},
 ): Promise<T> {
-  const { cacheKey, offlineLabel, tenantId, ...init } = options;
+  const { cacheKey, offlineLabel, tenantId, userId, ...init } = options;
   const headers = new Headers(init.headers || {});
   headers.set('X-Requested-With', 'ORVEX');
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  if (memoryToken && !headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${memoryToken}`);
+  const token = getAuthToken();
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
   }
 
   const method = (init.method || 'GET').toUpperCase();
   const isIdempotent = method === 'GET' || method === 'HEAD' || method === 'DELETE';
+  const QUEUEABLE_ENDPOINTS = new Set(['/api/docs/post', '/api/docs/draft', '/api/visits', '/api/tasks', '/api/parties', '/api/hr/attendance']);
+
+  // Pre-generate opId BEFORE the first network send so the identical opId is used across retries
+  let resolvedOpId = headers.get('x-op-id')?.trim() || '';
+  if (method === 'POST' && QUEUEABLE_ENDPOINTS.has(url) && init.body) {
+    try {
+      const bodyObj = JSON.parse(String(init.body)) as Record<string, unknown>;
+      resolvedOpId =
+        resolvedOpId ||
+        (typeof bodyObj.opId === 'string' && bodyObj.opId.trim() ? bodyObj.opId.trim() : '') ||
+        crypto.randomUUID();
+      bodyObj.opId = resolvedOpId;
+      if (userId && !bodyObj.userId) {
+        bodyObj.userId = userId;
+      }
+      init.body = JSON.stringify(bodyObj);
+      headers.set('x-op-id', resolvedOpId);
+    } catch {
+      // Non-JSON bodies keep existing headers
+    }
+  }
 
   const executeFetch = async () => {
     const res = await fetch(resolveApiUrl(url), {
@@ -84,21 +174,22 @@ export async function apiFetch<T = Record<string, unknown>>(
       if (cached) return cached;
     }
 
-    // Offline POST queueing into Outbox
-    const QUEUEABLE_ENDPOINTS = new Set(['/api/docs/post', '/api/docs/draft', '/api/visits', '/api/tasks', '/api/parties', '/api/hr/attendance']);
+    // Offline POST queueing into Outbox with pre-generated or existing opId
     const isNetworkErr =
       (typeof navigator !== 'undefined' && !navigator.onLine) ||
       (err instanceof TypeError && /fetch|network|load/i.test(err.message));
     if (isNetworkErr && method === 'POST' && QUEUEABLE_ENDPOINTS.has(url) && tenantId && init.body) {
-      const payload = JSON.parse(String(init.body)) as Record<string, unknown>;
-      const providedOpId =
-        (typeof payload.opId === 'string' && payload.opId.trim()) ||
-        headers.get('x-op-id')?.trim() ||
-        '';
-      const opId = providedOpId || crypto.randomUUID();
+      let payload: Record<string, unknown> = {};
+      try {
+        payload = JSON.parse(String(init.body)) as Record<string, unknown>;
+      } catch {
+        payload = {};
+      }
+      const opId = resolvedOpId || (typeof payload.opId === 'string' && payload.opId.trim()) || crypto.randomUUID();
       const queued: OutboxItem = {
         id: opId,
         tenantId,
+        userId: userId || (typeof payload.userId === 'string' ? payload.userId : undefined),
         endpoint: url,
         method: 'POST',
         payload: { ...payload, opId },
@@ -117,9 +208,9 @@ export async function apiFetch<T = Record<string, unknown>>(
   }
 }
 
-export async function syncPendingOutbox(tenantId: string): Promise<{ synced: number; conflicts: number }> {
-  if (!navigator.onLine) return { synced: 0, conflicts: 0 };
-  const items = await listOutbox(tenantId);
+export async function syncPendingOutbox(tenantId: string, userId?: string): Promise<{ synced: number; conflicts: number }> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return { synced: 0, conflicts: 0 };
+  const items = await listOutbox(tenantId, userId);
   const pending = items.filter((i) => i.status === 'pending');
   if (pending.length === 0) return { synced: 0, conflicts: 0 };
 

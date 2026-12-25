@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Archive,
   ArrowDown,
   ArrowLeft,
@@ -3987,6 +3988,9 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     }
 
     if (sc === 'ORV-119') {
+      const pendingItems = ctx.outbox.filter((o) => o.status === 'pending');
+      const conflictItems = ctx.outbox.filter((o) => o.status === 'conflict');
+
       return (
         <div className="space-y-3">
           <ScreenHeader
@@ -4009,71 +4013,159 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               </button>
             }
           />
-          <div className={`${cardCls} p-3.5 space-y-2.5`}>
-            <div className="text-xs text-[var(--text-muted)]">
-              حالة الاتصال: <strong className={ctx.online ? 'text-[var(--income)]' : 'text-[var(--warning)]'}>{ctx.online ? 'متصل بالخادم' : 'وضع العمل دون اتصال'}</strong> · عمليات الطابور المحلي:{' '}
-              <strong className="font-mono-num text-[var(--text)]">{ctx.outbox.length}</strong>
-            </div>
-            {ctx.outbox.map((o) => (
-              <div key={o.id} className="p-3 rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/40 text-xs space-y-2">
-                <div className="min-w-0">
-                  <div className="font-bold text-[var(--text)]">{o.label}</div>
-                  <div className={`font-mono-num mt-0.5 ${o.status === 'conflict' ? 'text-[var(--expense)] font-semibold' : 'text-[var(--text-muted)]'}`}>
-                    {o.status === 'conflict' ? 'تعارض 409' : o.status} {o.lastError ? `· ${o.lastError}` : ''}
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await updateOutboxItem({ ...o, status: 'pending', lastError: undefined });
-                        await ctx.runSync();
-                      } catch (err) {
-                        ctx.notify(err instanceof Error ? err.message : 'تعذر إعادة المحاولة', 'err');
-                      }
-                    }}
-                    className={`${btnPrimary} min-h-[48px] px-2.5 text-xs`}
-                  >
-                    إعادة المحاولة
-                  </button>
-                  {o.endpoint === '/api/docs/post' && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await ctx.saveDraft(o.payload);
-                          await removeOutboxItem(o.id);
-                          await ctx.refreshAll();
-                          ctx.go('ORV-012');
-                        } catch (err) {
-                          ctx.notify(err instanceof Error ? err.message : 'تعذر التحويل لمسودة', 'err');
-                        }
-                      }}
-                      className={`${btnSecondary} min-h-[48px] px-2.5 text-xs`}
-                    >
-                      حفظ كمسودة
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await removeOutboxItem(o.id);
-                        await ctx.refreshAll();
-                        ctx.notify('تمت إزالة العملية من طابور المزامنة', 'ok');
-                      } catch (err) {
-                        ctx.notify(err instanceof Error ? err.message : 'تعذر إزالة العملية', 'err');
-                      }
-                    }}
-                    className={`${btnDanger} min-h-[48px] px-2.5 text-xs`}
-                  >
-                    حذف
-                  </button>
-                </div>
+          <div className={`${cardCls} p-3.5 space-y-3`}>
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border)] text-xs">
+              <div className="text-[var(--text-muted)]">
+                الاتصال: <strong className={ctx.online ? 'text-[var(--income)]' : 'text-[var(--warning)]'}>{ctx.online ? 'متصل بالخادم' : 'دون اتصال'}</strong>
               </div>
-            ))}
-            {ctx.outbox.length === 0 && <div className="text-xs text-[var(--text-muted)] py-4 text-center">طابور المزامنة فارغ — جميع العمليات مرحّلة.</div>}
+              <div className="flex items-center gap-2">
+                <span className="px-2 py-0.5 rounded-full bg-[var(--warning-soft)] text-[var(--wa)] font-bold font-mono-num">
+                  معلقة: {pendingItems.length}
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-[var(--error-soft)] text-[var(--expense)] font-bold font-mono-num">
+                  متعارضة: {conflictItems.length}
+                </span>
+              </div>
+            </div>
+
+            {conflictItems.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-[var(--expense)] flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4" />
+                  <span>العمليات المتعارضة ({conflictItems.length}) — تتطلب تدخلاً:</span>
+                </div>
+                {conflictItems.map((o) => (
+                  <div key={o.id} className="p-3 rounded-[var(--r-tile)] border border-[var(--error-bd)] bg-[var(--error-soft)]/35 text-xs space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-[var(--text)] text-[13px]">{o.label}</div>
+                        <div className="text-[11px] text-[var(--text-muted)] font-mono-num mt-0.5">
+                          معرّف العملية: {o.id.slice(0, 16)}...
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-[var(--expense)] text-white shrink-0">
+                        تعارض 409
+                      </span>
+                    </div>
+
+                    <div className="p-2.5 rounded-[8px] border border-[var(--error-bd)] bg-[var(--surface-1)] text-[var(--expense)] text-[12px] leading-relaxed">
+                      <span className="font-bold">سبب التعارض بالتفصيل: </span>
+                      <span>{o.lastError || 'حدث تعارض في التحقق من الشروط أو البيانات المعتمدة على الخادم.'}</span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await updateOutboxItem({ ...o, status: 'pending', lastError: undefined });
+                            await ctx.runSync();
+                          } catch (err) {
+                            ctx.notify(err instanceof Error ? err.message : 'تعذر إعادة المحاولة', 'err');
+                          }
+                        }}
+                        className={`${btnPrimary} min-h-[44px] px-3 text-xs`}
+                      >
+                        إعادة المحاولة
+                      </button>
+                      {o.endpoint === '/api/docs/post' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await ctx.saveDraft(o.payload);
+                              await removeOutboxItem(o.id);
+                              await ctx.refreshAll();
+                              ctx.go('ORV-012');
+                            } catch (err) {
+                              ctx.notify(err instanceof Error ? err.message : 'تعذر التحويل لمسودة', 'err');
+                            }
+                          }}
+                          className={`${btnSecondary} min-h-[44px] px-3 text-xs`}
+                        >
+                          تحويل إلى مسودة للمراجعة
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await removeOutboxItem(o.id);
+                            await ctx.refreshAll();
+                            ctx.notify('تم حذف العملية المتعارضة من الطابور', 'ok');
+                          } catch (err) {
+                            ctx.notify(err instanceof Error ? err.message : 'تعذر إزالة العملية', 'err');
+                          }
+                        }}
+                        className={`${btnDanger} min-h-[44px] px-3 text-xs`}
+                      >
+                        إلغاء وحذف
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {pendingItems.length > 0 && (
+              <div className="space-y-2 pt-1">
+                <div className="text-xs font-bold text-[var(--wa)]">
+                  العمليات المعلقة بانتظار المزامنة ({pendingItems.length}):
+                </div>
+                {pendingItems.map((o) => (
+                  <div key={o.id} className="p-3 rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/40 text-xs space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-[var(--text)]">{o.label}</div>
+                        <div className="font-mono-num text-[11px] text-[var(--text-muted)] mt-0.5">
+                          {o.endpoint} · محاولات: {o.tries || 0}
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-[var(--warning-soft)] text-[var(--wa)]">
+                        معلقة
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await ctx.runSync();
+                          } catch (err) {
+                            ctx.notify(err instanceof Error ? err.message : 'تعذر إرسال العملية', 'err');
+                          }
+                        }}
+                        className={`${btnPrimary} min-h-[44px] px-3 text-xs`}
+                      >
+                        إرسال الآن
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await removeOutboxItem(o.id);
+                            await ctx.refreshAll();
+                            ctx.notify('تمت إزالة العملية من الطابور', 'ok');
+                          } catch (err) {
+                            ctx.notify(err instanceof Error ? err.message : 'تعذر إزالة العملية', 'err');
+                          }
+                        }}
+                        className={`${btnDanger} min-h-[44px] px-3 text-xs`}
+                      >
+                        حذف
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {ctx.outbox.length === 0 && (
+              <div className="text-xs text-[var(--text-muted)] py-6 text-center">
+                طابور المزامنة فارغ — جميع العمليات مرحّلة ومتزامنة بالكامل.
+              </div>
+            )}
           </div>
         </div>
       );

@@ -405,6 +405,7 @@ export interface DocLine {
 export interface OutboxItem {
   id: string;
   tenantId: string;
+  userId?: string;
   endpoint: string;
   method: 'POST' | 'PUT' | 'DELETE';
   payload: Record<string, unknown>;

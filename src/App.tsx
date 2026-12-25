@@ -14,11 +14,20 @@ import { SettingsCenterView } from './components/SettingsCenterView';
 import { ShellLayout } from './components/ShellLayout';
 import { TargetsPerformanceViews } from './components/TargetsPerformanceViews';
 import { OrvexLogo, btnDanger, btnPrimary, btnSecondary, cardCls, inputCls } from './components/UiPrimitives';
-import { apiFetch, clearAuthToken, setAuthToken, syncPendingOutbox } from './lib/api';
+import {
+  apiFetch,
+  clearAuthToken,
+  clearCachedSession,
+  getAuthToken,
+  getCachedSession,
+  saveCachedSession,
+  setAuthToken,
+  syncPendingOutbox,
+} from './lib/api';
 import type { AccountingOverview, AppCtx, CustodySummaryRow, DashboardData, DocRow, ItemRow, OperationsBundle, PartyRow, TargetsBundle } from './lib/appTypes';
 import { setDisplayPrefs, type Lang } from './lib/i18n';
 import { getModuleForScreen, getParentScreen, getScreenDisplayName, OrvexNavContext } from './lib/navContext';
-import { listOutbox } from './lib/offline';
+import { clearCacheStore, listOutbox } from './lib/offline';
 import { initPWA, useOnlineStatus } from './lib/pwa';
 import { isOwnerOnlyScreen } from './shared/catalog';
 import type { OutboxItem, PermissionAction, TenantSettings, UserSession } from './shared/types';
@@ -65,6 +74,7 @@ export default function App() {
   const [screenParam, setScreenParam] = useState<Record<string, string> | null>(null);
   const [historyStack, setHistoryStack] = useState<NavEntry[]>([]);
   const draftStore = useRef<Record<string, unknown>>({});
+  const postingDocRef = useRef<boolean>(false);
   const userRef = useRef<UserSession | null>(user);
   userRef.current = user;
 
@@ -340,12 +350,13 @@ export default function App() {
 
     const run = async () => {
       const tId = user.tenantId;
-      const ob = await listOutbox(tId);
+      const uId = user.id;
+      const ob = await listOutbox(tId, uId);
       setOutbox(ob);
 
       const shouldCheckAuth = online && Date.now() - lastAuthCheckRef.current > 30_000;
-      const dashPromise = apiFetch<DashboardData>('/api/dashboard', { cacheKey: `dash:${tId}` });
-      const opsPromise = apiFetch<OperationsBundle>('/api/operations/bundle', { cacheKey: `ops:${tId}` });
+      const dashPromise = apiFetch<DashboardData>('/api/dashboard', { cacheKey: `dash:${tId}:${uId}` });
+      const opsPromise = apiFetch<OperationsBundle>('/api/operations/bundle', { cacheKey: `ops:${tId}:${uId}` });
       const mePromise = shouldCheckAuth ? apiFetch<{ user: UserSession | null }>('/api/auth/me').catch(() => null) : Promise.resolve(null);
       if (shouldCheckAuth) lastAuthCheckRef.current = Date.now();
 
@@ -412,17 +423,17 @@ export default function App() {
     const canTargets = can('ORV-109', 'view') || can('ORV-085', 'view') || can('ORV-086', 'view') || can('ORV-103', 'view');
 
     const [partiesRes, itemsRes, docsRes, custRes, appRes, accRes, tgtRes] = await Promise.allSettled([
-      canParties ? apiFetch<{ parties: PartyRow[] }>('/api/parties', { cacheKey: `parties:${tId}` }) : Promise.resolve(null),
+      canParties ? apiFetch<{ parties: PartyRow[] }>('/api/parties', { cacheKey: `parties:${tId}:${uId}` }) : Promise.resolve(null),
       canItems
         ? apiFetch<{ items: ItemRow[]; categories: typeof categories; units: typeof units; warehouses: typeof warehouses }>('/api/inventory/items', {
-            cacheKey: `items:${tId}`,
+            cacheKey: `items:${tId}:${uId}`,
           })
         : Promise.resolve(null),
-      canDocs ? apiFetch<{ docs: DocRow[] }>('/api/docs', { cacheKey: `docs:${tId}` }) : Promise.resolve(null),
-      canCustody ? apiFetch<{ custody: CustodySummaryRow[] }>('/api/custody/summary', { cacheKey: `cust:${tId}` }) : Promise.resolve(null),
-      canApprovals ? apiFetch<{ approvals: AppCtx['approvals'] }>('/api/approvals', { cacheKey: `appr:${tId}` }) : Promise.resolve(null),
-      can('ORV-087', 'view') ? apiFetch<AccountingOverview>('/api/accounting/overview', { cacheKey: `acc:${tId}` }) : Promise.resolve(null),
-      canTargets ? apiFetch<TargetsBundle>('/api/targets', { cacheKey: `tgt:${tId}` }) : Promise.resolve(null),
+      canDocs ? apiFetch<{ docs: DocRow[] }>('/api/docs', { cacheKey: `docs:${tId}:${uId}` }) : Promise.resolve(null),
+      canCustody ? apiFetch<{ custody: CustodySummaryRow[] }>('/api/custody/summary', { cacheKey: `cust:${tId}:${uId}` }) : Promise.resolve(null),
+      canApprovals ? apiFetch<{ approvals: AppCtx['approvals'] }>('/api/approvals', { cacheKey: `appr:${tId}:${uId}` }) : Promise.resolve(null),
+      can('ORV-087', 'view') ? apiFetch<AccountingOverview>('/api/accounting/overview', { cacheKey: `acc:${tId}:${uId}` }) : Promise.resolve(null),
+      canTargets ? apiFetch<TargetsBundle>('/api/targets', { cacheKey: `tgt:${tId}:${uId}` }) : Promise.resolve(null),
     ]);
 
     if (partiesRes.status === 'fulfilled' && partiesRes.value) setParties(partiesRes.value.parties || []);
@@ -459,6 +470,21 @@ export default function App() {
   useEffect(() => {
     let active = true;
     (async () => {
+      let loggedOut = false;
+      try {
+        loggedOut = window.sessionStorage.getItem('orvex_logged_out') === '1';
+      } catch {
+        loggedOut = false;
+      }
+
+      // Restore session from client storage for instant offline access
+      const cached = getCachedSession();
+      if (cached?.token && cached.user && !loggedOut) {
+        setAuthToken(cached.token);
+        setUser(cached.user);
+        if (cached.settings) setSettings(cached.settings);
+      }
+
       try {
         const res = await apiFetch<{ user: UserSession | null; settings?: TenantSettings; demoMode?: boolean }>('/api/auth/me');
         if (!active) return;
@@ -468,13 +494,11 @@ export default function App() {
           lastAuthCheckRef.current = Date.now();
           setUser(res.user);
           if (res.settings) setSettings(res.settings);
+          const currentTok = getAuthToken() || cached?.token;
+          if (currentTok) {
+            saveCachedSession({ token: currentTok, user: res.user, settings: res.settings });
+          }
           return;
-        }
-        let loggedOut = false;
-        try {
-          loggedOut = window.sessionStorage.getItem('orvex_logged_out') === '1';
-        } catch {
-          loggedOut = false;
         }
         if (isDemoEnabled && !loggedOut) {
           const demo = await apiFetch<{ token: string; user: UserSession; settings: TenantSettings }>('/api/auth/demo-switch', {
@@ -487,10 +511,11 @@ export default function App() {
             setAuthToken(demo.token);
             setUser(demo.user);
             if (demo.settings) setSettings(demo.settings);
+            saveCachedSession({ token: demo.token, user: demo.user, settings: demo.settings });
           }
         }
       } catch {
-        // Fallback smoothly to auth view
+        // Fallback smoothly to cached session if available offline
       } finally {
         if (active) setBooting(false);
       }
@@ -519,10 +544,11 @@ export default function App() {
     if (!user) return;
     try {
       if (online) {
-        const res = await syncPendingOutbox(user.tenantId);
+        const res = await syncPendingOutbox(user.tenantId, user.id);
         if (res.synced > 0) notify(`تمت مزامنة ${res.synced} عملية معلقة بنجاح`, 'ok');
         if (res.conflicts > 0) notify(`يوجد ${res.conflicts} تعارض يحتاج مراجعة في ORV-119`, 'warn');
       }
+      setOutbox(await listOutbox(user.tenantId, user.id));
       await refreshAll();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'تعذر مزامنة البيانات حالياً', 'warn');
@@ -548,25 +574,34 @@ export default function App() {
   const postDoc = useCallback(
     async (payload: Record<string, unknown>, label?: string) => {
       if (!user) throw new Error('غير مسجل');
-      const res = await apiFetch<Record<string, unknown>>('/api/docs/post', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-        tenantId: user.tenantId,
-        offlineLabel: label,
-      });
-      if (res.queuedOffline) {
-        setOutbox(await listOutbox(user.tenantId));
-        notify('تم حفظ العملية في طابور العمل دون اتصال وستتم مزامنتها تلقائياً', 'warn');
-        return res;
+      if (postingDocRef.current) {
+        return { error: 'جاري إرسال العملية بالفعل، يرجى الانتظار...' };
       }
-      if (res.pendingApproval) {
+      postingDocRef.current = true;
+      try {
+        const res = await apiFetch<Record<string, unknown>>('/api/docs/post', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+          tenantId: user.tenantId,
+          userId: user.id,
+          offlineLabel: label,
+        });
+        if (res.queuedOffline) {
+          setOutbox(await listOutbox(user.tenantId, user.id));
+          notify('تم حفظ العملية في طابور العمل دون اتصال وستتم مزامنتها تلقائياً', 'warn');
+          return res;
+        }
+        if (res.pendingApproval) {
+          await refreshAll();
+          notify('تم إرسال العملية لمركز اعتمادات العهدة (ORV-063)', 'warn');
+          return res;
+        }
         await refreshAll();
-        notify('تم إرسال العملية لمركز اعتمادات العهدة (ORV-063)', 'warn');
+        notify('تم اعتماد وترحيل المستند بنجاح', 'ok');
         return res;
+      } finally {
+        postingDocRef.current = false;
       }
-      await refreshAll();
-      notify('تم اعتماد وترحيل المستند بنجاح', 'ok');
-      return res;
     },
     [user, notify, refreshAll],
   );
@@ -607,6 +642,7 @@ export default function App() {
         // Ignore
       }
       setAuthToken(resp.token);
+      saveCachedSession({ token: resp.token, user: resp.user, settings: resp.settings });
       draftStore.current = {};
       setHistoryStack([]);
       setUser(resp.user);
@@ -623,6 +659,7 @@ export default function App() {
       method: 'POST',
     });
     setAuthToken(resp.token);
+    saveCachedSession({ token: resp.token, user: resp.user, settings: resp.settings });
     draftStore.current = {};
     setHistoryStack([]);
     setUser(resp.user);
@@ -655,15 +692,20 @@ export default function App() {
     } catch {
       // Ignore
     }
+    const currentUserId = user?.id;
     await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
     clearAuthToken();
+    clearCachedSession();
+    if (currentUserId) {
+      await clearCacheStore(currentUserId).catch(() => undefined);
+    }
     draftStore.current = {};
     setHistoryStack([]);
     setAppLocked(false);
     setUser(null);
     setSettings(null);
     setAuthScreen('ORV-002');
-  }, []);
+  }, [user]);
 
   const canGoBack = historyStack.length > 0 || screen !== 'ORV-007';
   const previousCode = historyStack.length > 0 ? historyStack[historyStack.length - 1].screen : screen !== 'ORV-007' ? getParentScreen(screen) : null;
@@ -709,6 +751,10 @@ export default function App() {
             window.sessionStorage.removeItem('orvex_logged_out');
           } catch {
             // Ignore
+          }
+          const token = getAuthToken();
+          if (token) {
+            saveCachedSession({ token, user: u, settings: s });
           }
           draftStore.current = {};
           setHistoryStack([]);

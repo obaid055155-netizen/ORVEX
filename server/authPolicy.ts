@@ -400,3 +400,125 @@ export const DOC_POST_PERM_MAP: Record<string, [string, PermissionAction]> = {
   manual_journal: ['ORV-089', 'post'],
   period_close: ['ORV-097', 'approve'],
 };
+
+export function canViewEmployeePayroll(u: Pick<UserSession, 'roleKey' | 'perms'>): boolean {
+  return u.roleKey === 'owner' || canPerm(u.perms, 'ORV-084', 'view');
+}
+
+export function stripEmployeePayrollFields<T extends Record<string, unknown>>(
+  emp: T,
+  canViewPayroll: boolean,
+): T {
+  if (canViewPayroll) return emp;
+  const { salary: _s, allowance: _a, ...safe } = emp;
+  return safe as T;
+}
+
+export function canUserViewCost(u: Pick<UserSession, 'roleKey' | 'perms'>): boolean {
+  return (
+    u.roleKey === 'owner' ||
+    canPerm(u.perms, 'ORV-036', 'view') ||
+    canPerm(u.perms, 'ORV-037', 'add') ||
+    canPerm(u.perms, 'ORV-043', 'edit') ||
+    canPerm(u.perms, 'ORV-046', 'view') ||
+    canPerm(u.perms, 'ORV-087', 'view') ||
+    canPerm(u.perms, 'ORV-093', 'view') ||
+    canPerm(u.perms, 'ORV-098', 'view')
+  );
+}
+
+export function canUserViewStockValue(u: Pick<UserSession, 'roleKey' | 'perms'>): boolean {
+  return (
+    u.roleKey === 'owner' ||
+    canPerm(u.perms, 'ORV-036', 'view') ||
+    canPerm(u.perms, 'ORV-046', 'view') ||
+    canPerm(u.perms, 'ORV-051', 'view') ||
+    canPerm(u.perms, 'ORV-087', 'view') ||
+    canPerm(u.perms, 'ORV-093', 'view') ||
+    canPerm(u.perms, 'ORV-098', 'view')
+  );
+}
+
+interface LoginAttemptBucket {
+  count: number;
+  firstAt: number;
+  lockedUntil: number;
+}
+
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_LOCK_MS = 15 * 60 * 1000;
+const MAX_LOGIN_FAILURES_PER_ACCOUNT = 5;
+const MAX_LOGIN_FAILURES_PER_IP = 40;
+const loginAccountBuckets = new Map<string, LoginAttemptBucket>();
+const loginIpBuckets = new Map<string, LoginAttemptBucket>();
+
+function pruneExpiredBuckets(map: Map<string, LoginAttemptBucket>, now: number): void {
+  if (map.size < 1000) return;
+  for (const [k, v] of map.entries()) {
+    if (v.lockedUntil <= now && now - v.firstAt > LOGIN_WINDOW_MS) {
+      map.delete(k);
+    }
+  }
+}
+
+function getBucketRetryAfter(bucket: LoginAttemptBucket | undefined, now: number): number {
+  if (!bucket || bucket.lockedUntil <= now) return 0;
+  return Math.max(1, Math.ceil((bucket.lockedUntil - now) / 1000));
+}
+
+function bumpBucket(
+  map: Map<string, LoginAttemptBucket>,
+  key: string,
+  maxFailures: number,
+  now: number,
+): void {
+  pruneExpiredBuckets(map, now);
+  const existing = map.get(key);
+  if (!existing || (existing.lockedUntil <= now && now - existing.firstAt > LOGIN_WINDOW_MS)) {
+    map.set(key, { count: 1, firstAt: now, lockedUntil: maxFailures <= 1 ? now + LOGIN_LOCK_MS : 0 });
+    return;
+  }
+  const nextCount = existing.count + 1;
+  map.set(key, {
+    count: nextCount,
+    firstAt: existing.firstAt,
+    lockedUntil: nextCount >= maxFailures ? now + LOGIN_LOCK_MS : existing.lockedUntil,
+  });
+}
+
+function normalizeLoginRateKeys(ip: string, identifier: string): { ipKey: string; acctKey: string } {
+  const cleanIp = String(ip || 'unknown').trim() || 'unknown';
+  const cleanId = String(identifier || '').trim().toLowerCase();
+  return {
+    ipKey: cleanIp,
+    acctKey: `${cleanIp}::${cleanId}`,
+  };
+}
+
+export function checkLoginRateLimit(
+  ip: string,
+  identifier: string,
+  now = Date.now(),
+): { allowed: true } | { allowed: false; retryAfterSeconds: number } {
+  const { ipKey, acctKey } = normalizeLoginRateKeys(ip, identifier);
+  const acctRetry = getBucketRetryAfter(loginAccountBuckets.get(acctKey), now);
+  const ipRetry = getBucketRetryAfter(loginIpBuckets.get(ipKey), now);
+  const retry = Math.max(acctRetry, ipRetry);
+  if (retry > 0) {
+    return { allowed: false, retryAfterSeconds: retry };
+  }
+  return { allowed: true };
+}
+
+export function recordLoginFailure(ip: string, identifier: string, now = Date.now()): void {
+  const { ipKey, acctKey } = normalizeLoginRateKeys(ip, identifier);
+  bumpBucket(loginAccountBuckets, acctKey, MAX_LOGIN_FAILURES_PER_ACCOUNT, now);
+  bumpBucket(loginIpBuckets, ipKey, MAX_LOGIN_FAILURES_PER_IP, now);
+}
+
+export function clearLoginFailures(ip: string, identifier: string): void {
+  const { ipKey, acctKey } = normalizeLoginRateKeys(ip, identifier);
+  loginAccountBuckets.delete(acctKey);
+  loginIpBuckets.delete(ipKey);
+}
+

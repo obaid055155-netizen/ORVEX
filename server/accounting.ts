@@ -159,6 +159,155 @@ export function computeTotals(input: PostDocInput, settings: TenantSettings) {
   };
 }
 
+const PRICED_LINE_KINDS = new Set(['sale', 'pos', 'purchase', 'sale_return', 'purchase_return', 'quote', 'order']);
+const REQUIRED_PRICE_LINE_KINDS = new Set(['sale', 'pos', 'purchase', 'quote', 'order']);
+const POSITIVE_AMOUNT_KINDS = new Set(['expense', 'transfer', 'payroll', 'loan', 'asset_buy', 'depreciation']);
+const POSITIVE_QTY_STOCK_KINDS = new Set(['stock_transfer', 'isolate', 'load']);
+
+export function validateDocAmountsAndLines(input: PostDocInput): void {
+  if (input.exchangeRate !== undefined && input.exchangeRate !== null) {
+    const er = Number(input.exchangeRate);
+    if (!Number.isFinite(er) || er <= 0) {
+      throw new Error('سعر الصرف غير صالح.');
+    }
+  }
+  if (input.taxRate !== undefined && input.taxRate !== null) {
+    const tr = Number(input.taxRate);
+    if (!Number.isFinite(tr) || tr < 0 || tr > 100) {
+      throw new Error('نسبة الضريبة غير صالحة.');
+    }
+  }
+  for (const [label, val, allowNegative] of [
+    ['المبلغ المدفوع', input.paid, false],
+    ['المبلغ', input.amount, input.kind === 'opening'],
+    ['قيمة الخصم', input.discountValue, false],
+    ['مبلغ الخصم', input.discountAmount, false],
+  ] as Array<[string, unknown, boolean]>) {
+    if (val !== undefined && val !== null && val !== '') {
+      const n = Number(val);
+      if (!Number.isFinite(n) || (!allowNegative && n < 0)) {
+        throw new Error(`${label} لا يمكن أن يكون سالباً أو غير صالح.`);
+      }
+    }
+  }
+  if (POSITIVE_AMOUNT_KINDS.has(input.kind)) {
+    const amt = r2(Number(input.amount));
+    if (!Number.isFinite(amt) || amt <= 0) {
+      throw new Error('المبلغ يجب أن يكون أكبر من صفر.');
+    }
+    if (input.kind === 'payroll' && input.deduct !== undefined && input.deduct !== null) {
+      const deduct = r2(Number(input.deduct));
+      if (!Number.isFinite(deduct) || deduct < 0 || deduct > amt) {
+        throw new Error('قيمة الاستقطاع في الرواتب غير صالحة.');
+      }
+    }
+  }
+  if (POSITIVE_QTY_STOCK_KINDS.has(input.kind)) {
+    if (!Array.isArray(input.lines) || input.lines.length === 0) {
+      throw new Error('يجب تحديد صنف واحد على الأقل.');
+    }
+    for (const l of input.lines) {
+      const qty = Number(l.qty);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        throw new Error('كمية الصنف يجب أن تكون أكبر من صفر.');
+      }
+      if (l.unitFactor !== undefined && l.unitFactor !== null) {
+        const factor = Number(l.unitFactor);
+        if (!Number.isFinite(factor) || factor <= 0) {
+          throw new Error('معامل الوحدة غير صالح.');
+        }
+      }
+    }
+  }
+  if (input.kind === 'stocktake') {
+    if (!Array.isArray(input.lines) || input.lines.length === 0) {
+      throw new Error('يجب تحديد صنف واحد على الأقل في محضر الجرد.');
+    }
+    for (const l of input.lines) {
+      const rawCounted = l.countedQty ?? l.qty;
+      if (rawCounted === undefined || rawCounted === null || String(rawCounted).trim() === '') {
+        throw new Error('الكمية الفعلية المعدودة مطلوبة في الجرد.');
+      }
+      const counted = Number(rawCounted);
+      if (!Number.isFinite(counted) || counted < 0) {
+        throw new Error('الكمية الفعلية في الجرد لا يمكن أن تكون سالبة أو غير صالحة.');
+      }
+      if (l.unitFactor !== undefined && l.unitFactor !== null) {
+        const factor = Number(l.unitFactor);
+        if (!Number.isFinite(factor) || factor <= 0) {
+          throw new Error('معامل الوحدة غير صالح.');
+        }
+      }
+    }
+  }
+  if (PRICED_LINE_KINDS.has(input.kind) && Array.isArray(input.lines)) {
+    for (const l of input.lines) {
+      const qty = Number(l.qty);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        throw new Error('كمية الصنف يجب أن تكون أكبر من صفر.');
+      }
+      if (l.unitFactor !== undefined && l.unitFactor !== null) {
+        const factor = Number(l.unitFactor);
+        if (!Number.isFinite(factor) || factor <= 0) {
+          throw new Error('معامل الوحدة غير صالح.');
+        }
+      }
+      const rawPrice = (l as { price?: unknown }).price;
+      if (rawPrice === undefined || rawPrice === null || String(rawPrice).trim() === '') {
+        if (REQUIRED_PRICE_LINE_KINDS.has(input.kind)) {
+          throw new Error('سعر الصنف مفقود في أحد بنود المستند.');
+        }
+      } else {
+        const priceNum = Number(rawPrice);
+        if (!Number.isFinite(priceNum) || priceNum < 0) {
+          throw new Error('سعر الصنف غير صالح (لا يقبل السعر السالب).');
+        }
+        if (l.discount !== undefined && l.discount !== null) {
+          const discNum = Number(l.discount);
+          if (!Number.isFinite(discNum) || discNum < 0) {
+            throw new Error('خصم البند لا يمكن أن يكون سالباً.');
+          }
+          if (discNum > r2(qty * priceNum) + 0.01) {
+            throw new Error('خصم البند لا يمكن أن يتجاوز إجمالي قيمة البند.');
+          }
+        }
+      }
+    }
+  }
+}
+
+function resolveValidWarehouseLoc(
+  tenantId: string,
+  loc: string | null | undefined,
+  kind: 'wh' | 'damaged' = 'wh',
+): { whId: string; loc: string } {
+  const raw = String(loc || '').trim();
+  if (kind === 'wh') {
+    if (!raw.startsWith('wh:')) {
+      throw new Error('المستودع المحدد غير صالح.');
+    }
+    const whId = raw.slice(3);
+    const exists = db.prepare('SELECT id FROM warehouses WHERE id = ? AND tenant_id = ?').get(whId, tenantId) as
+      | { id: string }
+      | undefined;
+    if (!exists) {
+      throw new Error('المستودع المحدد غير موجود أو لا يتبع للمنشأة.');
+    }
+    return { whId, loc: `wh:${whId}` };
+  }
+  if (!raw.startsWith('damaged:')) {
+    throw new Error('موقع التالف المحدد غير صالح.');
+  }
+  const whId = raw.startsWith('damaged:wh:') ? raw.slice(11) : raw.slice(8);
+  const exists = db.prepare('SELECT id FROM warehouses WHERE id = ? AND tenant_id = ?').get(whId, tenantId) as
+    | { id: string }
+    | undefined;
+  if (!exists) {
+    throw new Error('مستودع التالف المحدد غير موجود أو لا يتبع للمنشأة.');
+  }
+  return { whId, loc: `damaged:${whId}` };
+}
+
 function resolveTenantAccount(tenantId: string, ref: string | null | undefined): { id: string; code: string } | null {
   if (!ref) return null;
   const row = db
@@ -304,6 +453,8 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
     }
   }
 
+  validateDocAmountsAndLines(input);
+
   const settings = getTenantSettings(tenantId);
   if (settings.subscription.plan === 'trial' && !['quote', 'order', 'opening'].includes(input.kind)) {
     const postedCount = (
@@ -324,12 +475,182 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
   const docId = input.id || uid();
   const docPrefix = settings.docPrefixes?.[input.kind] || PREFIX_MAP[input.kind] || 'DOC';
   const code = (input.code && !input.code.startsWith('DRF-') ? input.code : existingDraftCode) || nextDocCode(tenantId, docPrefix);
-  const currency = input.currency || settings.currency || 'SAR';
+
+  if (input.warehouseId) {
+    const whValid = db.prepare('SELECT id FROM warehouses WHERE id = ? AND tenant_id = ?').get(input.warehouseId, tenantId);
+    if (!whValid) {
+      throw new Error('المستودع المحدد غير موجود أو لا يتبع للمنشأة.');
+    }
+  }
+  const defaultWh =
+    input.warehouseId ||
+    (settings.defaultWarehouseId &&
+      db.prepare('SELECT id FROM warehouses WHERE id = ? AND tenant_id = ?').get(settings.defaultWarehouseId, tenantId)
+      ? settings.defaultWarehouseId
+      : `${tenantId}:wh-main`);
+
+  let effectiveInput: PostDocInput = input;
+
+  if (input.kind === 'sale_return' || input.kind === 'purchase_return') {
+    const isSaleRet = input.kind === 'sale_return';
+    if (!input.origDocId) {
+      throw new Error(isSaleRet ? 'يجب ربط مرتجع المبيعات بفاتورة مبيعات أصلية مرحّلة.' : 'يجب ربط مرتجع المشتريات بفاتورة مشتريات أصلية مرحّلة.');
+    }
+    const origDoc = db
+      .prepare(
+        'SELECT id, code, kind, status, party_id, currency, exchange_rate, tax_mode, tax_rate, tax_kind, sub_total, lines_json FROM docs WHERE id = ? AND tenant_id = ?',
+      )
+      .get(input.origDocId, tenantId) as
+      | {
+          id: string;
+          code: string;
+          kind: string;
+          status: string;
+          party_id: string | null;
+          currency: string;
+          exchange_rate: number;
+          tax_mode: 'exclusive' | 'inclusive';
+          tax_rate: number;
+          tax_kind: 'standard' | 'zero' | 'exempt';
+          sub_total: number;
+          lines_json: string;
+        }
+      | undefined;
+
+    if (!origDoc || origDoc.status !== 'posted' || !(isSaleRet ? ['sale', 'pos'].includes(origDoc.kind) : origDoc.kind === 'purchase')) {
+      throw new Error(isSaleRet ? 'فاتورة المبيعات الأصلية غير موجودة أو غير مرحّلة.' : 'فاتورة المشتريات الأصلية غير موجودة أو غير مرحّلة.');
+    }
+    if ((origDoc.party_id || null) !== (input.partyId || null)) {
+      throw new Error(isSaleRet ? 'العميل المحدد في المرتجع لا يطابق عميل الفاتورة الأصلية.' : 'المورد المحدد في المرتجع لا يطابق مورد الفاتورة الأصلية.');
+    }
+    if (!Array.isArray(input.lines) || input.lines.length === 0) {
+      throw new Error('يجب تحديد صنف واحد على الأقل في المرتجع.');
+    }
+
+    const origLines = JSON.parse(origDoc.lines_json || '[]') as DocLine[];
+    const origGrossSub = r2(
+      origLines.reduce((s, ol) => s + r2(Number(ol.qty || 0) * Number(ol.price || 0) - Number(ol.discount || 0)), 0),
+    );
+    const origSub = Number(origDoc.sub_total ?? origGrossSub);
+    const origInvDiscRatio = origGrossSub > 0 ? origSub / origGrossSub : 1;
+
+    const origItemStats = new Map<string, { qtyBase: number; effectiveTotal: number }>();
+    for (const ol of origLines) {
+      const f = Number(ol.unitFactor || 1);
+      const qBase = r2(Number(ol.qty || 0) * f);
+      const netLine = r2(Number(ol.qty || 0) * Number(ol.price || 0) - Number(ol.discount || 0));
+      const effTotal = netLine * origInvDiscRatio;
+      const cur = origItemStats.get(ol.itemId) || { qtyBase: 0, effectiveTotal: 0 };
+      cur.qtyBase = r2(cur.qtyBase + qBase);
+      cur.effectiveTotal += effTotal;
+      origItemStats.set(ol.itemId, cur);
+    }
+
+    const origMoves = db
+      .prepare('SELECT item_id, loc, qty, value FROM moves WHERE tenant_id = ? AND doc_id = ?')
+      .all(tenantId, origDoc.id) as Array<{ item_id: string; loc: string; qty: number; value: number }>;
+    const origMoveCostStats = new Map<string, { qty: number; val: number; defaultLoc?: string }>();
+    for (const m of origMoves) {
+      const absQty = isSaleRet ? -Number(m.qty || 0) : Number(m.qty || 0);
+      const absVal = isSaleRet ? -Number(m.value || 0) : Number(m.value || 0);
+      if (absQty <= 0) continue;
+      const cur = origMoveCostStats.get(m.item_id) || { qty: 0, val: 0, defaultLoc: m.loc };
+      cur.qty = r2(cur.qty + absQty);
+      cur.val = r2(cur.val + absVal);
+      if (!cur.defaultLoc && m.loc) cur.defaultLoc = m.loc;
+      origMoveCostStats.set(m.item_id, cur);
+    }
+
+    const prevReturns = db
+      .prepare("SELECT lines_json FROM docs WHERE tenant_id = ? AND kind = ? AND orig_doc_id = ? AND status = 'posted'")
+      .all(tenantId, input.kind, origDoc.id) as Array<{ lines_json: string }>;
+    const prevReturnedByItem = new Map<string, number>();
+    for (const pr of prevReturns) {
+      const pLines = JSON.parse(pr.lines_json || '[]') as DocLine[];
+      for (const pl of pLines) {
+        const prevQ = r2(Number(pl.qty || 0) * Number(pl.unitFactor || 1));
+        prevReturnedByItem.set(pl.itemId, r2((prevReturnedByItem.get(pl.itemId) || 0) + prevQ));
+      }
+    }
+
+    const requestedByItem = new Map<string, number>();
+    const normalizedLines: DocLine[] = [];
+    for (const l of input.lines) {
+      const qty = Number(l.qty);
+      const factor = Number(l.unitFactor || 1);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        throw new Error('الكمية المرتجعة يجب أن تكون أكبر من صفر.');
+      }
+      if (!Number.isFinite(factor) || factor <= 0) {
+        throw new Error('معامل الوحدة غير صالح.');
+      }
+      const item = db
+        .prepare('SELECT id, name, cost, is_service FROM items WHERE id = ? AND tenant_id = ?')
+        .get(l.itemId, tenantId) as { id: string; name: string; cost: number; is_service: number } | undefined;
+      if (!item) {
+        throw new Error('الصنف غير موجود.');
+      }
+      const origStats = origItemStats.get(l.itemId);
+      if (!origStats || origStats.qtyBase <= 0) {
+        throw new Error(`الصنف "${item.name}" غير موجود في الفاتورة الأصلية (${origDoc.code}).`);
+      }
+
+      const qtyBase = r2(qty * factor);
+      const alreadyPrev = prevReturnedByItem.get(l.itemId) || 0;
+      const alreadyThisDoc = requestedByItem.get(l.itemId) || 0;
+      if (r2(alreadyPrev + alreadyThisDoc + qtyBase) > r2(origStats.qtyBase + 0.0001)) {
+        const remainingReturnable = r2(Math.max(0, origStats.qtyBase - alreadyPrev - alreadyThisDoc));
+        throw new Error(
+          `الكمية المرتجعة للصنف "${item.name}" (${qtyBase}) تتجاوز المتبقي القابل للإرجاع من الفاتورة الأصلية (${remainingReturnable}).`,
+        );
+      }
+      requestedByItem.set(l.itemId, r2(alreadyThisDoc + qtyBase));
+
+      const unitPricePerBase = origStats.qtyBase > 0 ? origStats.effectiveTotal / origStats.qtyBase : 0;
+      const enforcedPrice = r2(unitPricePerBase * factor);
+      const moveStats = origMoveCostStats.get(l.itemId);
+      const enforcedUnitCost =
+        moveStats && moveStats.qty > 0 ? r2(moveStats.val / moveStats.qty) : Number(item.cost || 0);
+
+      let resolvedLoc = l.loc;
+      if (!item.is_service && !isSaleRet) {
+        const rawLoc = l.loc || (moveStats?.defaultLoc?.startsWith('wh:') ? moveStats.defaultLoc : `wh:${defaultWh}`);
+        resolvedLoc = resolveValidWarehouseLoc(tenantId, rawLoc, 'wh').loc;
+      } else if (!item.is_service && isSaleRet && l.loc && l.condition !== 'damaged' && !input.repId) {
+        resolvedLoc = resolveValidWarehouseLoc(tenantId, l.loc, 'wh').loc;
+      }
+
+      normalizedLines.push({
+        ...l,
+        qty,
+        unitFactor: factor,
+        price: enforcedPrice,
+        discount: 0,
+        cost: enforcedUnitCost,
+        loc: resolvedLoc,
+      });
+    }
+
+    effectiveInput = {
+      ...input,
+      lines: normalizedLines,
+      currency: origDoc.currency || settings.currency || 'SAR',
+      exchangeRate: origDoc.exchange_rate || 1,
+      taxMode: origDoc.tax_mode || 'exclusive',
+      taxRate: origDoc.tax_rate ?? settings.taxRate ?? 15,
+      taxKind: origDoc.tax_kind || 'standard',
+      discountType: 'amount',
+      discountValue: 0,
+      discountAmount: 0,
+    };
+  }
+
+  const currency = effectiveInput.currency || settings.currency || 'SAR';
   const rateRow = db.prepare('SELECT rate_to_base FROM exchange_rates WHERE tenant_id = ? AND currency = ?').get(tenantId, currency) as
     | { rate_to_base: number }
     | undefined;
-  const exchangeRate = input.exchangeRate || rateRow?.rate_to_base || 1;
-  const T = computeTotals({ ...input, currency, exchangeRate }, settings);
+  const exchangeRate = effectiveInput.exchangeRate || rateRow?.rate_to_base || 1;
+  const T = computeTotals({ ...effectiveInput, currency, exchangeRate }, settings);
 
   // Convert amounts to tenant base currency for GL posting
   const toBase = (v: number) => r2(v / (T.exchangeRate || 1));
@@ -382,13 +703,6 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
     accId(tenantId, input.payMethod === 'bank' || input.payMethod === 'card' ? '1010' : defaultCashCode);
   const isCustody = Boolean(input.repId && (input.custodyCash ?? true));
   const cashTarget = isCustody ? accId(tenantId, '1005') : cashAcc;
-  const defaultWh =
-    (input.warehouseId && db.prepare('SELECT id FROM warehouses WHERE id = ? AND tenant_id = ?').get(input.warehouseId, tenantId))
-      ? input.warehouseId
-      : settings.defaultWarehouseId &&
-        db.prepare('SELECT id FROM warehouses WHERE id = ? AND tenant_id = ?').get(settings.defaultWarehouseId, tenantId)
-      ? settings.defaultWarehouseId
-      : `${tenantId}:wh-main`;
 
   const jLines: Array<{ acc: string; debit?: number; credit?: number; partyId?: string | null; repId?: string | null }> = [];
   let cogsBase = 0;
@@ -397,12 +711,30 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
   if (input.kind === 'sale' || input.kind === 'pos') {
     const maxDiscPct = settings.maxDiscountPct !== undefined ? Number(settings.maxDiscountPct) : 100;
     if (maxDiscPct < 100) {
+      const rawDiscVal = Math.max(0, Number(input.discountValue ?? input.discountAmount ?? 0));
+      if (T.discountType === 'percent' && rawDiscVal > maxDiscPct + 0.01) {
+        throw new Error(`الخصم على الفاتورة يتجاوز الحد الأقصى المسموح به (${maxDiscPct}%).`);
+      }
+      let grossBeforeLineDisc = 0;
+      let totalLineDisc = 0;
       for (const l of input.lines || []) {
-        const grossLine = r2((l.qty || 0) * (l.price || 0));
-        const disc = r2(l.discount || 0);
+        const grossLine = r2(Number(l.qty || 0) * Number(l.price || 0));
+        const disc = r2(Number(l.discount || 0));
+        grossBeforeLineDisc = r2(grossBeforeLineDisc + grossLine);
+        totalLineDisc = r2(totalLineDisc + disc);
+        if (disc > 0 && grossLine <= 0) {
+          throw new Error(`لا يمكن منح خصم على بند قيمته صفر (الحد الأقصى للخصم ${maxDiscPct}%).`);
+        }
         if (grossLine > 0 && (disc / grossLine) * 100 > maxDiscPct + 0.01) {
           throw new Error(`الخصم على البند يتجاوز الحد الأقصى المسموح به (${maxDiscPct}%).`);
         }
+      }
+      const totalAllDisc = r2(totalLineDisc + T.discountAmount);
+      if (totalAllDisc > 0 && grossBeforeLineDisc <= 0) {
+        throw new Error('لا يمكن منح خصم على فاتورة قيمتها صفر.');
+      }
+      if (grossBeforeLineDisc > 0 && (totalAllDisc / grossBeforeLineDisc) * 100 > maxDiscPct + 0.01) {
+        throw new Error(`إجمالي الخصم على البنود والفاتورة يتجاوز الحد الأقصى المسموح به (${maxDiscPct}%).`);
       }
     }
 
@@ -454,6 +786,20 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       const factor = Number(l.unitFactor || 1);
       if (!Number.isFinite(qty) || qty <= 0) throw new Error(`كمية الصنف "${item.name}" يجب أن تكون أكبر من صفر.`);
       if (!Number.isFinite(factor) || factor <= 0) throw new Error(`معامل الوحدة للصنف "${item.name}" غير صالح.`);
+      if (settings.preventBelowCost && !item.is_service && Number(item.cost || 0) > 0) {
+        const unitCostBase = Number(item.cost || 0) * factor;
+        const lineGross = Math.max(0, qty * Number(l.price || 0));
+        const lineAfterDisc = Math.max(0, lineGross - Number(l.discount || 0));
+        const afterInvDisc = T.grossSub > 0 && T.discountAmount > 0 ? lineAfterDisc * (T.sub / T.grossSub) : lineAfterDisc;
+        const taxActiveOnDoc = settings.taxEnabled && input.taxKind !== 'zero' && input.taxKind !== 'exempt';
+        const netExTax = T.mode === 'inclusive' && T.rate > 0 && taxActiveOnDoc ? afterInvDisc / (1 + T.rate / 100) : afterInvDisc;
+        const effectiveUnitPriceBase = qty > 0 ? netExTax / (T.exchangeRate || 1) / qty : 0;
+        if (effectiveUnitPriceBase + 0.001 < unitCostBase) {
+          throw new Error(
+            `لا يُسمح بالبيع بأقل من سعر التكلفة للصنف "${item.name}" (التكلفة: ${r2(unitCostBase)}، الصافي: ${r2(effectiveUnitPriceBase)}).`,
+          );
+        }
+      }
       if (item.is_service) continue; // Service items skip stock moves and COGS
 
       const qtyBase = r2(qty * factor);
@@ -660,15 +1006,20 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       jLines.push({ acc: cashAcc, credit: toBase(amt) });
     }
   } else if (input.kind === 'transfer') {
-    const amt = r2(input.amount || 0);
-    if (amt <= 0 || !input.accountId || !input.toAccountId || input.accountId === input.toAccountId) {
+    const amt = r2(Number(input.amount));
+    if (!Number.isFinite(amt) || amt <= 0 || !input.accountId || !input.toAccountId) {
       throw new Error('بيانات التحويل بين الحسابات غير مكتملة.');
     }
-    jLines.push({ acc: input.toAccountId, debit: toBase(amt), repId: input.repId || null });
-    jLines.push({ acc: input.accountId, credit: toBase(amt), repId: input.repId || null });
+    const fromAcc = resolveTenantAccount(tenantId, input.accountId);
+    const toAcc = resolveTenantAccount(tenantId, input.toAccountId);
+    if (!fromAcc || !toAcc || fromAcc.id === toAcc.id) {
+      throw new Error('حساب المصدر أو الوجهة في التحويل غير صالح.');
+    }
+    jLines.push({ acc: toAcc.id, debit: toBase(amt), repId: input.repId || null });
+    jLines.push({ acc: fromAcc.id, credit: toBase(amt), repId: input.repId || null });
   } else if (input.kind === 'expense') {
-    const amt = r2(input.amount || 0);
-    if (amt <= 0) throw new Error('قيمة المصروف يجب أن تكون موجبة.');
+    const amt = r2(Number(input.amount));
+    if (!Number.isFinite(amt) || amt <= 0) throw new Error('قيمة المصروف يجب أن تكون موجبة.');
     if (!input.source || !['custody', 'personal', 'rep_paid', 'cash', 'cashbox', 'bank'].includes(input.source)) {
       throw new Error('اختيار مصدر المصروف إلزامي (الصندوق / البنك / العهدة / شخصي / دفعه المندوب).');
     }
@@ -698,36 +1049,43 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
     jLines.push({ acc: cashAcc, debit: toBase(amt) });
     jLines.push({ acc: accId(tenantId, '1005'), credit: toBase(amt), repId: input.repId });
   } else if (input.kind === 'sale_return') {
+    if (T.remaining > 0 && !effectiveInput.partyId) {
+      throw new Error('مرتجع المبيعات الآجل يتطلب تحديد العميل.');
+    }
     const revNet = T.mode === 'inclusive' ? r2(T.sub - T.tax) : T.sub;
-    if (T.paid > 0) jLines.push({ acc: cashTarget, credit: toBase(T.paid), repId: input.repId || null });
-    if (T.remaining > 0) jLines.push({ acc: accId(tenantId, '1100'), credit: toBase(T.remaining), partyId: input.partyId || null });
+    if (T.paid > 0) jLines.push({ acc: cashTarget, credit: toBase(T.paid), repId: effectiveInput.repId || null });
+    if (T.remaining > 0) jLines.push({ acc: accId(tenantId, '1100'), credit: toBase(T.remaining), partyId: effectiveInput.partyId || null });
     jLines.push({ acc: accId(tenantId, '4100'), debit: toBase(revNet) });
     if (T.tax > 0) jLines.push({ acc: accId(tenantId, '2100'), debit: toBase(T.tax) });
 
-    for (const l of input.lines || []) {
+    for (const l of effectiveInput.lines || []) {
       const item = db.prepare('SELECT id, cost, is_service FROM items WHERE id = ? AND tenant_id = ?').get(l.itemId, tenantId) as
         | { id: string; cost: number; is_service: number }
         | undefined;
       if (!item || item.is_service) continue;
       const factor = Number(l.unitFactor || 1);
-      const qtyBase = r2((l.qty || 0) * factor);
-      const cost = l.cost ?? item.cost ?? 0;
+      const qtyBase = r2(Number(l.qty || 0) * factor);
+      const cost = Number(l.cost ?? item.cost ?? 0);
       const isDamaged = l.condition === 'damaged';
-      const loc = isDamaged ? `damaged:${defaultWh}` : input.repId ? `cust:${input.repId}` : `wh:${defaultWh}`;
-      addStockMove(tenantId, item.id, loc, qtyBase, cost, docId, isDamaged ? 'return_damaged' : 'return', docDate);
+      const loc = isDamaged
+        ? `damaged:${defaultWh}`
+        : effectiveInput.repId
+          ? `cust:${effectiveInput.repId}`
+          : l.loc || `wh:${defaultWh}`;
       const val = r2(qtyBase * cost);
+      addStockMove(tenantId, item.id, loc, qtyBase, cost, docId, isDamaged ? 'return_damaged' : 'return', docDate, val);
       if (val > 0) {
         if (isDamaged) {
           jLines.push({ acc: accId(tenantId, '1270'), debit: val });
           jLines.push({ acc: accId(tenantId, '5000'), credit: val });
         } else {
-          jLines.push({ acc: accId(tenantId, input.repId ? '1260' : '1200'), debit: val, repId: input.repId || null });
+          jLines.push({ acc: accId(tenantId, effectiveInput.repId ? '1260' : '1200'), debit: val, repId: effectiveInput.repId || null });
           jLines.push({ acc: accId(tenantId, '5000'), credit: val });
         }
       }
     }
   } else if (input.kind === 'purchase_return') {
-    if (T.remaining > 0 && !input.partyId) {
+    if (T.remaining > 0 && !effectiveInput.partyId) {
       throw new Error('مرتجع المشتريات الآجل يتطلب تحديد المورد.');
     }
     const paidBase = toBase(T.paid);
@@ -736,10 +1094,10 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
     const netBase = r2(T.baseTotal - taxBase);
 
     if (paidBase > 0) jLines.push({ acc: cashAcc, debit: paidBase });
-    if (remBase > 0) jLines.push({ acc: accId(tenantId, '2000'), debit: remBase, partyId: input.partyId || null });
+    if (remBase > 0) jLines.push({ acc: accId(tenantId, '2000'), debit: remBase, partyId: effectiveInput.partyId || null });
 
     let totalInvMoveVal = 0;
-    for (const l of input.lines || []) {
+    for (const l of effectiveInput.lines || []) {
       const qty = Number(l.qty || 0);
       const factor = Number(l.unitFactor || 1);
       if (!Number.isFinite(qty) || qty <= 0) throw new Error('الكمية المرتجعة يجب أن تكون أكبر من صفر.');
@@ -758,9 +1116,7 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
         throw new Error(`المخزون غير كافٍ لمرتجع الشراء للصنف "${item.name}" (المتاح: ${st.qty}، المطلوب: ${qtyBase}).`);
       }
 
-      const fallbackLineUnitCost =
-        qtyBase > 0 ? r2(toBase(r2(qty * (l.price || 0) - (l.discount || 0))) / qtyBase) : 0;
-      const moveUnitCost = l.cost !== undefined ? Number(l.cost) : item.cost > 0 ? item.cost : fallbackLineUnitCost;
+      const moveUnitCost = Number(l.cost ?? item.cost ?? 0);
       const moveVal = r2(qtyBase * moveUnitCost);
       totalInvMoveVal = r2(totalInvMoveVal + moveVal);
       addStockMove(tenantId, l.itemId, loc, -qtyBase, moveUnitCost, docId, 'purchase_return', docDate, -moveVal);
@@ -779,46 +1135,105 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       jLines.push({ acc: accId(tenantId, '6100'), debit: -variance });
     }
   } else if (input.kind === 'stock_transfer') {
-    for (const l of input.lines || []) {
-      const fromLoc = l.loc || `wh:${defaultWh}`;
-      const toLoc = input.toAccountId || `wh:${defaultWh}`;
-      const item = db.prepare('SELECT name, cost FROM items WHERE id = ? AND tenant_id = ?').get(l.itemId, tenantId) as
-        | { name: string; cost: number }
+    if (!Array.isArray(input.lines) || input.lines.length === 0) {
+      throw new Error('يجب تحديد صنف واحد على الأقل للتحويل المخزني.');
+    }
+    const toValid = resolveValidWarehouseLoc(tenantId, input.toAccountId, 'wh');
+    for (const l of input.lines) {
+      const qty = Number(l.qty);
+      const factor = Number(l.unitFactor || 1);
+      if (!Number.isFinite(qty) || qty <= 0) throw new Error('الكمية المحولة يجب أن تكون أكبر من صفر.');
+      if (!Number.isFinite(factor) || factor <= 0) throw new Error('معامل الوحدة غير صالح.');
+
+      const fromValid = resolveValidWarehouseLoc(tenantId, l.loc || `wh:${defaultWh}`, 'wh');
+      if (fromValid.whId === toValid.whId) {
+        throw new Error('مستودع المصدر والوجهة لا يمكن أن يكونا نفس المستودع.');
+      }
+
+      const item = db.prepare('SELECT id, name, cost, is_service FROM items WHERE id = ? AND tenant_id = ?').get(l.itemId, tenantId) as
+        | { id: string; name: string; cost: number; is_service: number }
         | undefined;
       if (!item) throw new Error('الصنف غير موجود');
-      const qtyBase = r2((l.qty || 0) * (l.unitFactor || 1));
-      const st = getStockOf(tenantId, l.itemId, fromLoc);
+      if (item.is_service) throw new Error('لا يمكن تحويل صنف خدمي بين المستودعات.');
+
+      const qtyBase = r2(qty * factor);
+      const st = getStockOf(tenantId, l.itemId, fromValid.loc);
       if (st.qty < qtyBase) throw new Error(`المخزون غير كافٍ للتحويل: "${item.name}"`);
-      addStockMove(tenantId, l.itemId, fromLoc, -qtyBase, item.cost, docId, 'transfer_out', docDate);
-      addStockMove(tenantId, l.itemId, toLoc, qtyBase, item.cost, docId, 'transfer_in', docDate);
+      const val = r2(qtyBase * item.cost);
+      addStockMove(tenantId, l.itemId, fromValid.loc, -qtyBase, item.cost, docId, 'transfer_out', docDate, -val);
+      addStockMove(tenantId, l.itemId, toValid.loc, qtyBase, item.cost, docId, 'transfer_in', docDate, val);
     }
   } else if (input.kind === 'isolate') {
-    for (const l of input.lines || []) {
-      const fromLoc = l.loc || `wh:${defaultWh}`;
-      const item = db.prepare('SELECT name, cost FROM items WHERE id = ? AND tenant_id = ?').get(l.itemId, tenantId) as
-        | { name: string; cost: number }
+    if (!Array.isArray(input.lines) || input.lines.length === 0) {
+      throw new Error('يجب تحديد صنف واحد على الأقل لعزل التالف.');
+    }
+    const explicitDamaged = input.toAccountId ? resolveValidWarehouseLoc(tenantId, input.toAccountId, 'damaged') : null;
+    for (const l of input.lines) {
+      const qty = Number(l.qty);
+      const factor = Number(l.unitFactor || 1);
+      if (!Number.isFinite(qty) || qty <= 0) throw new Error('كمية العزل يجب أن تكون أكبر من صفر.');
+      if (!Number.isFinite(factor) || factor <= 0) throw new Error('معامل الوحدة غير صالح.');
+
+      const fromValid = resolveValidWarehouseLoc(tenantId, l.loc || `wh:${defaultWh}`, 'wh');
+      const toDamagedLoc = explicitDamaged ? explicitDamaged.loc : `damaged:${fromValid.whId}`;
+
+      const item = db.prepare('SELECT id, name, cost, is_service FROM items WHERE id = ? AND tenant_id = ?').get(l.itemId, tenantId) as
+        | { id: string; name: string; cost: number; is_service: number }
         | undefined;
       if (!item) throw new Error('الصنف غير موجود');
-      const qtyBase = r2((l.qty || 0) * (l.unitFactor || 1));
-      const st = getStockOf(tenantId, l.itemId, fromLoc);
+      if (item.is_service) throw new Error('لا يمكن عزل صنف خدمي.');
+
+      const qtyBase = r2(qty * factor);
+      const st = getStockOf(tenantId, l.itemId, fromValid.loc);
       if (st.qty < qtyBase) throw new Error(`الكمية المتاحة غير كافية للعزل: "${item.name}"`);
-      addStockMove(tenantId, l.itemId, fromLoc, -qtyBase, item.cost, docId, 'isolate_out', docDate);
-      addStockMove(tenantId, l.itemId, `damaged:${defaultWh}`, qtyBase, item.cost, docId, 'isolate_in', docDate);
       const val = r2(qtyBase * item.cost);
+      addStockMove(tenantId, l.itemId, fromValid.loc, -qtyBase, item.cost, docId, 'isolate_out', docDate, -val);
+      addStockMove(tenantId, l.itemId, toDamagedLoc, qtyBase, item.cost, docId, 'isolate_in', docDate, val);
       if (val > 0) {
         jLines.push({ acc: accId(tenantId, '1270'), debit: val });
         jLines.push({ acc: accId(tenantId, '1200'), credit: val });
       }
     }
   } else if (input.kind === 'stocktake') {
-    for (const l of input.lines || []) {
-      const diff = r2((l.countedQty ?? l.qty ?? 0) - (l.systemQty ?? 0));
+    if (!Array.isArray(input.lines) || input.lines.length === 0) {
+      throw new Error('يجب تحديد صنف واحد على الأقل في محضر الجرد.');
+    }
+    const normalizedStocktakeLines: DocLine[] = [];
+    for (const l of input.lines) {
+      const factor = Number(l.unitFactor || 1);
+      if (!Number.isFinite(factor) || factor <= 0) throw new Error('معامل الوحدة غير صالح.');
+      const rawCounted = l.countedQty ?? l.qty;
+      if (rawCounted === undefined || rawCounted === null || String(rawCounted).trim() === '') {
+        throw new Error('الكمية الفعلية المعدودة مطلوبة في الجرد.');
+      }
+      const counted = Number(rawCounted);
+      if (!Number.isFinite(counted) || counted < 0) {
+        throw new Error('الكمية الفعلية في الجرد لا يمكن أن تكون سالبة أو غير صالحة.');
+      }
+
+      const item = db.prepare('SELECT id, name, cost, is_service FROM items WHERE id = ? AND tenant_id = ?').get(l.itemId, tenantId) as
+        | { id: string; name: string; cost: number; is_service: number }
+        | undefined;
+      if (!item) throw new Error('الصنف غير موجود');
+      if (item.is_service) throw new Error('لا يمكن جرد صنف خدمي.');
+
+      const validLoc = resolveValidWarehouseLoc(tenantId, l.loc || `wh:${defaultWh}`, 'wh');
+      const serverSystemQty = getStockOf(tenantId, item.id, validLoc.loc).qty;
+      const countedBase = r2(counted * factor);
+      const diff = r2(countedBase - serverSystemQty);
+
+      normalizedStocktakeLines.push({
+        ...l,
+        loc: validLoc.loc,
+        systemQty: serverSystemQty,
+        countedQty: countedBase,
+      });
+
       if (diff === 0) continue;
       if (!l.reason && !input.reason) throw new Error('يجب توثيق سبب الفرق في محضر الجرد.');
-      const item = db.prepare('SELECT cost FROM items WHERE id = ? AND tenant_id = ?').get(l.itemId, tenantId) as { cost: number } | undefined;
-      const cost = item?.cost || 0;
-      addStockMove(tenantId, l.itemId, l.loc || `wh:${defaultWh}`, diff, cost, docId, 'stocktake', docDate);
+      const cost = item.cost || 0;
       const val = r2(Math.abs(diff) * cost);
+      addStockMove(tenantId, l.itemId, validLoc.loc, diff, cost, docId, 'stocktake', docDate, diff < 0 ? -val : val);
       if (val > 0) {
         if (diff < 0) {
           jLines.push({ acc: accId(tenantId, '6100'), debit: val });
@@ -829,22 +1244,30 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
         }
       }
     }
+    effectiveInput = { ...effectiveInput, lines: normalizedStocktakeLines };
   } else if (input.kind === 'payroll') {
-    const gross = r2(input.amount || 0);
-    const deduct = r2(input.deduct || 0);
+    const gross = r2(Number(input.amount));
+    if (!Number.isFinite(gross) || gross <= 0) throw new Error('قيمة الراتب يجب أن تكون أكبر من صفر.');
+    const deduct = r2(Number(input.deduct || 0));
+    if (!Number.isFinite(deduct) || deduct < 0 || deduct > gross) {
+      throw new Error('قيمة الاستقطاع في الرواتب غير صالحة.');
+    }
     jLines.push({ acc: accId(tenantId, '6300'), debit: gross });
     jLines.push({ acc: cashAcc, credit: r2(gross - deduct) });
     if (deduct > 0) jLines.push({ acc: accId(tenantId, '2150'), credit: deduct, partyId: input.employeeId || null });
   } else if (input.kind === 'loan') {
-    const amt = r2(input.amount || 0);
+    const amt = r2(Number(input.amount));
+    if (!Number.isFinite(amt) || amt <= 0) throw new Error('مبلغ السلفة يجب أن يكون أكبر من صفر.');
     jLines.push({ acc: accId(tenantId, '2150'), debit: amt, partyId: input.employeeId || null });
     jLines.push({ acc: cashAcc, credit: amt });
   } else if (input.kind === 'asset_buy') {
-    const amt = r2(input.amount || 0);
+    const amt = r2(Number(input.amount));
+    if (!Number.isFinite(amt) || amt <= 0) throw new Error('قيمة شراء الأصل يجب أن تكون أكبر من صفر.');
     jLines.push({ acc: accId(tenantId, '1500'), debit: amt });
     jLines.push({ acc: cashAcc, credit: amt });
   } else if (input.kind === 'depreciation') {
-    const amt = r2(input.amount || 0);
+    const amt = r2(Number(input.amount));
+    if (!Number.isFinite(amt) || amt <= 0) throw new Error('قيمة الإهلاك يجب أن تكون أكبر من صفر.');
     jLines.push({ acc: accId(tenantId, '6200'), debit: amt });
     jLines.push({ acc: accId(tenantId, '1590'), credit: amt });
     if (input.assetId) {
@@ -985,7 +1408,7 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
     T.exchangeRate,
     T.mode,
     T.rate,
-    input.taxKind || 'standard',
+    effectiveInput.taxKind || 'standard',
     T.sub,
     T.tax,
     T.total,
@@ -997,7 +1420,7 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
     input.expenseItem || null,
     input.reason || null,
     input.memo || '',
-    JSON.stringify(input.lines || []),
+    JSON.stringify(effectiveInput.lines || []),
     journalId,
     String(input.supplierInvoiceNo || '').trim(),
     T.discountType,
@@ -1055,6 +1478,46 @@ export const voidDocumentTx = db.transaction((tenantId: string, user: { id: stri
     throw new Error(`الفترة المحاسبية (${closedVoid.period}) مقفلة — لا يمكن إلغاء مستند أو تسجيل قيد عكسي فيها.`);
   }
 
+  if (['sale', 'pos', 'purchase'].includes(doc.kind)) {
+    const activeLinked = db
+      .prepare(
+        "SELECT id, kind, code FROM docs WHERE tenant_id = ? AND orig_doc_id = ? AND status = 'posted' AND kind IN ('sale_return', 'purchase_return', 'receipt', 'payment', 'installment_payment') LIMIT 1",
+      )
+      .get(tenantId, docId) as { id: string; kind: string; code: string } | undefined;
+    if (activeLinked) {
+      throw new Error(
+        `لا يمكن إلغاء الفاتورة (${doc.code}) لوجود مستند مرتبط غير ملغى (${activeLinked.code}) — ألغِ المرتجع أو السند المرتبط أولاً.`,
+      );
+    }
+  }
+
+  const moves = db.prepare('SELECT * FROM moves WHERE tenant_id = ? AND doc_id = ?').all(tenantId, docId) as Array<{
+    item_id: string;
+    loc: string;
+    qty: number;
+    cost: number;
+    value: number;
+  }>;
+
+  if (doc.kind === 'purchase') {
+    const inwardByKey = new Map<string, { itemId: string; loc: string; qty: number }>();
+    for (const m of moves) {
+      if (Number(m.qty || 0) <= 0) continue;
+      const key = `${m.item_id}::${m.loc}`;
+      const cur = inwardByKey.get(key) || { itemId: m.item_id, loc: m.loc, qty: 0 };
+      cur.qty = r2(cur.qty + Number(m.qty || 0));
+      inwardByKey.set(key, cur);
+    }
+    for (const entry of inwardByKey.values()) {
+      const currentStock = getStockOf(tenantId, entry.itemId, entry.loc).qty;
+      if (r2(currentStock - entry.qty) < -0.0001) {
+        throw new Error(
+          `لا يمكن إلغاء فاتورة الشراء (${doc.code}) لأن رصيد المخزون في ${entry.loc} سيصبح سالباً (المتاح: ${currentStock}، المطلوب عكسه: ${entry.qty}).`,
+        );
+      }
+    }
+  }
+
   const journals = db.prepare('SELECT * FROM journals WHERE tenant_id = ? AND doc_id = ? AND reversal_of IS NULL').all(tenantId, docId) as Array<{
     id: string;
     memo: string;
@@ -1067,13 +1530,6 @@ export const voidDocumentTx = db.transaction((tenantId: string, user: { id: stri
     insertBalancedJournal(tenantId, docId, doc.kind, doc.code, todayIso(), `قيد عكسي (${reason}) · ${j.memo || ''}`, doc.cost_center_id, revLines, j.id);
   }
 
-  const moves = db.prepare('SELECT * FROM moves WHERE tenant_id = ? AND doc_id = ?').all(tenantId, docId) as Array<{
-    item_id: string;
-    loc: string;
-    qty: number;
-    cost: number;
-    value: number;
-  }>;
   for (const m of moves) {
     db.prepare('INSERT INTO moves (id, tenant_id, item_id, loc, qty, cost, value, doc_id, type, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
       uid(),
@@ -1093,10 +1549,14 @@ export const voidDocumentTx = db.transaction((tenantId: string, user: { id: stri
   const fullDoc = db.prepare('SELECT orig_doc_id, currency, base_total, total FROM docs WHERE id = ? AND tenant_id = ?').get(docId, tenantId) as
     | { orig_doc_id: string | null; currency: string; base_total: number; total: number }
     | undefined;
-  if (doc.kind === 'payment' && fullDoc?.orig_doc_id) {
+  if ((doc.kind === 'payment' || doc.kind === 'receipt') && fullDoc?.orig_doc_id) {
     const linked = db
-      .prepare('SELECT id, currency, exchange_rate, total, paid, remaining FROM docs WHERE id = ? AND tenant_id = ? AND kind = ?')
-      .get(fullDoc.orig_doc_id, tenantId, 'purchase') as
+      .prepare(
+        doc.kind === 'payment'
+          ? "SELECT id, currency, exchange_rate, total, paid, remaining FROM docs WHERE id = ? AND tenant_id = ? AND kind = 'purchase'"
+          : "SELECT id, currency, exchange_rate, total, paid, remaining FROM docs WHERE id = ? AND tenant_id = ? AND kind IN ('sale', 'pos')",
+      )
+      .get(fullDoc.orig_doc_id, tenantId) as
       | { id: string; currency: string; exchange_rate: number; total: number; paid: number; remaining: number }
       | undefined;
     if (linked) {
@@ -1124,6 +1584,8 @@ export const saveDraftTx = db.transaction((tenantId: string, user: { id: string;
   if (existing && existing.status !== 'draft') {
     throw new Error('لا يمكن تعديل مستند مرحل أو ملغى كمسودة.');
   }
+
+  validateDocAmountsAndLines({ ...input, kind: input.kind || 'sale' });
 
   const settings = getTenantSettings(tenantId);
   const docDate = input.date || todayIso();
@@ -1554,12 +2016,12 @@ export function runAccountingQA(): Array<{ name: string; pass: boolean; detail: 
     db.prepare('INSERT INTO employees (id, tenant_id, name, job, created_at) VALUES (?, ?, ?, ?, ?)').run(repId, qt, 'مندوب اختبار', 'مندوب', nowIso());
 
     // 1. Purchase increases stock & updates weighted cost
-    postDocumentTx(qt, qaUser, {
+    const pur1Qa = postDocumentTx(qt, qaUser, {
       kind: 'purchase',
       partyId: supId,
       payMethod: 'credit',
       lines: [{ itemId, qty: 100, price: 60, loc: `wh:${wh}` }],
-    });
+    }) as { id: string };
     assertTest('1. الشراء الآجل يزيد المخزون إلى 100', getStockOf(qt, itemId, `wh:${wh}`).qty === 100);
 
     // 2. Cash sale deducts stock, books COGS & cash
@@ -1604,14 +2066,14 @@ export function runAccountingQA(): Array<{ name: string; pass: boolean; detail: 
     assertTest('8. منع الترحيل المكرر لنفس المستند', dupBlocked);
 
     // 6. Good return vs damaged return
-    postDocumentTx(qt, qaUser, {
+    const s1Ret = postDocumentTx(qt, qaUser, {
       kind: 'sale_return',
       origDocId: s1.id,
       partyId: custId,
       payMethod: 'cash',
       paid: 230,
       lines: [{ itemId, qty: 2, price: 100, condition: 'good' }],
-    });
+    }) as { id: string };
     assertTest('9. المرتجع الصالح يعيد المخزون إلى 87', getStockOf(qt, itemId, `wh:${wh}`).qty === 87);
 
     // 7. Custody cash equation & 3 expense sources
@@ -1639,7 +2101,8 @@ export function runAccountingQA(): Array<{ name: string; pass: boolean; detail: 
     });
     assertTest('13. تسوية الجرد المعتمدة تخفض المخزون إلى 76', getStockOf(qt, itemId, `wh:${wh}`).qty === 76);
 
-    // 10. Voiding a posted invoice generates reversing entry
+    // 10. Voiding a posted invoice generates reversing entry (must void linked return first)
+    voidDocumentTx(qt, qaUser, s1Ret.id, 'إلغاء المرتجع قبل الفاتورة');
     voidDocumentTx(qt, qaUser, s1.id, 'إلغاء اختباري');
     const voided = db.prepare('SELECT status FROM docs WHERE id = ?').get(s1.id) as { status: string };
     assertTest('14. إلغاء الفاتورة المرحلة بعكس القيد والمخزون', voided.status === 'void');
@@ -1841,12 +2304,14 @@ export function runAccountingQA(): Array<{ name: string; pass: boolean; detail: 
     const apBeforePurRet = r2(-getAccountBalance(qt, '2000', supId));
     postDocumentTx(qt, qaUser, {
       kind: 'purchase_return',
+      origDocId: pur1Qa.id,
       partyId: supId,
       payMethod: 'cash',
       lines: [{ itemId, qty: 2, price: 60, loc: `wh:${wh}` }],
     });
     postDocumentTx(qt, qaUser, {
       kind: 'purchase_return',
+      origDocId: pur1Qa.id,
       partyId: supId,
       payMethod: 'credit',
       lines: [{ itemId, qty: 1, price: 60, loc: `wh:${wh}` }],

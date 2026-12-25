@@ -54,7 +54,7 @@ export async function cacheGet<T = unknown>(key: string): Promise<T | null> {
   }
 }
 
-export async function listOutbox(tenantId?: string): Promise<OutboxItem[]> {
+export async function listOutbox(tenantId?: string, userId?: string): Promise<OutboxItem[]> {
   try {
     const db = await openDB();
     const all = await new Promise<OutboxItem[]>((res, rej) => {
@@ -64,9 +64,40 @@ export async function listOutbox(tenantId?: string): Promise<OutboxItem[]> {
       req.onerror = () => rej(req.error);
     });
     const sorted = all.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    return tenantId ? sorted.filter((x) => x.tenantId === tenantId) : sorted;
+    return sorted.filter((x) => {
+      if (tenantId && x.tenantId !== tenantId) return false;
+      if (userId && x.userId && x.userId !== userId) return false;
+      return true;
+    });
   } catch {
     return [];
+  }
+}
+
+export async function clearCacheStore(userId?: string): Promise<void> {
+  try {
+    const db = await openDB();
+    await new Promise<void>((res, rej) => {
+      const tx = db.transaction(STORE_CACHE, 'readwrite');
+      const store = tx.objectStore(STORE_CACHE);
+      if (!userId) {
+        store.clear();
+      } else {
+        const req = store.getAllKeys();
+        req.onsuccess = () => {
+          const keys = req.result as string[];
+          for (const k of keys) {
+            if (typeof k === 'string' && k.includes(`:${userId}`)) {
+              store.delete(k);
+            }
+          }
+        };
+      }
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+  } catch {
+    // Ignore storage errors
   }
 }
 

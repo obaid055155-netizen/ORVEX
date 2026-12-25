@@ -129,7 +129,7 @@ export function ensureDemoSeed(): void {
   });
 
   // Purchase stock (credit) + Purchase return (credit) + Bank payment
-  postDocumentTx(demoTenant, adminActor, {
+  const seedPurchase = postDocumentTx(demoTenant, adminActor, {
     kind: 'purchase',
     partyId: sup1,
     payMethod: 'credit',
@@ -140,9 +140,10 @@ export function ensureDemoSeed(): void {
       { itemId: `${demoTenant}:it-4`, qty: 80, price: 31, loc: `wh:${wh}` },
     ],
     memo: 'توريد بضاعة أول المدة',
-  });
+  }) as { id: string };
   postDocumentTx(demoTenant, adminActor, {
     kind: 'purchase_return',
+    origDocId: seedPurchase.id,
     partyId: sup1,
     payMethod: 'credit',
     lines: [{ itemId: `${demoTenant}:it-1`, qty: 2, price: 62, loc: `wh:${wh}` }],
@@ -176,7 +177,7 @@ export function ensureDemoSeed(): void {
   });
 
   // Partial sale + credit sale return + receipt voucher for cust1
-  postDocumentTx(demoTenant, adminActor, {
+  const seedSale = postDocumentTx(demoTenant, adminActor, {
     kind: 'sale',
     partyId: cust1,
     repId: empRepId,
@@ -188,9 +189,10 @@ export function ensureDemoSeed(): void {
       { itemId: `${demoTenant}:it-4`, qty: 5, price: 48 },
     ],
     memo: 'فاتورة بيع جزئي — عهدة المندوب',
-  });
+  }) as { id: string };
   postDocumentTx(demoTenant, adminActor, {
     kind: 'sale_return',
+    origDocId: seedSale.id,
     partyId: cust1,
     repId: empRepId,
     payMethod: 'credit',

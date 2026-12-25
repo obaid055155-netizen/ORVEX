@@ -267,7 +267,9 @@ export function ShellLayout({
   );
 
   const unreadCount = ctx.dashboard?.unreadNotifs?.length || 0;
-  const pendingOutbox = ctx.outbox.filter((o) => o.status === 'pending' || o.status === 'conflict').length;
+  const pendingCount = ctx.outbox.filter((o) => o.status === 'pending').length;
+  const conflictCount = ctx.outbox.filter((o) => o.status === 'conflict').length;
+  const pendingOutbox = pendingCount + conflictCount;
 
   // Resolve 4 outer slots for the 5-item bottom bar (Slot 3 center is prominent + FAB)
   const navSlots = useMemo(() => {
@@ -360,13 +362,23 @@ export function ShellLayout({
             }
           }}
           className={`flex-1 min-h-[44px] px-3 rounded-[12px] border text-[12px] font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-sm ${
-            !ctx.online || pendingOutbox > 0
-              ? 'border-[var(--warning-bd)] bg-[var(--warning-soft)] text-[var(--wa)]'
-              : 'border-[var(--bd)] bg-[var(--card)] text-[var(--ok)] active:border-[var(--ok)]'
+            !ctx.online || conflictCount > 0
+              ? 'border-[var(--error-bd)] bg-[var(--error-soft)] text-[var(--expense)]'
+              : pendingCount > 0
+                ? 'border-[var(--warning-bd)] bg-[var(--warning-soft)] text-[var(--wa)]'
+                : 'border-[var(--bd)] bg-[var(--card)] text-[var(--ok)] active:border-[var(--ok)]'
           }`}
         >
           {ctx.online ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4" />}
-          <span>{ctx.online ? (pendingOutbox > 0 ? `بانتظار المزامنة (${pendingOutbox})` : 'متصل • مزامنة فورية') : 'دون اتصال'}</span>
+          <span>
+            {ctx.online
+              ? conflictCount > 0
+                ? `تعارض (${conflictCount}) · معلقة (${pendingCount})`
+                : pendingCount > 0
+                  ? `بانتظار المزامنة (${pendingCount})`
+                  : 'متصل • مزامنة فورية'
+              : 'دون اتصال'}
+          </span>
         </button>
 
         {pwa.canPromptInstall && (
@@ -706,6 +718,24 @@ export function ShellLayout({
               </div>
             )}
           </header>
+        )}
+
+        {conflictCount > 0 && ctx.screen !== 'ORV-119' && (
+          <div className="px-4 pt-2 no-print z-20 relative">
+            <button
+              type="button"
+              onClick={() => ctx.go('ORV-119')}
+              className="w-full text-start p-3 rounded-[12px] border border-[var(--error-bd)] bg-[var(--error-soft)] text-[var(--expense)] flex items-center justify-between gap-2 shadow-sm cursor-pointer active:opacity-85 transition-opacity"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-[var(--expense)]" />
+                <span className="text-[12px] font-bold truncate">
+                  توجد {conflictCount} عملية متعارضة بحاجة لمراجعة أو تعديل
+                </span>
+              </div>
+              <span className="text-[11px] font-bold underline shrink-0">معالجة (ORV-119)</span>
+            </button>
+          </div>
         )}
 
           <main
