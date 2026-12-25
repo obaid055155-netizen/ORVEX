@@ -42,7 +42,6 @@ export interface PostDocInput {
   deduct?: number;
   employeeId?: string;
   period?: string;
-  allowClosedOverride?: boolean;
   orderStatus?: string;
   quoteStatus?: string;
   expiresAt?: string | null;
@@ -318,7 +317,7 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
   const docDate = input.date || todayIso();
   const ym = docDate.slice(0, 7);
   const closed = db.prepare("SELECT period FROM closed_periods WHERE tenant_id = ? AND period = ? AND status = 'closed'").get(tenantId, ym);
-  if (closed && !input.allowClosedOverride) {
+  if (closed) {
     throw new Error(`الفترة المحاسبية (${ym}) مقفلة — أعد فتحها بصلاحية خاصة أولاً.`);
   }
 
@@ -919,6 +918,12 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
     }
   } else if (input.kind === 'period_close') {
     const period = input.period || ym;
+    const alreadyClosed = db
+      .prepare("SELECT period FROM closed_periods WHERE tenant_id = ? AND period = ? AND status = 'closed'")
+      .get(tenantId, period);
+    if (alreadyClosed) {
+      throw new Error(`الفترة المحاسبية (${period}) مقفلة مسبقاً.`);
+    }
     const inc = getIncomeStatement(tenantId, `${period}-01`, `${period}-31`);
     if (inc.profit !== 0) {
       if (inc.profit > 0) {
@@ -1040,6 +1045,15 @@ export const voidDocumentTx = db.transaction((tenantId: string, user: { id: stri
     | undefined;
   if (!doc) throw new Error('المستند غير موجود');
   if (doc.status !== 'posted') throw new Error('المستند غير مرحل أو ملغى مسبقاً.');
+
+  const docYm = String(doc.date || '').slice(0, 7);
+  const revYm = todayIso().slice(0, 7);
+  const closedVoid = db
+    .prepare("SELECT period FROM closed_periods WHERE tenant_id = ? AND period IN (?, ?) AND status = 'closed' LIMIT 1")
+    .get(tenantId, docYm, revYm) as { period: string } | undefined;
+  if (closedVoid) {
+    throw new Error(`الفترة المحاسبية (${closedVoid.period}) مقفلة — لا يمكن إلغاء مستند أو تسجيل قيد عكسي فيها.`);
+  }
 
   const journals = db.prepare('SELECT * FROM journals WHERE tenant_id = ? AND doc_id = ? AND reversal_of IS NULL').all(tenantId, docId) as Array<{
     id: string;

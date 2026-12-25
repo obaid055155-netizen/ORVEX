@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
-  KeyRound,
   Lock,
   LogIn,
   Moon,
@@ -24,22 +23,21 @@ export function AuthViews({
   setAuthScreen,
   dark,
   setDark,
+  demoMode,
   onAuthenticated,
 }: {
   authScreen: 'ORV-001' | 'ORV-002' | 'ORV-003' | 'ORV-005' | 'ORV-006';
   setAuthScreen: (s: 'ORV-001' | 'ORV-002' | 'ORV-003' | 'ORV-005' | 'ORV-006') => void;
   dark: boolean;
   setDark: (d: boolean) => void;
+  demoMode: boolean;
   onAuthenticated: (user: UserSession, settings: TenantSettings) => void;
 }) {
-  const [email, setEmail] = useState('owner@orvex.app');
-  const [password, setPassword] = useState('Owner@1234');
+  const [email, setEmail] = useState(demoMode ? 'owner@orvex.app' : '');
+  const [password, setPassword] = useState(demoMode ? 'Owner@1234' : '');
   const [showPass, setShowPass] = useState(false);
-  const [otpSent, setOtpSent] = useState(false);
-  const [otpCode, setOtpCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [info, setInfo] = useState('');
 
   // Onboarding registration state (ORV-003 -> ORV-005)
   const [regName, setRegName] = useState('');
@@ -53,10 +51,6 @@ export function AuthViews({
   const [regTaxEnabled, setRegTaxEnabled] = useState(true);
   const [regTaxRate, setRegTaxRate] = useState(15);
   const [regOpeningCash, setRegOpeningCash] = useState(10000);
-
-  // Recovery state (ORV-006)
-  const [recContact, setRecContact] = useState('');
-  const [recOtp, setRecOtp] = useState('');
 
   // Auth history stack for exact Back navigation across ORV-001..ORV-006
   const [authHistory, setAuthHistory] = useState<Array<'ORV-001' | 'ORV-002' | 'ORV-003' | 'ORV-005' | 'ORV-006'>>([]);
@@ -303,11 +297,6 @@ export function AuthViews({
                     {error}
                   </div>
                 )}
-                {info && (
-                  <div className="mb-3 px-3 py-2.5 rounded-[var(--r-control)] bg-[var(--success-soft)] border border-[var(--ok)]/35 text-[var(--ok)] text-[13px] font-semibold">
-                    {info}
-                  </div>
-                )}
 
                 <form
                   onSubmit={(e) => {
@@ -356,35 +345,10 @@ export function AuthViews({
                     </div>
                   </div>
 
-                  {otpSent && (
-                    <div>
-                      <label className="block text-[12.5px] font-semibold text-[var(--text-muted)] mb-1">
-                        رمز التحقق الاختياري (تجريبي: 123456)
-                      </label>
-                      <input
-                        className={`${inputCls} font-mono-num`}
-                        value={otpCode}
-                        onChange={(e) => setOtpCode(e.target.value)}
-                        placeholder="123456"
-                      />
-                    </div>
-                  )}
-
                   <div className="flex items-center gap-2 pt-1">
                     <button type="submit" disabled={loading} className={`${btnPrimary} flex-1`}>
                       <Lock className="w-4 h-4" />
                       <span>{loading ? 'جاري التحقق...' : 'دخول آمن'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOtpSent(true);
-                        setOtpCode('123456');
-                        setInfo('تم إرسال رمز التحقق التجريبي: 123456');
-                      }}
-                      className={btnSecondary}
-                    >
-                      رمز تحقق
                     </button>
                   </div>
                 </form>
@@ -626,134 +590,15 @@ export function AuthViews({
           {/* ORV-006 PASSWORD RECOVERY */}
           {authScreen === 'ORV-006' && (
             <div className={`${cardCls} w-full max-w-[460px] mx-auto p-5`}>
-              <h2 className="text-[17px] font-extrabold mb-0.5">استعادة كلمة المرور</h2>
-              <p className="text-[13px] font-medium text-[var(--text-muted)] mb-4">أدخل البريد الإلكتروني المرتبط بحسابك لاستلام رمز التحقق وتعيين كلمة مرور جديدة.</p>
-              {error && <div className="mb-3 p-2.5 rounded-[var(--r-control)] bg-[var(--error-soft)] border border-[var(--er)]/40 text-[var(--er)] text-[13px] font-semibold">{error}</div>}
-              {info && <div className="mb-3 p-2.5 rounded-[var(--r-control)] bg-[var(--primary-soft)] border border-[var(--pri)]/40 text-[var(--pri)] text-[13px] font-semibold">{info}</div>}
-
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-[12.5px] font-semibold mb-1">البريد الإلكتروني</label>
-                  <input
-                    type="email"
-                    className={inputCls}
-                    value={recContact}
-                    disabled={Boolean(recOtp)}
-                    onChange={(e) => setRecContact(e.target.value)}
-                    placeholder="owner@orvex.app"
-                  />
-                </div>
-
-                {!recOtp ? (
-                  <div className="flex items-center justify-between gap-2 pt-2">
-                    <button type="button" onClick={goAuthBack} className={btnSecondary}>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                      <span>رجوع</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={loading || !recContact.includes('@')}
-                      onClick={async () => {
-                        setError('');
-                        setInfo('');
-                        setLoading(true);
-                        try {
-                          const res = await apiFetch<{ ok: boolean; message: string; codeForDemo?: string }>('/api/auth/forgot-password', {
-                            method: 'POST',
-                            body: JSON.stringify({ email: recContact }),
-                          });
-                          setRecOtp(res.codeForDemo || 'sent');
-                          setOtpCode(res.codeForDemo || '');
-                          setInfo(res.codeForDemo ? `تم توليد رمز التحقق: ${res.codeForDemo}` : res.message);
-                        } catch (err) {
-                          setError(err instanceof Error ? err.message : 'تعذر إرسال رمز التحقق');
-                        } finally {
-                          setLoading(false);
-                        }
-                      }}
-                      className={btnPrimary}
-                    >
-                      <KeyRound className="w-4 h-4" />
-                      <span>{loading ? 'جاري الإرسال...' : 'إرسال رمز التحقق'}</span>
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    <div>
-                      <label className="block text-[12.5px] font-semibold mb-1">رمز التحقق (6 أرقام)</label>
-                      <input
-                        type="text"
-                        maxLength={6}
-                        className={`${inputCls} font-mono-num text-center tracking-widest text-base`}
-                        value={otpCode}
-                        onChange={(e) => setOtpCode(e.target.value)}
-                        placeholder="123456"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[12.5px] font-semibold mb-1">كلمة المرور الجديدة</label>
-                      <div className="relative">
-                        <input
-                          type={showPass ? 'text' : 'password'}
-                          className={`${inputCls} pe-12`}
-                          value={regPass}
-                          onChange={(e) => setRegPass(e.target.value)}
-                          placeholder="كلمة مرور جديدة (6 أحرف فأكثر)"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPass(!showPass)}
-                          aria-label={showPass ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
-                          className="absolute inset-y-0 end-0 min-w-[48px] flex items-center justify-center text-[var(--text-muted)] active:text-[var(--text)] cursor-pointer"
-                        >
-                          {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 pt-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRecOtp('');
-                          setOtpCode('');
-                          setRegPass('');
-                        }}
-                        className={btnSecondary}
-                      >
-                        <span>تغيير البريد</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={loading || otpCode.length < 6 || regPass.length < 6}
-                        onClick={async () => {
-                          setError('');
-                          setInfo('');
-                          setLoading(true);
-                          try {
-                            const res = await apiFetch<{ ok: boolean; message: string }>('/api/auth/reset-password', {
-                              method: 'POST',
-                              body: JSON.stringify({ email: recContact, code: otpCode, newPassword: regPass }),
-                            });
-                            setInfo(res.message);
-                            setEmail(recContact);
-                            setPassword(regPass);
-                            setTimeout(() => {
-                              setAuthScreen('ORV-002');
-                            }, 1500);
-                          } catch (err) {
-                            setError(err instanceof Error ? err.message : 'فشل إعادة تعيين كلمة المرور');
-                          } finally {
-                            setLoading(false);
-                          }
-                        }}
-                        className={btnPrimary}
-                      >
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>{loading ? 'جاري الحفظ...' : 'تأكيد وحفظ'}</span>
-                      </button>
-                    </div>
-                  </>
-                )}
+              <h2 className="text-[17px] font-extrabold mb-2">استعادة كلمة المرور</h2>
+              <div className="mb-4 p-3 rounded-[var(--r-control)] bg-[var(--warning-soft)] border border-[var(--wa)]/40 text-[var(--text)] text-[13px] font-semibold leading-relaxed">
+                استعادة كلمة المرور غير متاحة حالياً، تواصل مع مسؤول المنشأة
+              </div>
+              <div className="flex items-center justify-start pt-1">
+                <button type="button" onClick={goAuthBack} className={btnSecondary}>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                  <span>رجوع</span>
+                </button>
               </div>
             </div>
           )}

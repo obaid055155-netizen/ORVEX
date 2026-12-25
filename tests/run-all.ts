@@ -12,7 +12,9 @@ process.env.ORVEX_NO_LISTEN = '1';
 
 async function main() {
   const { app } = await import('../server.js');
-  const { db, migrateLegacyRolesInDb } = await import('../server/db.js');
+  const { db, hashPassword, migrateLegacyRolesInDb, nowIso, seedTenantCore } = await import('../server/db.js');
+  const { hashToken } = await import('../server/authPolicy.js');
+  const { ensureDemoSeed } = await import('../server/seed.js');
   const { default: BetterSqlite3 } = await import('better-sqlite3');
   const {
     getAgingBuckets,
@@ -69,6 +71,68 @@ async function main() {
   }
 
   try {
+    // 0. Default ORVEX_DEMO_MODE=false Guard: No demo seed, no test-accounts, no demo-switch, no demo login, demo session invalidated
+    await test('0. Default ORVEX_DEMO_MODE=false disables demo seed, endpoints, login and revokes demo sessions', async () => {
+      const demoTenantCount = (db.prepare('SELECT COUNT(*) as c FROM tenants WHERE is_demo = 1').get() as { c: number }).c;
+      assert.equal(demoTenantCount, 0, 'Demo tenants must NOT be seeded when ORVEX_DEMO_MODE is false');
+
+      const meRes = await api('/api/auth/me');
+      assert.equal(meRes.status, 200);
+      assert.equal(meRes.data.demoMode, false);
+
+      assert.equal((await api('/api/auth/test-accounts')).status, 403, 'test-accounts must return 403 when demo mode is off');
+      assert.equal((await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'owner' } })).status, 403);
+      assert.equal((await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'platform' } })).status, 403);
+      assert.equal((await api('/api/auth/reset-demo', { method: 'POST' })).status, 401);
+
+      // Seed a temporary demo tenant + user + session directly to verify login block & session invalidation when ORVEX_DEMO_MODE=false
+      const tmpDemoId = 'tmp-demo-off-check';
+      seedTenantCore(tmpDemoId, 'منشأة تجربة معطلة', 'distribution', true);
+      db.prepare(
+        `INSERT INTO users (id, tenant_id, name, email, phone, pass_hash, role_id, role_key, active, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'owner', 1, ?)`,
+      ).run(`${tmpDemoId}:u`, tmpDemoId, 'تجريبي معطل', 'disabled-demo@orvex.test', '0500000999', hashPassword('DemoPass@1'), `${tmpDemoId}:owner`, nowIso());
+      const rawDemoToken = 'tmp-demo-token-check-revocation';
+      db.prepare('INSERT INTO sessions (token_hash, user_id, tenant_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)').run(
+        hashToken(rawDemoToken),
+        `${tmpDemoId}:u`,
+        tmpDemoId,
+        nowIso(),
+        '2099-01-01T00:00:00.000Z',
+      );
+
+      const loginBlocked = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: 'disabled-demo@orvex.test', password: 'DemoPass@1' },
+      });
+      assert.equal(loginBlocked.status, 403, 'Login for is_demo=1 tenant must be rejected when ORVEX_DEMO_MODE=false');
+
+      // Re-insert session and ensure attachSession invalidates it
+      db.prepare('INSERT INTO sessions (token_hash, user_id, tenant_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)').run(
+        hashToken(rawDemoToken),
+        `${tmpDemoId}:u`,
+        tmpDemoId,
+        nowIso(),
+        '2099-01-01T00:00:00.000Z',
+      );
+      const sessMe = await api('/api/auth/me', { token: rawDemoToken });
+      assert.equal(sessMe.data.user, null, 'Existing demo session must be rejected when ORVEX_DEMO_MODE=false');
+      const remainingSess = (db.prepare('SELECT COUNT(*) as c FROM sessions WHERE tenant_id = ?').get(tmpDemoId) as { c: number }).c;
+      assert.equal(remainingSess, 0, 'Demo sessions must be invalidated when ORVEX_DEMO_MODE=false');
+
+      // Clean temporary rows before enabling demo mode for subsequent demo workspace QA tests
+      db.prepare('DELETE FROM users WHERE tenant_id = ?').run(tmpDemoId);
+      db.prepare('DELETE FROM roles WHERE tenant_id = ?').run(tmpDemoId);
+      db.prepare('DELETE FROM accounts WHERE tenant_id = ?').run(tmpDemoId);
+      db.prepare('DELETE FROM branches WHERE tenant_id = ?').run(tmpDemoId);
+      db.prepare('DELETE FROM warehouses WHERE tenant_id = ?').run(tmpDemoId);
+      db.prepare('DELETE FROM tenants WHERE id = ?').run(tmpDemoId);
+
+      // Enable demo mode explicitly for the demo-workspace test sections below
+      process.env.ORVEX_DEMO_MODE = 'true';
+      ensureDemoSeed();
+    });
+
     // 1. Built-in Accounting QA + Financial Statements + Aging + ZATCA TLV
     await test('1. Accounting QA matrix, Trial Balance, Balance Sheet, Cash Flow, Aging & ZATCA TLV', () => {
       const qa = runAccountingQA();
@@ -108,9 +172,17 @@ async function main() {
       assert.ok(tlv.length > 20, 'ZATCA TLV Base64 string should be valid');
     });
 
-    // 2. Platform Admin Strict Financial Isolation
+    // 2. Platform Admin Strict Financial Isolation & Permanent demo-switch Block
     await test('2. Platform Admin financial isolation across all tenant financial endpoints', async () => {
-      const sw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'platform' } });
+      const blockedPlatSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'platform' } });
+      assert.equal(blockedPlatSw.status, 403, 'Platform role must NEVER be entered via demo-switch even in demo mode');
+      const blockedPlatEmailSw = await api('/api/auth/demo-switch', { method: 'POST', body: { email: 'platform@orvex.app' } });
+      assert.equal(blockedPlatEmailSw.status, 403, 'Platform email must NEVER be entered via demo-switch even in demo mode');
+
+      const sw = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: 'platform@orvex.app', password: 'Platform@1234' },
+      });
       assert.equal(sw.status, 200);
       const token = sw.data.token as string;
       assert.equal(sw.data.user.roleKey, 'platform');
@@ -521,35 +593,36 @@ async function main() {
       const tbTenantA = getTrialBalance(tenantAId);
       assert.equal(tbTenantA.balanced, true, 'Tenant A trial balance must remain balanced after backup restore');
 
-      // Forgot/Reset Password OTP Flow
+      // Forgot/Reset Password Disabled (no 123456 override, no codeForDemo)
       const forgot = await api('/api/auth/forgot-password', {
         method: 'POST',
         body: { email: branchASupervisorEmail },
       });
-      assert.equal(forgot.status, 200);
-      assert.ok(forgot.data.codeForDemo);
+      assert.equal(forgot.status, 503, 'forgot-password must return 503 when no mail service is wired');
+      assert.equal(forgot.data.codeForDemo, undefined, 'codeForDemo must never be returned');
+      assert.equal(forgot.data.error, 'استعادة كلمة المرور غير متاحة حالياً، تواصل مع مسؤول المنشأة');
 
       const reset = await api('/api/auth/reset-password', {
         method: 'POST',
         body: {
           email: branchASupervisorEmail,
-          code: forgot.data.codeForDemo,
+          code: '123456',
           newPassword: 'NewStrongPassword99!',
         },
       });
-      assert.equal(reset.status, 200);
+      assert.equal(reset.status, 503, 'reset-password with code 123456 must be rejected');
 
-      const badLogin = await api('/api/auth/login', {
+      const stillOldLogin = await api('/api/auth/login', {
         method: 'POST',
         body: { email: branchASupervisorEmail, password: 'Password123!' },
       });
-      assert.equal(badLogin.status, 401, 'Old password must fail after OTP reset');
+      assert.equal(stillOldLogin.status, 200, 'Old password must remain active after rejected 123456 reset');
 
-      const goodLogin = await api('/api/auth/login', {
+      const rejectedNewLogin = await api('/api/auth/login', {
         method: 'POST',
         body: { email: branchASupervisorEmail, password: 'NewStrongPassword99!' },
       });
-      assert.equal(goodLogin.status, 200, 'New password must succeed after OTP reset');
+      assert.equal(rejectedNewLogin.status, 401, 'New password from rejected reset must not work');
     });
 
     // 8. Phase 1 Safeguards: Settings subscription lock, goodsVariance custody & daily-close guard, purchase_return & unlinked voucher guard
@@ -756,10 +829,11 @@ async function main() {
       assert.equal(soloReg.data.user.roleKey, 'owner');
       assert.equal(soloReg.data.user.isIndependent, false);
 
-      // 10b. On Demo Owner, check test-accounts returns 6 canonical roles only
+      // 10b. On Demo Owner, check test-accounts returns 5 non-platform canonical roles only
       const testAccRes = await api('/api/auth/test-accounts');
       assert.equal(testAccRes.status, 200);
-      assert.equal(testAccRes.data.accounts.length, 6, 'Exactly 6 core role test accounts must be exposed');
+      assert.equal(testAccRes.data.accounts.length, 5, 'Exactly 5 non-platform role test accounts must be exposed');
+      assert.equal(testAccRes.data.accounts.some((a: any) => a.roleKey === 'platform'), false, 'platform role must never appear in test-accounts');
 
       const ownerSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'owner' } });
       const ownerToken = ownerSw.data.token as string;
@@ -832,7 +906,10 @@ async function main() {
       assert.equal(cashierMeReset.data.user.perms['ORV-037'], undefined);
 
       // 10e. Platform Admin: can list tenants metadata (no financials), suspend/activate subscriptions, blocked from tenant financials
-      const platSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'platform' } });
+      const platSw = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: 'platform@orvex.app', password: 'Platform@1234' },
+      });
       assert.equal(platSw.status, 200);
       const platToken = platSw.data.token as string;
 
@@ -1460,7 +1537,10 @@ async function main() {
       const stockRec = await api('/api/recurring', { token: stockToken });
       assert.equal(stockRec.status, 403, 'Stock role must be forbidden from recurring templates');
 
-      const platSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'platform' } });
+      const platSw = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: 'platform@orvex.app', password: 'Platform@1234' },
+      });
       assert.equal(platSw.status, 200);
       const platToken = platSw.data.token as string;
       assert.equal((await api('/api/recurring', { token: platToken })).status, 403);
@@ -2529,6 +2609,129 @@ async function main() {
         WHERE ABS(ROUND(debit, 2) - ROUND(credit, 2)) > 0.01
       `).all();
       assert.equal(unbalanced.length, 0, `Found unbalanced journal entries: ${JSON.stringify(unbalanced)}`);
+    });
+
+    // 24. Security Hardening: Closed Period Override Blocked (POST & sync/push + void), Demo Mode Off Verification
+    await test('24. Closed period rejects allowClosedOverride via /api/docs/post, /api/sync/push, and void; ORVEX_DEMO_MODE=false re-verified', async () => {
+      const reg = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'مختبر الإقفال الأمني',
+          email: `closed-sec-${Date.now()}@orvex.test`,
+          phone: `0599${String(Date.now()).slice(-6)}`,
+          password: 'Password123!',
+          accountType: 'company',
+          activityTemplate: 'distribution',
+          country: 'SA',
+          currency: 'SAR',
+          openingCash: 10000,
+        },
+      });
+      assert.equal(reg.status, 201);
+      const secToken = reg.data.token as string;
+
+      const curPeriod = todayIso().slice(0, 7);
+      const targetPeriod = '2025-02';
+      const targetDate = '2025-02-15';
+
+      // Post a document in 2025-02 before closing so we can also test void rejection after period close
+      const preExp = await api('/api/docs/post', {
+        method: 'POST',
+        token: secToken,
+        body: { kind: 'expense', source: 'cash', expenseItem: 'مصروف قبل الإقفال', amount: 100, date: targetDate },
+      });
+      assert.equal(preExp.status, 200);
+      const preExpId = preExp.data.doc.id as string;
+
+      // Close 2025-02
+      const closeRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: secToken,
+        body: { kind: 'period_close', period: targetPeriod, date: '2025-02-28', reason: 'إقفال أمني للاختبار' },
+      });
+      assert.equal(closeRes.status, 200);
+
+      // 1) POST /api/docs/post with allowClosedOverride: true must be rejected
+      const directOverride = await api('/api/docs/post', {
+        method: 'POST',
+        token: secToken,
+        body: {
+          kind: 'expense',
+          source: 'cash',
+          expenseItem: 'محاولة تجاوز إقفال مباشر',
+          amount: 250,
+          date: targetDate,
+          allowClosedOverride: true,
+        },
+      });
+      assert.equal(directOverride.status, 400, 'Closed period must reject POST /api/docs/post even with allowClosedOverride: true');
+
+      // 2) POST /api/sync/push with allowClosedOverride: true must conflict and NOT post
+      const syncOverride = await api('/api/sync/push', {
+        method: 'POST',
+        token: secToken,
+        body: {
+          ops: [
+            {
+              id: `sync-closed-${Date.now()}`,
+              endpoint: '/api/docs/post',
+              payload: {
+                kind: 'expense',
+                source: 'cash',
+                expenseItem: 'محاولة تجاوز إقفال بالمزامنة',
+                amount: 300,
+                date: targetDate,
+                allowClosedOverride: true,
+              },
+            },
+          ],
+        },
+      });
+      assert.equal(syncOverride.status, 200);
+      assert.equal(syncOverride.data.results[0]?.status, 'conflict', 'Sync push in closed period with allowClosedOverride must return conflict');
+
+      // 3) Voiding a posted document whose period is closed must be rejected
+      const voidBlocked = await api(`/api/docs/${preExpId}/void`, {
+        method: 'POST',
+        token: secToken,
+        body: { reason: 'محاولة إلغاء داخل فترة مغلقة' },
+      });
+      assert.equal(voidBlocked.status, 400, 'Voiding document in closed period must be rejected');
+
+      // Close current period too and confirm voiding an open-period doc when today is closed is also rejected
+      const todayExp = await api('/api/docs/post', {
+        method: 'POST',
+        token: secToken,
+        body: { kind: 'expense', source: 'cash', expenseItem: 'مصروف يومي', amount: 50, date: todayIso() },
+      });
+      assert.equal(todayExp.status, 200);
+      const todayClose = await api('/api/docs/post', {
+        method: 'POST',
+        token: secToken,
+        body: { kind: 'period_close', period: curPeriod, date: todayIso(), reason: 'إقفال الفترة الحالية' },
+      });
+      assert.equal(todayClose.status, 200);
+      const voidTodayBlocked = await api(`/api/docs/${todayExp.data.doc.id}/void`, {
+        method: 'POST',
+        token: secToken,
+        body: { reason: 'إلغاء مع إقفال فترة اليوم' },
+      });
+      assert.equal(voidTodayBlocked.status, 400, 'Voiding must be rejected when reversal date (today) period is closed');
+
+      // 4) Turn ORVEX_DEMO_MODE back to false and confirm demo login & demo-switch & active demo session are blocked
+      const activeDemoSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'owner' } });
+      assert.equal(activeDemoSw.status, 200);
+      const activeDemoTok = activeDemoSw.data.token as string;
+
+      process.env.ORVEX_DEMO_MODE = 'false';
+      assert.equal((await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'owner' } })).status, 403);
+      assert.equal((await api('/api/auth/test-accounts')).status, 403);
+      assert.equal(
+        (await api('/api/auth/login', { method: 'POST', body: { email: 'owner@orvex.app', password: 'Owner@1234' } })).status,
+        403,
+      );
+      const revokedMe = await api('/api/auth/me', { token: activeDemoTok });
+      assert.equal(revokedMe.data.user, null, 'Active demo session must be invalidated immediately when ORVEX_DEMO_MODE=false');
     });
 
     console.log(`\nALL TESTS PASSED (${passed}/${passed})`);

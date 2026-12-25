@@ -285,6 +285,10 @@ const API_WRITE_PERMS: PermissionMap = {
   'ORV-130': ['view', 'add', 'post'],
 };
 
+export function isDemoModeEnabled(): boolean {
+  return String(process.env.ORVEX_DEMO_MODE || 'false').trim().toLowerCase() === 'true';
+}
+
 export function buildApiKeySession(rawKey: string): { user: UserSession; scopes: Set<string> } | null {
   const row = db
     .prepare('SELECT id, tenant_id, name, scopes, active FROM apikeys WHERE key_hash = ? AND active = 1')
@@ -297,6 +301,7 @@ export function buildApiKeySession(rawKey: string): { user: UserSession; scopes:
     | { id: string; is_demo: number }
     | undefined;
   if (!tenant) return null;
+  if (tenant.is_demo && !isDemoModeEnabled()) return null;
 
   const scopes = new Set(
     String(row.scopes || 'read')

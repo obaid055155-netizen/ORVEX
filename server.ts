@@ -32,6 +32,7 @@ import {
   getUserWarehouseScopeIds,
   hashToken,
   isBranchScopedRole,
+  isDemoModeEnabled,
   isFieldRepUser,
   parseAllowedWarehouses,
   resolveEffectivePerms,
@@ -53,8 +54,16 @@ import { buildOrvexProjectZip } from './server/zip.js';
 import { ARAB_COUNTRIES, CORE_ROLE_KEYS, INDEPENDENT_SALES_PERMS } from './src/shared/catalog.js';
 import type { PermissionAction, PermissionMap, RoleKey, TargetMetric, TargetPeriod, TargetReturnPolicy, TargetScope, UserSession } from './src/shared/types.js';
 
+export function revokeDemoSessions(): void {
+  db.prepare('DELETE FROM sessions WHERE tenant_id IN (SELECT id FROM tenants WHERE is_demo = 1)').run();
+}
+
 initSchema();
-ensureDemoSeed();
+if (isDemoModeEnabled()) {
+  ensureDemoSeed();
+} else {
+  revokeDemoSessions();
+}
 
 export const app = express();
 app.disable('x-powered-by');
@@ -158,6 +167,12 @@ function attachSession(req: AuthRequest, _res: Response, next: NextFunction): vo
           }
         | undefined;
       if (u) {
+        const tenantRow = db.prepare('SELECT is_demo FROM tenants WHERE id = ?').get(u.tenant_id) as { is_demo: number } | undefined;
+        if (tenantRow?.is_demo && !isDemoModeEnabled()) {
+          db.prepare('DELETE FROM sessions WHERE tenant_id = ?').run(u.tenant_id);
+          next();
+          return;
+        }
         const settingsCheck = getTenantSettings(u.tenant_id);
         if (settingsCheck.operationMode === 'solo' && u.role_key !== 'owner' && u.role_key !== 'platform') {
           next();
@@ -166,7 +181,6 @@ function attachSession(req: AuthRequest, _res: Response, next: NextFunction): vo
         const r = db.prepare('SELECT name_ar, perms_json FROM roles WHERE id = ? AND tenant_id = ?').get(u.role_id, u.tenant_id) as
           | { name_ar: string; perms_json: string }
           | undefined;
-        const tenantRow = db.prepare('SELECT is_demo FROM tenants WHERE id = ?').get(u.tenant_id) as { is_demo: number } | undefined;
         const { perms, hasCustomPerms } = resolveEffectivePerms(u.role_key, r?.perms_json, u.perms_json);
         req.sessionUser = {
           id: u.id,
@@ -307,27 +321,32 @@ function setSessionCookie(res: Response, rawToken: string): void {
 
 // ==================== AUTH & ONBOARDING ====================
 app.get('/api/auth/test-accounts', (_req: Request, res: Response) => {
-  // Strictly expose ONLY accounts verified to belong to demo workspaces (is_demo = 1)
+  if (!isDemoModeEnabled()) {
+    res.status(403).json({ error: 'حسابات المعاينة التجريبية معطّلة.' });
+    return;
+  }
+  // Strictly expose ONLY non-platform accounts verified to belong to demo workspaces (is_demo = 1)
   const demoEmails = new Set(
     (
       db
-        .prepare('SELECT lower(u.email) as email FROM users u JOIN tenants t ON t.id = u.tenant_id WHERE t.is_demo = 1 AND u.active = 1')
+        .prepare("SELECT lower(u.email) as email FROM users u JOIN tenants t ON t.id = u.tenant_id WHERE t.is_demo = 1 AND u.active = 1 AND u.role_key != 'platform'")
         .all() as Array<{ email: string }>
     ).map((r) => r.email),
   );
-  res.json({ accounts: TEST_ACCOUNTS.filter((a) => demoEmails.has(a.email.toLowerCase())) });
+  res.json({ accounts: TEST_ACCOUNTS.filter((a) => a.roleKey !== 'platform' && demoEmails.has(a.email.toLowerCase())) });
 });
 
 app.get('/api/auth/me', (req: AuthRequest, res: Response) => {
+  const demoMode = isDemoModeEnabled();
   if (!req.sessionUser) {
-    res.json({ user: null });
+    res.json({ user: null, demoMode });
     return;
   }
   const settings = getTenantSettings(req.sessionUser.tenantId);
   const postedCount = (
     db.prepare("SELECT COUNT(*) as c FROM docs WHERE tenant_id = ? AND status = 'posted'").get(req.sessionUser.tenantId) as { c: number }
   ).c;
-  res.json({ user: req.sessionUser, settings, postedCount });
+  res.json({ user: req.sessionUser, settings, postedCount, demoMode });
 });
 
 app.post('/api/auth/login', (req: Request, res: Response) => {
@@ -356,6 +375,12 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
     | undefined;
   if (!user || !user.active || !verifyPassword(password, user.pass_hash)) {
     res.status(401).json({ error: 'بيانات الدخول غير صحيحة أو الحساب معطل.' });
+    return;
+  }
+  const loginTenantRow = db.prepare('SELECT is_demo FROM tenants WHERE id = ?').get(user.tenant_id) as { is_demo: number } | undefined;
+  if (loginTenantRow?.is_demo && !isDemoModeEnabled()) {
+    db.prepare('DELETE FROM sessions WHERE tenant_id = ?').run(user.tenant_id);
+    res.status(403).json({ error: 'تسجيل الدخول للحسابات التجريبية معطّل حالياً.' });
     return;
   }
   const loginSettings = getTenantSettings(user.tenant_id);
@@ -407,14 +432,22 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
 });
 
 app.post('/api/auth/demo-switch', (req: AuthRequest, res: Response) => {
+  if (!isDemoModeEnabled()) {
+    res.status(403).json({ error: 'الوضع التجريبي معطّل.' });
+    return;
+  }
   // Real tenant sessions (is_demo = 0) cannot bypass authentication or switch roles directly
   if (req.sessionUser && !req.sessionUser.isDemo) {
     res.status(403).json({ error: 'التبديل المباشر خاص ببيئة المعاينة التجريبية فقط، ولا يُسمح بتجاوز صلاحيات الحسابات الحقيقية.' });
     return;
   }
   const { roleKey, email } = req.body as { roleKey?: RoleKey; email?: string };
+  if (roleKey === 'platform' || email?.trim().toLowerCase() === 'platform@orvex.app') {
+    res.status(403).json({ error: 'ممنوع الدخول إلى دور مسؤول المنصة عبر التبديل التجريبي.' });
+    return;
+  }
   const targetMeta = TEST_ACCOUNTS.find((a) => (email ? a.email.toLowerCase() === email.trim().toLowerCase() : a.roleKey === roleKey));
-  if (!targetMeta) {
+  if (!targetMeta || targetMeta.roleKey === 'platform') {
     res.status(403).json({ error: 'الدخول المباشر متاح فقط لأدوار المعاينة التجريبية المعتمدة.' });
     return;
   }
@@ -437,12 +470,12 @@ app.post('/api/auth/demo-switch', (req: AuthRequest, res: Response) => {
         is_independent?: number;
       }
     | undefined;
-  if (!user) {
+  if (!user || user.role_key === 'platform') {
     res.status(403).json({ error: 'حساب المعاينة التجريبي غير متاح.' });
     return;
   }
   const demoSettings = getTenantSettings(user.tenant_id);
-  if (demoSettings.operationMode === 'solo' && user.role_key !== 'owner' && user.role_key !== 'platform') {
+  if (demoSettings.operationMode === 'solo' && user.role_key !== 'owner') {
     res.status(403).json({ error: 'التطبيق يعمل حالياً بنمط المستخدم الواحد (المالك فقط). لا يمكن التبديل إلى حساب عامل.' });
     return;
   }
@@ -631,6 +664,10 @@ app.post('/api/auth/change-password', requireAuth, (req: AuthRequest, res: Respo
 });
 
 app.post('/api/auth/reset-demo', requireAuth, forbidPlatformFinancial, requirePerm('ORV-110', 'edit'), (req: AuthRequest, res: Response) => {
+  if (!isDemoModeEnabled()) {
+    res.status(403).json({ error: 'الوضع التجريبي معطّل.' });
+    return;
+  }
   const u = req.sessionUser!;
   if (!u.isDemo) {
     res.status(403).json({ error: 'إعادة ضبط البيانات التجريبية متاحة فقط داخل مساحة المعاينة التجريبية.' });
@@ -698,75 +735,20 @@ app.post('/api/auth/reset-demo', requireAuth, forbidPlatformFinancial, requirePe
   res.json({ ok: true, token: rawToken, user: sessionUser, settings });
 });
 
-app.post('/api/auth/forgot-password', (req: Request, res: Response) => {
-  const { email } = req.body as { email?: string };
-  if (!email || !email.includes('@')) {
-    res.status(400).json({ error: 'يرجى إدخال بريد إلكتروني صحيح.' });
-    return;
-  }
-  const cleanEmail = email.trim().toLowerCase();
-  const user = db.prepare('SELECT id, name FROM users WHERE lower(email) = ?').get(cleanEmail) as { id: string; name: string } | undefined;
-  if (!user) {
-    res.json({ ok: true, message: 'إذا كان البريد مسجلاً، فسيتم إرسال رمز التحقق.', codeForDemo: '123456' });
-    return;
-  }
-
-  const code = String(Math.floor(100000 + Math.random() * 900000));
-  const codeHash = hashToken(code);
-  const expiresAt = Date.now() + 15 * 60 * 1000;
-
-  db.prepare(`
-    INSERT INTO password_resets (id, email, code_hash, expires_at, used, created_at)
-    VALUES (?, ?, ?, ?, 0, ?)
-  `).run(uid(), cleanEmail, codeHash, expiresAt, Date.now());
-
-  res.json({
-    ok: true,
-    message: 'تم إرسال رمز التحقق بنجاح.',
-    codeForDemo: code,
+app.post('/api/auth/forgot-password', (_req: Request, res: Response) => {
+  res.status(503).json({
+    ok: false,
+    error: 'استعادة كلمة المرور غير متاحة حالياً، تواصل مع مسؤول المنشأة',
+    message: 'استعادة كلمة المرور غير متاحة حالياً، تواصل مع مسؤول المنشأة',
   });
 });
 
-app.post('/api/auth/reset-password', (req: Request, res: Response) => {
-  const { email, code, newPassword } = req.body as { email?: string; code?: string; newPassword?: string };
-  if (!email || !code || !newPassword || newPassword.length < 6) {
-    res.status(400).json({ error: 'جميع الحقول مطلوبة، وكلمة المرور يجب أن لا تقل عن 6 أحرف.' });
-    return;
-  }
-  const cleanEmail = email.trim().toLowerCase();
-  const codeHash = hashToken(code.trim());
-
-  const resetRow = db.prepare(`
-    SELECT id, expires_at, used
-    FROM password_resets
-    WHERE email = ? AND code_hash = ? AND used = 0
-    ORDER BY created_at DESC LIMIT 1
-  `).get(cleanEmail, codeHash) as { id: string; expires_at: number; used: number } | undefined;
-
-  const isDemoOverride = code.trim() === '123456';
-  if (!resetRow && !isDemoOverride) {
-    res.status(400).json({ error: 'رمز التحقق غير صحيح أو انتهت صلاحيته.' });
-    return;
-  }
-
-  if (resetRow && Date.now() > resetRow.expires_at) {
-    res.status(400).json({ error: 'انتهت صلاحية رمز التحقق. يرجى طلب رمز جديد.' });
-    return;
-  }
-
-  const user = db.prepare('SELECT id, tenant_id FROM users WHERE lower(email) = ?').get(cleanEmail) as { id: string; tenant_id: string } | undefined;
-  if (!user) {
-    res.status(404).json({ error: 'المستخدم غير موجود.' });
-    return;
-  }
-
-  db.prepare('UPDATE users SET pass_hash = ? WHERE id = ?').run(hashPassword(newPassword), user.id);
-  if (resetRow) {
-    db.prepare('UPDATE password_resets SET used = 1 WHERE id = ?').run(resetRow.id);
-  }
-
-  writeAudit(user.tenant_id, 'password_reset', 'users', user.id, null, { email: cleanEmail }, { id: user.id, name: 'System', tenantId: user.tenant_id } as any, 'استعادة كلمة المرور عبر رمز OTP');
-  res.json({ ok: true, message: 'تم إعادة تعيين كلمة المرور بنجاح. يمكنك الآن تسجيل الدخول بكلمة المرور الجديدة.' });
+app.post('/api/auth/reset-password', (_req: Request, res: Response) => {
+  res.status(503).json({
+    ok: false,
+    error: 'استعادة كلمة المرور غير متاحة حالياً، تواصل مع مسؤول المنشأة',
+    message: 'استعادة كلمة المرور غير متاحة حالياً، تواصل مع مسؤول المنشأة',
+  });
 });
 
 // ==================== DASHBOARD & BOOTSTRAP ====================
@@ -1345,10 +1327,11 @@ app.post('/api/docs/post', requireAuth, forbidPlatformFinancial, requireActiveSu
     return;
   }
 
+  const { allowClosedOverride: _ignoredOverride, ...safeBody } = body;
   const normalizedPayload = {
-    ...body,
+    ...safeBody,
     branchId: resolvedBranchId,
-    repId: isFieldRepUser(u) ? u.repId || (body.repId as string) : (body.repId as string),
+    repId: isFieldRepUser(u) ? u.repId || (safeBody.repId as string) : (safeBody.repId as string),
   };
 
   // Maker-checker check for company reps on custody delivery / stocktake
@@ -3935,10 +3918,11 @@ app.post('/api/sync/push', requireAuth, forbidPlatformFinancial, requireActiveSu
             }
           }
         }
+        const { allowClosedOverride: _ignoredSyncOverride, ...safeSyncPayload } = op.payload || {};
         const payload = {
-          ...op.payload,
+          ...safeSyncPayload,
           branchId,
-          repId: isFieldRepUser(u) ? u.repId || (op.payload.repId as string) : (op.payload.repId as string),
+          repId: isFieldRepUser(u) ? u.repId || (safeSyncPayload.repId as string) : (safeSyncPayload.repId as string),
         };
         postDocumentTx(u.tenantId, u, payload as never, op.id);
       } else if (op.endpoint === '/api/docs/draft') {

@@ -59,6 +59,7 @@ export default function App() {
   const [booting, setBooting] = useState(true);
   const [user, setUser] = useState<UserSession | null>(null);
   const [settings, setSettings] = useState<TenantSettings | null>(null);
+  const [demoMode, setDemoMode] = useState(false);
   const [authScreen, setAuthScreen] = useState<'ORV-001' | 'ORV-002' | 'ORV-003' | 'ORV-005' | 'ORV-006'>('ORV-001');
   const [screen, setScreen] = useState<string>(() => readScreenFromUrl());
   const [screenParam, setScreenParam] = useState<Record<string, string> | null>(null);
@@ -459,8 +460,10 @@ export default function App() {
     let active = true;
     (async () => {
       try {
-        const res = await apiFetch<{ user: UserSession | null; settings?: TenantSettings }>('/api/auth/me');
+        const res = await apiFetch<{ user: UserSession | null; settings?: TenantSettings; demoMode?: boolean }>('/api/auth/me');
         if (!active) return;
+        const isDemoEnabled = Boolean(res.demoMode);
+        setDemoMode(isDemoEnabled);
         if (res.user) {
           lastAuthCheckRef.current = Date.now();
           setUser(res.user);
@@ -473,7 +476,7 @@ export default function App() {
         } catch {
           loggedOut = false;
         }
-        if (!loggedOut) {
+        if (isDemoEnabled && !loggedOut) {
           const demo = await apiFetch<{ token: string; user: UserSession; settings: TenantSettings }>('/api/auth/demo-switch', {
             method: 'POST',
             body: JSON.stringify({ roleKey: 'owner' }),
@@ -700,6 +703,7 @@ export default function App() {
         setAuthScreen={setAuthScreen}
         dark={dark}
         setDark={setDark}
+        demoMode={demoMode}
         onAuthenticated={(u, s) => {
           try {
             window.sessionStorage.removeItem('orvex_logged_out');
@@ -720,6 +724,7 @@ export default function App() {
   const ctx: AppCtx = {
     user,
     settings,
+    demoMode,
     lang,
     dark,
     themeMode,

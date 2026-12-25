@@ -4298,7 +4298,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               </button>
             </div>
 
-            {ctx.user.isDemo && canEditAppPrefs && (
+            {ctx.user.isDemo && Boolean(ctx.demoMode) && canEditAppPrefs && (
               <div className="pt-3 border-t border-[var(--border)] space-y-2">
                 <div className="font-bold text-sm text-[var(--expense)]">إعادة ضبط البيئة التجريبية</div>
                 <p className="text-xs text-[var(--text-muted)]">
@@ -5533,7 +5533,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   <Download className="w-4 h-4" />
                   <span>تنزيل نسخة احتياطية محلية (JSON)</span>
                 </button>
-                {ctx.user.isDemo && canEditSettings && (
+                {ctx.user.isDemo && Boolean(ctx.demoMode) && canEditSettings && (
                   <button
                     type="button"
                     onClick={() => setResetDemoConfirmOpen(true)}
@@ -5736,7 +5736,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   </div>
                 )}
 
-                {ctx.user.isDemo && canEditSettings && (
+                {ctx.user.isDemo && Boolean(ctx.demoMode) && canEditSettings && (
                   <div className="pt-3 border-t border-[var(--border)]">
                     <button
                       type="button"

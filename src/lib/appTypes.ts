@@ -208,6 +208,7 @@ export type ThemeMode = 'light' | 'dark' | 'auto';
 export interface AppCtx {
   user: UserSession;
   settings: TenantSettings;
+  demoMode?: boolean;
   lang: Lang;
   dark: boolean;
   themeMode: ThemeMode;

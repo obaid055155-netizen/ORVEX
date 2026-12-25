@@ -1,4 +1,5 @@
 import { postDocumentTx, saveDraftTx } from './accounting.js';
+import { isDemoModeEnabled } from './authPolicy.js';
 import { db, hashPassword, nowIso, seedTenantCore, todayIso, uid } from './db.js';
 import { resolvePeriodBounds } from './targets.js';
 import { DEFAULT_ROLE_PERMS, INDEPENDENT_SALES_PERMS, ROLE_CATALOG } from '../src/shared/catalog.js';
@@ -24,6 +25,7 @@ export const TEST_ACCOUNTS: DemoAccountInfo[] = [
 ];
 
 export function ensureDemoSeed(): void {
+  if (!isDemoModeEnabled()) return;
   const demoTenant = 'demo-co';
   const soloTenant = 'solo-rep';
 
@@ -572,6 +574,9 @@ export function ensureDemoSeed(): void {
 }
 
 export function resetDemoWorkspace(): void {
+  if (!isDemoModeEnabled()) {
+    throw new Error('الوضع التجريبي معطّل.');
+  }
   const demoTenants = ['demo-co', 'solo-rep'];
   const tablesWithTenant = [
     'version_snapshots',
