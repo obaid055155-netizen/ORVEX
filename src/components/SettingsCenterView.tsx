@@ -66,37 +66,24 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
   const [sLogoSize, setSLogoSize] = useState<'original' | 'small' | 'medium' | 'large'>(ctx.settings.logoSize || 'original');
   const [sStampDataUrl, setSStampDataUrl] = useState(ctx.settings.stampDataUrl || '');
 
-  // Toggles for Tab 1 (All Settings)
+  // Toggles for Tab 1 (All Settings — only live, wired controls are rendered; DB keys for hidden settings remain untouched)
   const [sWarnLowStock, setSWarnLowStock] = useState(ctx.settings.warnLowStock ?? true);
-  const [sBlockOutOfStock, setSBlockOutOfStock] = useState(Boolean(ctx.settings.blockOutOfStock));
-  const [sAllowDuplicateLines, setSAllowDuplicateLines] = useState(ctx.settings.allowDuplicateLines ?? true);
+  const [sAllowNegStock, setSAllowNegStock] = useState(Boolean(ctx.settings.allowNegativeStock));
+  const [sAllowDuplicateLines, setSAllowDuplicateLines] = useState(Boolean(ctx.settings.allowDuplicateLines));
   const [sAllowAdvanceCredit, setSAllowAdvanceCredit] = useState(Boolean(ctx.settings.allowAdvanceCredit));
   const [sHidePriceOnSale, setSHidePriceOnSale] = useState(Boolean(ctx.settings.hidePriceOnSale));
-  const [sItemImageThumbSize, setSItemImageThumbSize] = useState<32 | 48 | 64>(ctx.settings.itemImageThumbSize || 32);
-  const [sProductGridColumns, setSProductGridColumns] = useState<2 | 3 | 4>(ctx.settings.productGridColumns || 3);
-  const [sShowCurrencyConverter, setSShowCurrencyConverter] = useState(Boolean(ctx.settings.showCurrencyConverterOnPay));
   const [sExpiryAlertMonths, setSExpiryAlertMonths] = useState<number>(ctx.settings.expiryAlertMonths ?? 3);
   const [sMinStockAlertQty, setSMinStockAlertQty] = useState<number>(ctx.settings.minStockAlertQty ?? 5);
-  const [sShowHelpMessages, setSShowHelpMessages] = useState(ctx.settings.showHelpMessages ?? true);
   const [sMuteSounds, setSMuteSounds] = useState(Boolean(ctx.settings.muteSounds));
 
-  // Toggles for Tab 2 (Sales Settings)
+  // Toggles for Tab 2 (Sales Settings — only live, wired controls are rendered)
   const [sLockPriceOnSale, setSLockPriceOnSale] = useState(Boolean(ctx.settings.lockPriceOnSale));
   const [sShowCostOnSale, setSShowCostOnSale] = useState(Boolean(ctx.settings.showCostOnSale));
   const [sPreventBelowCost, setSPreventBelowCost] = useState(Boolean(ctx.settings.preventBelowCost));
-  const [sShowDateOnSale, setSShowDateOnSale] = useState(ctx.settings.showDateOnSale ?? true);
+  const [sShowDateOnSale, setSShowDateOnSale] = useState(Boolean(ctx.settings.showDateOnSale));
   const [sShowInvoiceNoOnSale, setSShowInvoiceNoOnSale] = useState(ctx.settings.showInvoiceNoOnSale ?? true);
   const [sAutoFillPaidAmount, setSAutoFillPaidAmount] = useState(ctx.settings.autoFillPaidAmount ?? true);
-  const [sAllowCreditTopUp, setSAllowCreditTopUp] = useState(Boolean(ctx.settings.allowCreditTopUpFromInvoice));
-  const [sShowStockInSearch, setSShowStockInSearch] = useState(ctx.settings.showStockInSearch ?? true);
-  const [sOnlyInStockInSearch, setSOnlyInStockInSearch] = useState(Boolean(ctx.settings.onlyInStockInSearch));
-  const [sFastSaleEnabled, setSFastSaleEnabled] = useState(Boolean(ctx.settings.fastSaleEnabled));
-  const [sAdjustTotalAffectsQty, setSAdjustTotalAffectsQty] = useState(Boolean(ctx.settings.adjustTotalAffectsQty));
   const [sShowProfitBeforeSave, setSShowProfitBeforeSave] = useState(ctx.settings.showProfitBeforeSave ?? true);
-  const [sOpenStockVouchers, setSOpenStockVouchers] = useState(Boolean(ctx.settings.openStockVouchers));
-  const [sAutoUpdateSmallerBuy, setSAutoUpdateSmallerBuy] = useState(ctx.settings.autoUpdateSmallerUnitsBuy ?? true);
-  const [sAutoUpdateSmallerSale, setSAutoUpdateSmallerSale] = useState(ctx.settings.autoUpdateSmallerUnitsSale ?? true);
-  const [sShowItemImageOnSale, setSShowItemImageOnSale] = useState(Boolean(ctx.settings.showItemImageOnSale));
 
   // Sync state if settings refresh
   useEffect(() => {
@@ -117,34 +104,21 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
     setSStampDataUrl(ctx.settings.stampDataUrl || '');
 
     setSWarnLowStock(ctx.settings.warnLowStock ?? true);
-    setSBlockOutOfStock(Boolean(ctx.settings.blockOutOfStock));
-    setSAllowDuplicateLines(ctx.settings.allowDuplicateLines ?? true);
+    setSAllowNegStock(Boolean(ctx.settings.allowNegativeStock));
+    setSAllowDuplicateLines(Boolean(ctx.settings.allowDuplicateLines));
     setSAllowAdvanceCredit(Boolean(ctx.settings.allowAdvanceCredit));
     setSHidePriceOnSale(Boolean(ctx.settings.hidePriceOnSale));
-    setSItemImageThumbSize(ctx.settings.itemImageThumbSize || 32);
-    setSProductGridColumns(ctx.settings.productGridColumns || 3);
-    setSShowCurrencyConverter(Boolean(ctx.settings.showCurrencyConverterOnPay));
     setSExpiryAlertMonths(ctx.settings.expiryAlertMonths ?? 3);
     setSMinStockAlertQty(ctx.settings.minStockAlertQty ?? 5);
-    setSShowHelpMessages(ctx.settings.showHelpMessages ?? true);
     setSMuteSounds(Boolean(ctx.settings.muteSounds));
 
     setSLockPriceOnSale(Boolean(ctx.settings.lockPriceOnSale));
     setSShowCostOnSale(Boolean(ctx.settings.showCostOnSale));
     setSPreventBelowCost(Boolean(ctx.settings.preventBelowCost));
-    setSShowDateOnSale(ctx.settings.showDateOnSale ?? true);
+    setSShowDateOnSale(Boolean(ctx.settings.showDateOnSale));
     setSShowInvoiceNoOnSale(ctx.settings.showInvoiceNoOnSale ?? true);
     setSAutoFillPaidAmount(ctx.settings.autoFillPaidAmount ?? true);
-    setSAllowCreditTopUp(Boolean(ctx.settings.allowCreditTopUpFromInvoice));
-    setSShowStockInSearch(ctx.settings.showStockInSearch ?? true);
-    setSOnlyInStockInSearch(Boolean(ctx.settings.onlyInStockInSearch));
-    setSFastSaleEnabled(Boolean(ctx.settings.fastSaleEnabled));
-    setSAdjustTotalAffectsQty(Boolean(ctx.settings.adjustTotalAffectsQty));
     setSShowProfitBeforeSave(ctx.settings.showProfitBeforeSave ?? true);
-    setSOpenStockVouchers(Boolean(ctx.settings.openStockVouchers));
-    setSAutoUpdateSmallerBuy(ctx.settings.autoUpdateSmallerUnitsBuy ?? true);
-    setSAutoUpdateSmallerSale(ctx.settings.autoUpdateSmallerUnitsSale ?? true);
-    setSShowItemImageOnSale(Boolean(ctx.settings.showItemImageOnSale));
   }, [ctx.settings]);
 
   const handleSaveAll = async () => {
@@ -177,17 +151,12 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
         logoSize: sLogoSize,
         stampDataUrl: sStampDataUrl,
         warnLowStock: sWarnLowStock,
-        blockOutOfStock: sBlockOutOfStock,
-        allowNegativeStock: !sBlockOutOfStock,
+        allowNegativeStock: sAllowNegStock,
         allowDuplicateLines: sAllowDuplicateLines,
         allowAdvanceCredit: sAllowAdvanceCredit,
         hidePriceOnSale: sHidePriceOnSale,
-        itemImageThumbSize: sItemImageThumbSize,
-        productGridColumns: sProductGridColumns,
-        showCurrencyConverterOnPay: sShowCurrencyConverter,
         expiryAlertMonths: sExpiryAlertMonths,
         minStockAlertQty: sMinStockAlertQty,
-        showHelpMessages: sShowHelpMessages,
         muteSounds: sMuteSounds,
         lockPriceOnSale: sLockPriceOnSale,
         showCostOnSale: sShowCostOnSale,
@@ -195,16 +164,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
         showDateOnSale: sShowDateOnSale,
         showInvoiceNoOnSale: sShowInvoiceNoOnSale,
         autoFillPaidAmount: sAutoFillPaidAmount,
-        allowCreditTopUpFromInvoice: sAllowCreditTopUp,
-        showStockInSearch: sShowStockInSearch,
-        onlyInStockInSearch: sOnlyInStockInSearch,
-        fastSaleEnabled: sFastSaleEnabled,
-        adjustTotalAffectsQty: sAdjustTotalAffectsQty,
         showProfitBeforeSave: sShowProfitBeforeSave,
-        openStockVouchers: sOpenStockVouchers,
-        autoUpdateSmallerUnitsBuy: sAutoUpdateSmallerBuy,
-        autoUpdateSmallerUnitsSale: sAutoUpdateSmallerSale,
-        showItemImageOnSale: sShowItemImageOnSale,
       };
 
       await apiFetch('/api/settings', {
@@ -657,7 +617,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
               <div className="min-w-0">
                 <div className="text-[15px] font-extrabold text-[var(--text)]">قواعد المخزون وعرض المنتجات</div>
                 <div className="text-[12.5px] font-medium text-[var(--text-muted)] truncate">
-                  تنبيه نفاد عند {sMinStockAlertQty} · {sProductGridColumns} أعمدة · {sAllowAdvanceCredit ? 'الآجل مسموح' : 'نقدي فقط'}
+                  تنبيه نفاد عند {sMinStockAlertQty} · {sAllowAdvanceCredit ? 'الآجل مسموح' : 'نقدي فقط'}
                 </div>
               </div>
             </div>
@@ -675,14 +635,22 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 px-4 py-3">
-                <span>منع البيع في حال نفاذ المخزون</span>
-                <ToggleSwitch
-                  disabled={!canEditSettings}
-                  checked={sBlockOutOfStock}
-                  onChange={setSBlockOutOfStock}
-                  ariaLabel="منع البيع في حال نفاذ المخزون"
-                />
+              <div className="px-4 py-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-3">
+                  <span>السماح بالبيع مع رصيد مخزني سالب</span>
+                  <ToggleSwitch
+                    disabled={!canEditSettings}
+                    checked={sAllowNegStock}
+                    onChange={setSAllowNegStock}
+                    ariaLabel="السماح بالبيع مع رصيد مخزني سالب"
+                  />
+                </div>
+                {ctx.settings.blockOutOfStock !== undefined &&
+                  ctx.settings.blockOutOfStock === Boolean(ctx.settings.allowNegativeStock) && (
+                    <div className="text-[11.5px] font-medium text-[var(--wa)]">
+                      ملاحظة: هناك تعارض محفوظ مسبقاً مع القيمة القديمة (blockOutOfStock)، والنظام يعتمد حالياً على (allowNegativeStock) دون تغيير تلقائي حتى تحفظ التعديل.
+                    </div>
+                  )}
               </div>
 
               <div className="flex items-center justify-between gap-3 px-4 py-3">
@@ -706,7 +674,10 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
               </div>
 
               <div className="flex items-center justify-between gap-3 px-4 py-3">
-                <span>عدم السماح بعرض السعر</span>
+                <div className="min-w-0">
+                  <div>عدم السماح بعرض السعر</div>
+                  <div className="text-[11px] font-normal text-[var(--text-muted)]">إخفاء عرض فقط في الواجهة وليس صلاحية أمنية على الخادم</div>
+                </div>
                 <ToggleSwitch
                   disabled={!canEditSettings}
                   checked={sHidePriceOnSale}
@@ -716,55 +687,18 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
               </div>
 
               <div className="flex items-center justify-between gap-2 px-4 py-3">
-                <div className="flex items-center gap-2.5 flex-1 min-w-0">
-                  <ToggleSwitch
-                    disabled={!canEditSettings}
-                    checked={sShowCurrencyConverter}
-                    onChange={setSShowCurrencyConverter}
-                    ariaLabel="اظهار محول العملات اثناء الدفع"
-                  />
-                  <span>اظهار محول العملات اثناء الدفع</span>
-                </div>
+                <span className="text-[var(--text)]">العملات وأسعار الصرف</span>
                 <button
                   type="button"
                   onClick={() => ctx.go('ORV-113')}
                   className={`${btnSecondary} min-h-[40px] px-3 text-[13px] shrink-0`}
                 >
-                  اضافه عمله
+                  إدارة العملات
                 </button>
               </div>
             </div>
 
             <div className="px-4 py-3 border-t border-[var(--border)] space-y-3 text-[13.5px]">
-              <div className="grid grid-cols-2 gap-2.5">
-                <label className="space-y-1">
-                  <span className="font-semibold text-[var(--text-muted)]">حجم صورة المنتج</span>
-                  <select
-                    disabled={!canEditSettings}
-                    value={sItemImageThumbSize}
-                    onChange={(e) => setSItemImageThumbSize(Number(e.target.value) as 32 | 48 | 64)}
-                    className={inputCls}
-                  >
-                    <option value={32}>32 بكسل</option>
-                    <option value={48}>48 بكسل</option>
-                    <option value={64}>64 بكسل</option>
-                  </select>
-                </label>
-
-                <label className="space-y-1">
-                  <span className="font-semibold text-[var(--text-muted)]">أعمدة عرض المنتجات</span>
-                  <select
-                    disabled={!canEditSettings}
-                    value={sProductGridColumns}
-                    onChange={(e) => setSProductGridColumns(Number(e.target.value) as 2 | 3 | 4)}
-                    className={inputCls}
-                  >
-                    <option value={2}>عمودان (2)</option>
-                    <option value={3}>3 أعمدة</option>
-                    <option value={4}>4 أعمدة</option>
-                  </select>
-                </label>
-              </div>
 
               <div className="grid grid-cols-2 gap-2.5">
                 <label className="space-y-1">
@@ -824,16 +758,6 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
             {openSection === 'maintenance' && (
             <div className="border-t border-[var(--border)]">
             <div className="divide-y divide-[var(--border)] text-[14px] font-semibold">
-              <div className="flex items-center justify-between gap-3 px-4 py-3">
-                <span>اظهار رسائل المساعدة والإرشادات</span>
-                <ToggleSwitch
-                  disabled={!canEditSettings}
-                  checked={sShowHelpMessages}
-                  onChange={setSShowHelpMessages}
-                  ariaLabel="اظهار رسائل المساعدة والإرشادات"
-                />
-              </div>
-
               <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span>اغلاق الاصوات (كتم التنبيهات الصوتية)</span>
                 <ToggleSwitch
@@ -940,7 +864,10 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
 
             <div className={`${listGroupCls} text-[14px] font-semibold`}>
               <div className="flex items-center justify-between gap-3 px-4 py-3">
-                <span className="text-[var(--text)]">عدم السماح بعرض السعر</span>
+                <div className="min-w-0">
+                  <div className="text-[var(--text)]">عدم السماح بعرض السعر</div>
+                  <div className="text-[11px] font-normal text-[var(--text-muted)]">إخفاء عرض فقط في الواجهة وليس صلاحية أمنية على الخادم</div>
+                </div>
                 <ToggleSwitch
                   disabled={!canEditSettings}
                   checked={sHidePriceOnSale}
@@ -1032,156 +959,15 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 px-4 py-3">
-                <span className="text-[var(--text)]">السماح بالاضافه للرصيد من شاشه المبيعات والمشتريات</span>
-                <ToggleSwitch
-                  disabled={!canEditSettings}
-                  checked={sAllowCreditTopUp}
-                  onChange={setSAllowCreditTopUp}
-                  ariaLabel="السماح بالاضافه للرصيد من شاشه المبيعات والمشتريات"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-3 px-4 py-3">
-                <span className="text-[var(--text)]">السماح بالبيع السريع</span>
-                <ToggleSwitch
-                  disabled={!canEditSettings}
-                  checked={sFastSaleEnabled}
-                  onChange={setSFastSaleEnabled}
-                  ariaLabel="السماح بالبيع السريع"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-3 px-4 py-3">
-                <span className="text-[var(--text)]">تعديل المبلغ الاجمالي يوثر على الكميه</span>
-                <ToggleSwitch
-                  disabled={!canEditSettings}
-                  checked={sAdjustTotalAffectsQty}
-                  onChange={setSAdjustTotalAffectsQty}
-                  ariaLabel="تعديل المبلغ الاجمالي يوثر على الكميه"
-                />
-              </div>
-
               <div className="flex items-center justify-between gap-2 px-4 py-3">
-                <div className="flex items-center gap-2.5 flex-1 min-w-0">
-                  <ToggleSwitch
-                    disabled={!canEditSettings}
-                    checked={sShowCurrencyConverter}
-                    onChange={setSShowCurrencyConverter}
-                    ariaLabel="اظهار محول العملات اثناء الدفع"
-                  />
-                  <span>اظهار محول العملات اثناء الدفع</span>
-                </div>
+                <span className="text-[var(--text)]">العملات وأسعار الصرف</span>
                 <button
                   type="button"
                   onClick={() => ctx.go('ORV-113')}
                   className={`${btnSecondary} min-h-[40px] px-3 text-[13px] shrink-0`}
                 >
-                  اضافه عمله
+                  إدارة العملات
                 </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Group 3: البحث والمخزون والوحدات */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between px-1">
-              <span className="flex items-center gap-1.5 text-[15px] font-extrabold text-[var(--text)]">
-                <Package className="w-4 h-4 text-[var(--brand)]" />
-                <span>البحث والمخزون والوحدات</span>
-              </span>
-              <span className="text-[12.5px] font-medium text-[var(--text-muted)]">عرض الأصناف والعبوات</span>
-            </div>
-
-            <div className={`${listGroupCls} text-[14px] font-semibold`}>
-              <div className="flex items-center justify-between gap-3 px-4 py-3">
-                <span className="text-[var(--text)]">اظهار الكميه في قائمه البحث في المبيعات</span>
-                <ToggleSwitch
-                  disabled={!canEditSettings}
-                  checked={sShowStockInSearch}
-                  onChange={setSShowStockInSearch}
-                  ariaLabel="اظهار الكميه في قائمه البحث في المبيعات"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-3 px-4 py-3">
-                <span className="text-[var(--text)]">اظهار المنتجات الباقي لها مخزون فقط</span>
-                <ToggleSwitch
-                  disabled={!canEditSettings}
-                  checked={sOnlyInStockInSearch}
-                  onChange={setSOnlyInStockInSearch}
-                  ariaLabel="اظهار المنتجات الباقي لها مخزون فقط"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-3 px-4 py-3">
-                <span className="text-[var(--text)]">فتح إذن الصرف والاستلام المخزني</span>
-                <ToggleSwitch
-                  disabled={!canEditSettings}
-                  checked={sOpenStockVouchers}
-                  onChange={setSOpenStockVouchers}
-                  ariaLabel="فتح إذن الصرف والاستلام المخزني"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-3 px-4 py-3">
-                <span className="text-[var(--text)]">اظهار صوره المنتج في شاشه البيع-الشراء</span>
-                <ToggleSwitch
-                  disabled={!canEditSettings}
-                  checked={sShowItemImageOnSale}
-                  onChange={setSShowItemImageOnSale}
-                  ariaLabel="اظهار صوره المنتج في شاشه البيع-الشراء"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-3 px-4 py-3">
-                <span className="text-[var(--text)]">تغيير اسعار العبوات الأصغر اليا عند تغيير سعر الشراء للعبوة الاعلى</span>
-                <ToggleSwitch
-                  disabled={!canEditSettings}
-                  checked={sAutoUpdateSmallerBuy}
-                  onChange={setSAutoUpdateSmallerBuy}
-                  ariaLabel="تغيير اسعار العبوات الأصغر اليا عند تغيير سعر الشراء للعبوة الاعلى"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-3 px-4 py-3">
-                <span className="text-[var(--text)]">تغيير اسعار العبوات الأصغر اليا عند تغيير سعرالبيع للعبوة الاعلى</span>
-                <ToggleSwitch
-                  disabled={!canEditSettings}
-                  checked={sAutoUpdateSmallerSale}
-                  onChange={setSAutoUpdateSmallerSale}
-                  ariaLabel="تغيير اسعار العبوات الأصغر اليا عند تغيير سعرالبيع للعبوة الاعلى"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 gap-2.5 p-4 text-[13.5px]">
-                <label className="space-y-1">
-                  <span className="font-semibold text-[var(--text-muted)]">حجم صوره المنتج في قائمة العرض</span>
-                  <select
-                    disabled={!canEditSettings}
-                    value={sItemImageThumbSize}
-                    onChange={(e) => setSItemImageThumbSize(Number(e.target.value) as 32 | 48 | 64)}
-                    className={inputCls}
-                  >
-                    <option value={32}>32 بكسل</option>
-                    <option value={48}>48 بكسل</option>
-                    <option value={64}>64 بكسل</option>
-                  </select>
-                </label>
-
-                <label className="space-y-1">
-                  <span className="font-semibold text-[var(--text-muted)]">عدد الاعمده في قائمه عرض المنتجات</span>
-                  <select
-                    disabled={!canEditSettings}
-                    value={sProductGridColumns}
-                    onChange={(e) => setSProductGridColumns(Number(e.target.value) as 2 | 3 | 4)}
-                    className={inputCls}
-                  >
-                    <option value={2}>عمودان (2)</option>
-                    <option value={3}>3 أعمدة</option>
-                    <option value={4}>4 أعمدة</option>
-                  </select>
-                </label>
               </div>
             </div>
           </div>

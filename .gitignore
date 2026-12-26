@@ -13,3 +13,4 @@ backups/
 *.db-shm
 dev-dist/
 *.tar.gz
+.aistudio/

@@ -28,7 +28,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { AppCtx, DocRow, ItemRow } from '../lib/appTypes';
-import { formatDateAr, formatMoney, formatNum, getLocalDateOffset, tafqeetArabic } from '../lib/i18n';
+import { formatDateAr, formatMoney, formatNum, getLocalDateOffset, getLocalToday, tafqeetArabic } from '../lib/i18n';
 import { useViewport } from '../lib/useViewport';
 import { openDocShare } from '../lib/docShareBus';
 import { printInvoiceHtml } from '../lib/exportPdfExcel';
@@ -63,6 +63,7 @@ interface SalesInvoiceScreenProps {
   setPartyId: React.Dispatch<React.SetStateAction<string>>;
   repId: string;
   docDate: string;
+  setDocDate?: React.Dispatch<React.SetStateAction<string>>;
   payMethod: 'cash' | 'credit' | 'bank' | 'partial';
   setPayMethod: React.Dispatch<React.SetStateAction<'cash' | 'credit' | 'bank' | 'partial'>>;
   paidAmount: number;
@@ -108,6 +109,7 @@ export function SalesInvoiceScreen({
   setPartyId,
   repId,
   docDate,
+  setDocDate,
   payMethod,
   setPayMethod,
   setPaidAmount,
@@ -128,6 +130,11 @@ export function SalesInvoiceScreen({
 }: SalesInvoiceScreenProps) {
   const { keyboardOpen } = useViewport();
   const isPurchase = mode === 'purchase';
+  const showDateOnSale = !isPurchase && ctx.settings.showDateOnSale === true;
+  const canEditDocDate = ctx.user.roleKey === 'owner' || ctx.can('ORV-013', 'edit');
+  const showInvoiceNo = isPurchase || ctx.settings.showInvoiceNoOnSale !== false;
+  const hidePrice = !isPurchase && Boolean(ctx.settings.hidePriceOnSale);
+  const effectiveDocDate = !isPurchase && !showDateOnSale && !editingDraftId ? getLocalToday() : docDate;
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Search & quick-add controls
@@ -173,6 +180,7 @@ export function SalesInvoiceScreen({
   const [priceCheckOpen, setPriceCheckOpen] = useState(false);
   const [priceCheckQuery, setPriceCheckQuery] = useState('');
   const [priceCheckCamOpen, setPriceCheckCamOpen] = useState(false);
+  const warnedLowStockRef = useRef<Set<string>>(new Set());
   const [savedDoc, setSavedDoc] = useState<DocRow | null>(null);
   const [savedKindLabel, setSavedKindLabel] = useState<string>('فاتورة مبيعات');
   const [sharingDoc, setSharingDoc] = useState(false);
@@ -340,9 +348,23 @@ export function SalesInvoiceScreen({
     const defaultFactor = Number(it.unit_factor || 1) > 0 ? Number(it.unit_factor || 1) : 1;
     const baseVal = isPurchase ? Number(it.cost || 0) : Number(it.price || 0);
     const unitPrice = round2(baseVal * defaultFactor);
+    const allowDup = Boolean(ctx.settings.allowDuplicateLines);
+
+    const prevItemBaseQty = lines
+      .filter((l) => l.itemId === it.id)
+      .reduce((s, l) => s + Number(l.qty || 0) * Number(l.unitFactor || 1), 0);
+    const nextItemBaseQty = round2(prevItemBaseQty + addQty * defaultFactor);
+    if (!isPurchase && ctx.settings.warnLowStock !== false && !it.is_service) {
+      const remainingQty = round2(Number(it.stockQty || 0) - nextItemBaseQty);
+      const minThreshold = Number(it.min_stock ?? ctx.settings.minStockAlertQty ?? 5);
+      if (remainingQty <= minThreshold && !warnedLowStockRef.current.has(it.id)) {
+        warnedLowStockRef.current.add(it.id);
+        ctx.notify(`تنبيه انخفاض المخزون: "${it.name}" (المتبقي بعد الفاتورة: ${formatNum(remainingQty)})`, 'warn');
+      }
+    }
 
     setLines((prev) => {
-      const idx = prev.findIndex((l) => l.itemId === it.id && l.unitFactor === defaultFactor && !l.note);
+      const idx = allowDup ? -1 : prev.findIndex((l) => l.itemId === it.id && l.unitFactor === defaultFactor && !l.note);
       if (idx >= 0) {
         const copy = [...prev];
         const nextQty = round2(copy[idx].qty + addQty);
@@ -427,10 +449,10 @@ export function SalesInvoiceScreen({
   function selectCheckoutMethod(m: CheckoutMethod) {
     setCheckoutMethod(m);
     setCheckoutError('');
-    if (m === 'credit') {
+    if (m === 'credit' || m === 'quote') {
       setPaidInputStr('0');
-    } else if (m === 'quote') {
-      setPaidInputStr('0');
+    } else if (ctx.settings.autoFillPaidAmount === false) {
+      setPaidInputStr('');
     } else {
       setPaidInputStr(finalTotal.toFixed(2));
     }
@@ -449,7 +471,7 @@ export function SalesInvoiceScreen({
       effectiveTaxRate <= 0 || taxMode === 'inclusive'
         ? subAfter
         : round2(subAfter + (subAfter * effectiveTaxRate) / 100);
-    if (checkoutMethod === 'cash' || checkoutMethod === 'card' || checkoutMethod === 'cheque') {
+    if (ctx.settings.autoFillPaidAmount !== false && (checkoutMethod === 'cash' || checkoutMethod === 'card' || checkoutMethod === 'cheque')) {
       setPaidInputStr(totAfter.toFixed(2));
     }
   }
@@ -656,6 +678,21 @@ export function SalesInvoiceScreen({
           }
         }
       }
+      if (!ctx.settings.allowNegativeStock && !repId) {
+        const reqByItem = new Map<string, number>();
+        for (const l of enrichedLines) {
+          reqByItem.set(l.itemId, round2((reqByItem.get(l.itemId) || 0) + Number(l.qty || 0) * Number(l.unitFactor || 1)));
+        }
+        for (const [id, reqQty] of reqByItem.entries()) {
+          const it = ctx.items.find((x) => x.id === id);
+          if (it && !it.is_service && reqQty > Number(it.stockQty || 0) + 0.0001) {
+            const msg = `المخزون غير كافٍ للصنف "${it.name}" (المتاح: ${formatNum(it.stockQty || 0)}، المطلوب: ${formatNum(reqQty)})`;
+            setCheckoutError(msg);
+            ctx.notify(msg, 'err');
+            return;
+          }
+        }
+      }
       if (ctx.settings.preventBelowCost) {
         for (const l of enrichedLines) {
           const it = ctx.items.find((x) => x.id === l.itemId);
@@ -672,10 +709,26 @@ export function SalesInvoiceScreen({
       }
     }
 
+    const autoFillPaid = ctx.settings.autoFillPaidAmount !== false;
+    if (!isQuoteOrOrder && checkoutMethod !== 'credit' && !autoFillPaid) {
+      if (paidInputStr.trim() === '') {
+        const msg = 'أدخل المبلغ المدفوع قبل الاعتماد';
+        setCheckoutError(msg);
+        ctx.notify(msg, 'warn');
+        return;
+      }
+      if (finalTotal > 0 && paidNum <= 0) {
+        const msg = 'المبلغ المدفوع يجب أن يكون أكبر من صفر ولا يُحوّل إلى آجل تلقائياً';
+        setCheckoutError(msg);
+        ctx.notify(msg, 'warn');
+        return;
+      }
+    }
+
     // Resolve backend-compatible payMethod & paid amount
     let backendPayMethod: 'cash' | 'credit' | 'bank' | 'partial' = 'cash';
     let effectivePaid = finalTotal;
-    const effectivePaidInput = paidInputStr.trim() === '' && checkoutMethod !== 'credit' ? finalTotal : paidNum;
+    const effectivePaidInput = paidInputStr.trim() === '' && checkoutMethod !== 'credit' ? (autoFillPaid ? finalTotal : 0) : paidNum;
 
     if (checkoutMethod === 'credit') {
       if (paidNum > 0 && paidNum < finalTotal) {
@@ -744,7 +797,7 @@ export function SalesInvoiceScreen({
         {
           id: editingDraftId || undefined,
           kind: targetKind,
-          date: docDate,
+          date: effectiveDocDate,
           partyId: effectivePartyId,
           repId: repId || null,
           shiftId: null,
@@ -764,11 +817,13 @@ export function SalesInvoiceScreen({
       setCheckoutOpen(false);
       setEditingDraftId(null);
       setOrigDocId?.('');
+      setDocDate?.(getLocalToday());
       setLines([]);
       setMemo('');
       setPartyId('');
       setCustomerSearch('');
       setInvDiscountInput('0');
+      warnedLowStockRef.current.clear();
       const docObj = res.doc as DocRow | undefined;
       if (!isPurchase && docObj?.id) {
         setSavedKindLabel(isQuoteOrOrder ? 'عرض سعر' : 'فاتورة مبيعات');
@@ -801,7 +856,7 @@ export function SalesInvoiceScreen({
       await ctx.saveDraft(
         {
           kind: isPurchase ? 'purchase' : 'sale',
-          date: docDate,
+          date: effectiveDocDate,
           partyId: partyId || null,
           repId: repId || null,
           payMethod,
@@ -817,6 +872,7 @@ export function SalesInvoiceScreen({
       setCheckoutOpen(false);
       setEditingDraftId(null);
       setOrigDocId?.('');
+      setDocDate?.(getLocalToday());
       setLines([]);
       setMemo('');
       setPartyId('');
@@ -846,7 +902,7 @@ export function SalesInvoiceScreen({
       const res = await ctx.postDoc(
         {
           kind: 'quote',
-          date: docDate,
+          date: effectiveDocDate,
           partyId: partyId || null,
           repId: repId || null,
           payMethod: 'credit',
@@ -864,6 +920,7 @@ export function SalesInvoiceScreen({
       setCheckoutOpen(false);
       setEditingDraftId(null);
       setOrigDocId?.('');
+      setDocDate?.(getLocalToday());
       setLines([]);
       setMemo('');
       setPartyId('');
@@ -889,6 +946,7 @@ export function SalesInvoiceScreen({
       setPartyId(d.party_id || '');
       setCustomerSearch(d.party_name || '');
       setMemo(d.memo || '');
+      setDocDate?.(d.date || getLocalToday());
       setEditingDraftId(d.id);
       setOrigDocId?.('');
       setDraftsOpen(false);
@@ -977,10 +1035,12 @@ export function SalesInvoiceScreen({
         <div className="bg-[var(--surface-2)] border-b border-[var(--bd)]">
           {/* Compact Invoice Number + Customer Picker + Sales Quick Buttons (معلقة / فحص السعر) */}
           <div dir="rtl" className={`flex items-center gap-1.5 px-2.5 ${keyboardOpen ? 'py-1' : 'py-1.5'}`}>
-            <div className={`${keyboardOpen ? 'h-7 px-1.5 text-[11px]' : 'h-9 px-2 text-[12px]'} rounded-[var(--r-sm)] bg-[var(--card)] border border-[var(--bd)] inline-flex items-center gap-0.5 font-bold text-[var(--pri)] tabular-nums shrink-0`}>
-              <span className="text-[var(--mu)] font-semibold">#</span>
-              <span>{invoiceNumberLabel}</span>
-            </div>
+            {showInvoiceNo && (
+              <div className={`${keyboardOpen ? 'h-7 px-1.5 text-[11px]' : 'h-9 px-2 text-[12px]'} rounded-[var(--r-sm)] bg-[var(--card)] border border-[var(--bd)] inline-flex items-center gap-0.5 font-bold text-[var(--pri)] tabular-nums shrink-0`}>
+                <span className="text-[var(--mu)] font-semibold">#</span>
+                <span>{invoiceNumberLabel}</span>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -1021,21 +1081,39 @@ export function SalesInvoiceScreen({
                   </span>
                 )}
               </button>
-              <button
-                type="button"
-                aria-label="فحص السعر السريع"
-                title="فحص السعر"
-                onClick={() => {
-                  setPriceCheckQuery('');
-                  setPriceCheckOpen(true);
-                }}
-                className="w-9 h-9 rounded-[var(--r-sm)] bg-[var(--card)] border border-[var(--bd)] text-[var(--pri)] inline-flex items-center justify-center shrink-0 cursor-pointer active:bg-[var(--primary-soft)]"
-              >
-                <Tag className="w-4 h-4" />
-              </button>
+              {!hidePrice && (
+                <button
+                  type="button"
+                  aria-label="فحص السعر السريع"
+                  title="فحص السعر"
+                  onClick={() => {
+                    setPriceCheckQuery('');
+                    setPriceCheckOpen(true);
+                  }}
+                  className="w-9 h-9 rounded-[var(--r-sm)] bg-[var(--card)] border border-[var(--bd)] text-[var(--pri)] inline-flex items-center justify-center shrink-0 cursor-pointer active:bg-[var(--primary-soft)]"
+                >
+                  <Tag className="w-4 h-4" />
+                </button>
+              )}
             </>
           )}
         </div>
+        {showDateOnSale && (
+          <div dir="rtl" className="px-2.5 pb-1.5 flex items-center justify-between gap-2 text-[12px]">
+            <label className="font-bold text-[var(--mu)] shrink-0">تاريخ الفاتورة</label>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="date"
+                aria-label="تاريخ الفاتورة"
+                disabled={!canEditDocDate}
+                value={effectiveDocDate}
+                onChange={(e) => setDocDate?.(e.target.value)}
+                className="h-8 px-2 rounded-[var(--r-xs)] bg-[var(--card)] border border-[var(--bd)] text-[12px] font-bold text-[var(--tx)] font-mono-num disabled:opacity-60"
+              />
+              {!canEditDocDate && <span className="text-[11px] text-[var(--mu)]">للقراءة فقط</span>}
+            </div>
+          </div>
+        )}
         {editingDraftId && (
           <div dir="rtl" className="px-3 py-1.5 bg-[var(--warning-soft)] border-t border-[var(--warning)]/30 flex items-center justify-between gap-2 text-[12px]">
             <span className="font-bold text-[var(--warning)]">تعديل فاتورة معلقة</span>
@@ -1043,6 +1121,7 @@ export function SalesInvoiceScreen({
               type="button"
               onClick={() => {
                 setEditingDraftId(null);
+                setDocDate?.(getLocalToday());
                 setLines([]);
                 setMemo('');
                 setPartyId('');
@@ -1142,9 +1221,11 @@ export function SalesInvoiceScreen({
                         {it.barcode || it.sku || 'بدون باركود'} · متاح: {formatNum(it.stockQty)}
                       </div>
                     </div>
-                    <div className="text-[14px] font-extrabold text-[var(--pri)] tabular-nums shrink-0">
-                      {formatNum(isPurchase ? it.cost : it.price)} {currencyLabel}
-                    </div>
+                    {!hidePrice && (
+                      <div className="text-[14px] font-extrabold text-[var(--pri)] tabular-nums shrink-0">
+                        {formatNum(isPurchase ? it.cost : it.price)} {currencyLabel}
+                      </div>
+                    )}
                   </button>
                 ))}
                 {searchMatches.length === 0 && (
@@ -1189,12 +1270,12 @@ export function SalesInvoiceScreen({
       tableHeader={
         <div
           dir="rtl"
-          className={`grid grid-cols-[minmax(0,1fr)_58px_48px_64px_30px] gap-1 px-2 ${keyboardOpen ? 'py-1' : 'py-1.5'} bg-[var(--surface-2)] border-b border-[var(--bd)] text-[12px] font-bold text-[var(--mu)] items-center`}
+          className={`grid ${hidePrice ? 'grid-cols-[minmax(0,1fr)_58px_30px]' : 'grid-cols-[minmax(0,1fr)_58px_48px_64px_30px]'} gap-1 px-2 ${keyboardOpen ? 'py-1' : 'py-1.5'} bg-[var(--surface-2)] border-b border-[var(--bd)] text-[12px] font-bold text-[var(--mu)] items-center`}
         >
           <div className="text-start pe-1">المنتج</div>
-          <div className="text-center">السعر</div>
+          {!hidePrice && <div className="text-center">السعر</div>}
           <div className="text-center">الكمية</div>
-          <div className="text-center">الإجمالي</div>
+          {!hidePrice && <div className="text-center">الإجمالي</div>}
           <div className="text-center" aria-hidden="true" />
         </div>
       }
@@ -1211,9 +1292,11 @@ export function SalesInvoiceScreen({
               >
                 <Calculator className="w-4 h-4" />
               </button>
-              <div className="text-[12px] font-bold text-[var(--tx)] leading-tight whitespace-nowrap">
-                {effectiveTaxRate > 0 ? 'الإجمالي + TAX' : 'الإجمالي'}
-              </div>
+              {!hidePrice && (
+                <div className="text-[12px] font-bold text-[var(--tx)] leading-tight whitespace-nowrap">
+                  {effectiveTaxRate > 0 ? 'الإجمالي + TAX' : 'الإجمالي'}
+                </div>
+              )}
             </div>
 
             <button
@@ -1221,10 +1304,16 @@ export function SalesInvoiceScreen({
               onClick={openCheckout}
               className={`flex-1 min-w-0 ${keyboardOpen ? 'h-10' : 'h-12'} px-3 rounded-[13px] orvex-pri-grad flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-transform shadow-[var(--shadow-button)]`}
             >
-              <span className={`${keyboardOpen ? 'text-[18px]' : 'text-[21px]'} font-extrabold tabular-nums leading-none truncate`}>
-                {rawTotal.toFixed(2)}
-              </span>
-              <span className="text-[12.5px] font-bold opacity-95 shrink-0">{currencyLabel}</span>
+              {hidePrice ? (
+                <span className="text-[15px] font-extrabold leading-none truncate">إتمام الفاتورة</span>
+              ) : (
+                <>
+                  <span className={`${keyboardOpen ? 'text-[18px]' : 'text-[21px]'} font-extrabold tabular-nums leading-none truncate`}>
+                    {rawTotal.toFixed(2)}
+                  </span>
+                  <span className="text-[12.5px] font-bold opacity-95 shrink-0">{currencyLabel}</span>
+                </>
+              )}
             </button>
 
             <div className="flex items-center gap-1 shrink-0">
@@ -1234,7 +1323,7 @@ export function SalesInvoiceScreen({
               </div>
             </div>
           </div>
-          {!keyboardOpen && (
+          {!keyboardOpen && !hidePrice && (
             <div className="px-3.5 py-1 bg-[var(--surface-2)] border-t border-[var(--bd)] text-[12px] font-semibold text-[var(--mu)] truncate text-start">
               {rawTotal > 0 ? tafqeetArabic(rawTotal, currency) : `فقط صفر ${currencyLabel} لا غير.`}
             </div>
@@ -1260,7 +1349,7 @@ export function SalesInvoiceScreen({
                   openItemEditor(idx);
                 }
               }}
-              className="grid grid-cols-[minmax(0,1fr)_58px_48px_64px_30px] gap-1 px-2 py-2.5 bg-[var(--card)] active:bg-[var(--primary-soft)]/55 items-center cursor-pointer transition-colors"
+              className={`grid ${hidePrice ? 'grid-cols-[minmax(0,1fr)_58px_30px]' : 'grid-cols-[minmax(0,1fr)_58px_48px_64px_30px]'} gap-1 px-2 py-2.5 bg-[var(--card)] active:bg-[var(--primary-soft)]/55 items-center cursor-pointer transition-colors`}
             >
               {/* المنتج + الباركود + ملاحظة السطر */}
               <div className="min-w-0 pe-1">
@@ -1278,9 +1367,11 @@ export function SalesInvoiceScreen({
               </div>
 
               {/* السعر */}
-              <div className="h-9 rounded-[var(--r-xs)] border border-[var(--bd)] bg-[var(--surface-2)]/70 flex items-center justify-center text-[13px] font-bold tabular-nums text-[var(--tx)]">
-                {fmtCleanNum(l.price)}
-              </div>
+              {!hidePrice && (
+                <div className="h-9 rounded-[var(--r-xs)] border border-[var(--bd)] bg-[var(--surface-2)]/70 flex items-center justify-center text-[13px] font-bold tabular-nums text-[var(--tx)]">
+                  {fmtCleanNum(l.price)}
+                </div>
+              )}
 
               {/* الكمية */}
               <div className="h-9 rounded-[var(--r-xs)] border border-[var(--bd)] bg-[var(--surface-2)]/70 flex items-center justify-center text-[13px] font-bold tabular-nums text-[var(--tx)]">
@@ -1288,9 +1379,11 @@ export function SalesInvoiceScreen({
               </div>
 
               {/* الإجمالي */}
-              <div className="h-9 rounded-[var(--r-xs)] border border-[var(--pri)]/25 bg-[var(--primary-soft)] flex items-center justify-center text-[13px] font-extrabold tabular-nums text-[var(--pri)]">
-                {fmtCleanNum(rowNet)}
-              </div>
+              {!hidePrice && (
+                <div className="h-9 rounded-[var(--r-xs)] border border-[var(--pri)]/25 bg-[var(--primary-soft)] flex items-center justify-center text-[13px] font-extrabold tabular-nums text-[var(--pri)]">
+                  {fmtCleanNum(rowNet)}
+                </div>
+              )}
 
               {/* حذف السطر */}
               <button
@@ -1603,46 +1696,48 @@ export function SalesInvoiceScreen({
             </div>
 
             {/* سعر الشراء / البيع + مستويات التسعير 1، 2، 3 */}
-            <div className="grid grid-cols-12 items-center gap-2">
-              <label className="col-span-3 text-[12.5px] font-bold text-[var(--tx)]">
-                {isPurchase ? 'سعر الشراء' : 'سعر البيع'}
-              </label>
-              <div className="col-span-4 flex items-center gap-1">
-                {([1, 2, 3] as const).map((tier) => (
-                  <button
-                    key={tier}
-                    type="button"
+            {!hidePrice && (
+              <div className="grid grid-cols-12 items-center gap-2">
+                <label className="col-span-3 text-[12.5px] font-bold text-[var(--tx)]">
+                  {isPurchase ? 'سعر الشراء' : 'سعر البيع'}
+                </label>
+                <div className="col-span-4 flex items-center gap-1">
+                  {([1, 2, 3] as const).map((tier) => (
+                    <button
+                      key={tier}
+                      type="button"
+                      disabled={priceLocked}
+                      onClick={() => applyPriceTier(tier)}
+                      className={`flex-1 h-10 rounded-[var(--r-xs)] border font-bold text-[13px] cursor-pointer transition-colors disabled:opacity-50 ${
+                        editTier === tier
+                          ? 'orvex-pri-grad border-[var(--pri)]'
+                          : 'bg-[var(--surface-2)] border-[var(--border-strong)] text-[var(--tx)]'
+                      }`}
+                    >
+                      {tier}
+                    </button>
+                  ))}
+                </div>
+                <div className="col-span-5">
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    step="any"
+                    min={0}
                     disabled={priceLocked}
-                    onClick={() => applyPriceTier(tier)}
-                    className={`flex-1 h-10 rounded-[var(--r-xs)] border font-bold text-[13px] cursor-pointer transition-colors disabled:opacity-50 ${
-                      editTier === tier
-                        ? 'orvex-pri-grad border-[var(--pri)]'
-                        : 'bg-[var(--surface-2)] border-[var(--border-strong)] text-[var(--tx)]'
-                    }`}
-                  >
-                    {tier}
-                  </button>
-                ))}
+                    value={editPrice}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => setEditPrice(e.target.value)}
+                    className="w-full h-10 px-2 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border-strong)] text-center font-bold text-[15px] text-[var(--tx)] tabular-nums focus:outline-none focus:border-[var(--pri)] disabled:opacity-60"
+                  />
+                </div>
               </div>
-              <div className="col-span-5">
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  step="any"
-                  min={0}
-                  disabled={priceLocked}
-                  value={editPrice}
-                  onFocus={(e) => e.currentTarget.select()}
-                  onChange={(e) => setEditPrice(e.target.value)}
-                  className="w-full h-10 px-2 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border-strong)] text-center font-bold text-[15px] text-[var(--tx)] tabular-nums focus:outline-none focus:border-[var(--pri)] disabled:opacity-60"
-                />
-              </div>
-            </div>
+            )}
 
             {/* الكمية + الإجمالي التلقائي */}
             <div className="grid grid-cols-12 items-center gap-2">
               <label className="col-span-3 text-[12.5px] font-bold text-[var(--tx)]">الكمية</label>
-              <div className="col-span-4">
+              <div className={hidePrice ? 'col-span-9' : 'col-span-4'}>
                 <input
                   type="number"
                   inputMode="decimal"
@@ -1654,9 +1749,11 @@ export function SalesInvoiceScreen({
                   className="w-full h-10 px-2 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border-strong)] text-center font-bold text-[15px] text-[var(--tx)] tabular-nums focus:outline-none focus:border-[var(--pri)]"
                 />
               </div>
-              <div className="col-span-5 h-10 px-2 rounded-[var(--r-sm)] bg-[var(--primary-soft)] border border-[var(--pri)]/30 flex items-center justify-center font-bold text-[15px] text-[var(--pri)] tabular-nums">
-                {fmtCleanNum(editLineTotal)}
-              </div>
+              {!hidePrice && (
+                <div className="col-span-5 h-10 px-2 rounded-[var(--r-sm)] bg-[var(--primary-soft)] border border-[var(--pri)]/30 flex items-center justify-center font-bold text-[15px] text-[var(--pri)] tabular-nums">
+                  {fmtCleanNum(editLineTotal)}
+                </div>
+              )}
             </div>
 
             {/* الخصم + زر التبديل مبلغ ثابت / نسبة % */}
@@ -1827,9 +1924,11 @@ export function SalesInvoiceScreen({
                     </div>
                   </div>
                   <div className="flex items-center justify-between gap-1 pt-1 border-t border-[var(--bd)]/70">
-                    <span className="text-[13.5px] font-extrabold text-[var(--pri)] tabular-nums">
-                      {formatNum(isPurchase ? it.cost : it.price)} {currencyLabel}
-                    </span>
+                    {!hidePrice && (
+                      <span className="text-[13.5px] font-extrabold text-[var(--pri)] tabular-nums">
+                        {formatNum(isPurchase ? it.cost : it.price)} {currencyLabel}
+                      </span>
+                    )}
                     <span className="text-[12px] font-semibold text-[var(--mu)] tabular-nums">
                       {it.is_service ? 'خدمة' : formatNum(it.stockQty)}
                     </span>
@@ -2220,7 +2319,7 @@ export function SalesInvoiceScreen({
       )}
 
       {/* ==================== 10. QUICK PRICE CHECK SHEET ==================== */}
-      {priceCheckOpen && (
+      {priceCheckOpen && !hidePrice && (
         <div
           dir="rtl"
           className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--backdrop)] backdrop-blur-[1.5px]"

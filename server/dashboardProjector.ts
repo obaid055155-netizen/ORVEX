@@ -9,6 +9,7 @@ import {
   branchFilterSql,
   canAccessBranchRow,
   canAccessWarehouseLoc,
+  canUserViewStockValue,
   getBranchWarehouseIds,
   getUserWarehouseScopeIds,
   isBranchScopedRole,
@@ -957,8 +958,10 @@ export function buildDashboardPayloadForRole(
   // Strictly build permission-scoped metrics object without unauthorized financial totals
   const filteredMetrics: Record<string, number | boolean> = {
     lowStockCount,
-    inventoryValue,
   };
+  if (canUserViewStockValue(u)) {
+    filteredMetrics.inventoryValue = inventoryValue;
+  }
   if (canSeeSales) {
     filteredMetrics.invoicesCount = salesDocs.length;
     filteredMetrics.salesTotal = salesTotal;

@@ -49,9 +49,10 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch, getAuthToken, resolveApiUrl } from '../lib/api';
+import { readLocalPinMeta, saveLocalPin } from '../lib/localPin';
 import type { AppCtx } from '../lib/appTypes';
 import { downloadFile, formatDateAr, formatInt, formatMoney, formatNum, getLocalToday, labelKind } from '../lib/i18n';
-import { removeOutboxItem, updateOutboxItem } from '../lib/offline';
+import { extractOutboxCreatedRefs, extractOutboxDepRefs, removeOutboxItem, updateOutboxItem } from '../lib/offline';
 import { usePWAInstall } from '../lib/pwa';
 import {
   ARAB_COUNTRIES,
@@ -66,7 +67,7 @@ import {
   isOwnerOnlyScreen,
   toggleCapabilityInPerms,
 } from '../shared/catalog';
-import type { PermissionAction, PermissionMap, RoleKey, VersionSnapshotMeta } from '../shared/types';
+import type { OutboxItem, PermissionAction, PermissionMap, RoleKey, VersionSnapshotMeta } from '../shared/types';
 import { ACTION_LABELS_AR, RolePermissionsPreviewModal } from './RolePermissionHelpers';
 import { TeamWorkersCard } from './TeamWorkersCard';
 import {
@@ -301,11 +302,11 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [sMaxDiscountPct, setSMaxDiscountPct] = useState(ctx.settings.maxDiscountPct ?? 100);
   const [sDefaultSalePay, setSDefaultSalePay] = useState<'cash' | 'credit' | 'bank' | 'partial'>(ctx.settings.defaultSalePayMethod || 'cash');
   const [sDefaultPurchasePay, setSDefaultPurchasePay] = useState<'cash' | 'credit' | 'bank' | 'partial'>(ctx.settings.defaultPurchasePayMethod || 'cash');
-  const [sRequireOrderRecv, setSRequireOrderRecv] = useState(ctx.settings.requireOrderReceiving ?? true);
   const [sAutoUpdateCost, setSAutoUpdateCost] = useState(ctx.settings.autoUpdateCostOnPurchase ?? true);
   const [sDefaultMinStock, setSDefaultMinStock] = useState(ctx.settings.defaultMinStock ?? 5);
-  const [sTrackExpiry, setSTrackExpiry] = useState(Boolean(ctx.settings.trackExpiryDates));
+  const [sTrackExpiry, setSTrackExpiry] = useState(ctx.settings.trackExpiryDates ?? true);
   const [sValuationMethod, setSValuationMethod] = useState<'weighted_avg' | 'fifo'>(ctx.settings.valuationMethod || 'weighted_avg');
+  const [legacyDeleteTarget, setLegacyDeleteTarget] = useState<OutboxItem | null>(null);
   const [sCustPrefix, setSCustPrefix] = useState(ctx.settings.customerCodePrefix || 'CUS');
   const [sSupPrefix, setSSupPrefix] = useState(ctx.settings.supplierCodePrefix || 'SUP');
   const [sPaymentTermsDays, setSPaymentTermsDays] = useState(ctx.settings.defaultPaymentTermsDays ?? 30);
@@ -332,23 +333,9 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [sTimeFormat, setSTimeFormat] = useState<'24h' | '12h'>(ctx.settings.timeFormat || '24h');
   const [sDecimalPrecision, setSDecimalPrecision] = useState<0 | 2 | 3>(ctx.settings.decimalPrecision ?? 2);
   const [sAppLockTimeoutMin, setSAppLockTimeoutMin] = useState(ctx.settings.appLockTimeoutMin ?? 0);
-  const [sBiometricLock, setSBiometricLock] = useState(Boolean(ctx.settings.biometricLock));
-  const [appPinInput, setAppPinInput] = useState(() => {
-    try {
-      const raw = window.localStorage.getItem(`orvex_lock_cfg_${ctx.user.id}`);
-      return raw ? String((JSON.parse(raw) as { pin?: string }).pin || '') : '';
-    } catch {
-      return '';
-    }
-  });
-  const [appPinEnabled, setAppPinEnabled] = useState(() => {
-    try {
-      const raw = window.localStorage.getItem(`orvex_lock_cfg_${ctx.user.id}`);
-      return raw ? Boolean((JSON.parse(raw) as { enabled?: boolean }).enabled) : false;
-    } catch {
-      return false;
-    }
-  });
+  const [appPinInput, setAppPinInput] = useState('');
+  const [appPinConfigured, setAppPinConfigured] = useState(() => readLocalPinMeta(ctx.user.id).configured);
+  const [appPinEnabled, setAppPinEnabled] = useState(() => readLocalPinMeta(ctx.user.id).enabled);
   const [resetDemoConfirmOpen, setResetDemoConfirmOpen] = useState(false);
   const [resetDemoBusy, setResetDemoBusy] = useState(false);
   const [sWorkDays, setSWorkDays] = useState<number[]>(ctx.settings.workDays || [0, 1, 2, 3, 4, 6]);
@@ -492,10 +479,9 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     setSMaxDiscountPct(s.maxDiscountPct ?? 100);
     setSDefaultSalePay(s.defaultSalePayMethod || 'cash');
     setSDefaultPurchasePay(s.defaultPurchasePayMethod || 'cash');
-    setSRequireOrderRecv(s.requireOrderReceiving ?? true);
     setSAutoUpdateCost(s.autoUpdateCostOnPurchase ?? true);
     setSDefaultMinStock(s.defaultMinStock ?? 5);
-    setSTrackExpiry(Boolean(s.trackExpiryDates));
+    setSTrackExpiry(s.trackExpiryDates ?? true);
     setSValuationMethod(s.valuationMethod || 'weighted_avg');
     setSCustPrefix(s.customerCodePrefix || 'CUS');
     setSSupPrefix(s.supplierCodePrefix || 'SUP');
@@ -523,7 +509,6 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     setSTimeFormat(s.timeFormat || '24h');
     setSDecimalPrecision(s.decimalPrecision ?? 2);
     setSAppLockTimeoutMin(s.appLockTimeoutMin ?? 0);
-    setSBiometricLock(Boolean(s.biometricLock));
     setSWorkDays(s.workDays || [0, 1, 2, 3, 4, 6]);
     setSHolidaysStr((s.holidays || []).join(', '));
     setSDocPrefixes(s.docPrefixes || {});
@@ -611,9 +596,23 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     type="button"
                     onClick={async () => {
                       try {
-                        await apiFetch('/api/visits', { method: 'POST', body: JSON.stringify({ partyId: vPartyId, time: vTime }) });
+                        const partyLabel = ctx.parties.find((p) => p.id === vPartyId)?.name || 'عميل';
+                        const clientId =
+                          typeof crypto !== 'undefined' && 'randomUUID' in crypto
+                            ? crypto.randomUUID()
+                            : `visit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                        const res = await apiFetch<{ queuedOffline?: boolean }>('/api/visits', {
+                          method: 'POST',
+                          tenantId: ctx.user.tenantId,
+                          userId: ctx.user.id,
+                          offlineLabel: `إضافة زيارة: ${partyLabel}`,
+                          body: JSON.stringify({ clientId, partyId: vPartyId, time: vTime }),
+                        });
                         await ctx.refreshAll();
-                        ctx.notify('تمت إضافة الزيارة', 'ok');
+                        ctx.notify(
+                          res.queuedOffline ? 'تم حفظ الزيارة محلياً بانتظار المزامنة' : 'تمت إضافة الزيارة',
+                          res.queuedOffline ? 'warn' : 'ok',
+                        );
                       } catch (err) {
                         ctx.notify(err instanceof Error ? err.message : 'تعذر إضافة الزيارة', 'err');
                       }
@@ -661,14 +660,33 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                           onClick={async () => {
                             try {
                               const note = (visitNotesDraft[v.id] || '').trim() || 'تمت الزيارة';
-                              await apiFetch('/api/visits', { method: 'POST', body: JSON.stringify({ id: v.id, status: 'done', result: note, notes: note }) });
+                              const res = await apiFetch<{ queuedOffline?: boolean }>('/api/visits', {
+                                method: 'POST',
+                                tenantId: ctx.user.tenantId,
+                                userId: ctx.user.id,
+                                offlineLabel: `إتمام زيارة: ${v.party_name || v.id}`,
+                                body: JSON.stringify({
+                                  id: v.id,
+                                  status: 'done',
+                                  result: note,
+                                  notes: note,
+                                  _baseSnapshot: {
+                                    status: v.status || 'planned',
+                                    result: v.result || '',
+                                    notes: v.notes || '',
+                                  },
+                                }),
+                              });
                               setVisitNotesDraft((prev) => {
                                 const next = { ...prev };
                                 delete next[v.id];
                                 return next;
                               });
                               await ctx.refreshAll();
-                              ctx.notify('تم تسجيل إتمام الزيارة', 'ok');
+                              ctx.notify(
+                                res.queuedOffline ? 'تم حفظ إتمام الزيارة محلياً بانتظار المزامنة' : 'تم تسجيل إتمام الزيارة',
+                                res.queuedOffline ? 'warn' : 'ok',
+                              );
                             } catch (err) {
                               ctx.notify(err instanceof Error ? err.message : 'تعذر تسجيل الزيارة', 'err');
                             }
@@ -720,10 +738,24 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     onClick={async () => {
                       if (!tTitle.trim()) return;
                       try {
-                        await apiFetch('/api/tasks', { method: 'POST', body: JSON.stringify({ title: tTitle.trim(), date: tDate }) });
+                        const titleClean = tTitle.trim();
+                        const clientId =
+                          typeof crypto !== 'undefined' && 'randomUUID' in crypto
+                            ? crypto.randomUUID()
+                            : `task-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                        const res = await apiFetch<{ queuedOffline?: boolean }>('/api/tasks', {
+                          method: 'POST',
+                          tenantId: ctx.user.tenantId,
+                          userId: ctx.user.id,
+                          offlineLabel: `إضافة مهمة: ${titleClean}`,
+                          body: JSON.stringify({ clientId, title: titleClean, date: tDate }),
+                        });
                         setTTitle('');
                         await ctx.refreshAll();
-                        ctx.notify('تمت إضافة المهمة', 'ok');
+                        ctx.notify(
+                          res.queuedOffline ? 'تم حفظ المهمة محلياً بانتظار المزامنة' : 'تمت إضافة المهمة',
+                          res.queuedOffline ? 'warn' : 'ok',
+                        );
                       } catch (err) {
                         ctx.notify(err instanceof Error ? err.message : 'تعذر إضافة المهمة', 'err');
                       }
@@ -746,8 +778,26 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                           className="accent-[var(--brand)] w-4 h-4 shrink-0"
                           onChange={async (e) => {
                             try {
-                              await apiFetch('/api/tasks', { method: 'POST', body: JSON.stringify({ id: t.id, done: e.target.checked }) });
+                              const nextDone = e.target.checked;
+                              const res = await apiFetch<{ queuedOffline?: boolean }>('/api/tasks', {
+                                method: 'POST',
+                                tenantId: ctx.user.tenantId,
+                                userId: ctx.user.id,
+                                offlineLabel: `${nextDone ? 'إنجاز' : 'إعادة فتح'} مهمة: ${t.title}`,
+                                body: JSON.stringify({
+                                  id: t.id,
+                                  done: nextDone,
+                                  _baseSnapshot: {
+                                    title: t.title,
+                                    date: t.date || '',
+                                    done: Boolean(t.done),
+                                  },
+                                }),
+                              });
                               await ctx.refreshAll();
+                              if (res.queuedOffline) {
+                                ctx.notify('تم حفظ حالة المهمة محلياً بانتظار المزامنة', 'warn');
+                              }
                             } catch (err) {
                               ctx.notify(err instanceof Error ? err.message : 'تعذر تحديث المهمة', 'err');
                             }
@@ -1463,6 +1513,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     const hrTabs = [
       { id: 'ORV-079', label: 'قائمة الموظفين' },
       { id: 'ORV-080', label: 'المستخدمون والصلاحيات' },
+      { id: 'ORV-081', label: 'الأدوار القياسية' },
       { id: 'ORV-082', label: 'الصلاحيات التفصيلية' },
       { id: 'ORV-083', label: 'الحضور والانصراف' },
       { id: 'ORV-084', label: 'الرواتب والسلف' },
@@ -2555,9 +2606,22 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 type="button"
                 onClick={async () => {
                   try {
-                    await apiFetch('/api/hr/attendance', { method: 'POST', body: JSON.stringify({ employeeId: resolvedAttEmpId || undefined, action: 'in' }) });
+                    const clientId =
+                      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+                        ? crypto.randomUUID()
+                        : `att-in-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                    const res = await apiFetch<{ queuedOffline?: boolean }>('/api/hr/attendance', {
+                      method: 'POST',
+                      tenantId: ctx.user.tenantId,
+                      userId: ctx.user.id,
+                      offlineLabel: 'تسجيل حضور',
+                      body: JSON.stringify({ clientId, employeeId: resolvedAttEmpId || undefined, action: 'in' }),
+                    });
                     await ctx.refreshAll();
-                    ctx.notify('تم تسجيل الحضور', 'ok');
+                    ctx.notify(
+                      res.queuedOffline ? 'تم حفظ تسجيل الحضور محلياً بانتظار المزامنة' : 'تم تسجيل الحضور',
+                      res.queuedOffline ? 'warn' : 'ok',
+                    );
                   } catch (err) {
                     ctx.notify(err instanceof Error ? err.message : 'تعذر تسجيل الحضور', 'err');
                   }
@@ -2570,9 +2634,22 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 type="button"
                 onClick={async () => {
                   try {
-                    await apiFetch('/api/hr/attendance', { method: 'POST', body: JSON.stringify({ employeeId: resolvedAttEmpId || undefined, action: 'out' }) });
+                    const clientId =
+                      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+                        ? crypto.randomUUID()
+                        : `att-out-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                    const res = await apiFetch<{ queuedOffline?: boolean }>('/api/hr/attendance', {
+                      method: 'POST',
+                      tenantId: ctx.user.tenantId,
+                      userId: ctx.user.id,
+                      offlineLabel: 'تسجيل انصراف',
+                      body: JSON.stringify({ clientId, employeeId: resolvedAttEmpId || undefined, action: 'out' }),
+                    });
                     await ctx.refreshAll();
-                    ctx.notify('تم تسجيل الانصراف', 'ok');
+                    ctx.notify(
+                      res.queuedOffline ? 'تم حفظ تسجيل الانصراف محلياً بانتظار المزامنة' : 'تم تسجيل الانصراف',
+                      res.queuedOffline ? 'warn' : 'ok',
+                    );
                   } catch (err) {
                     ctx.notify(err instanceof Error ? err.message : 'تعذر تسجيل الانصراف', 'err');
                   }
@@ -3988,8 +4065,26 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     }
 
     if (sc === 'ORV-119') {
-      const pendingItems = ctx.outbox.filter((o) => o.status === 'pending');
+      const allPendingChronological = [...ctx.outbox.filter((o) => o.status === 'pending')].sort((a, b) =>
+        String(a.createdAt || '').localeCompare(String(b.createdAt || '')),
+      );
+      const needsReviewItems = allPendingChronological.filter((o) => !o.userId || !o.tenantId);
+      const pendingItems = allPendingChronological.filter((o) => Boolean(o.userId) && Boolean(o.tenantId));
       const conflictItems = ctx.outbox.filter((o) => o.status === 'conflict');
+      const blockedRefs = new Set<string>();
+      for (const c of conflictItems) {
+        extractOutboxCreatedRefs(c).forEach((r) => blockedRefs.add(r));
+      }
+      for (const r of needsReviewItems) {
+        extractOutboxCreatedRefs(r).forEach((ref) => blockedRefs.add(ref));
+      }
+      const blockedPendingIds = new Set<string>();
+      for (const p of pendingItems) {
+        if (extractOutboxDepRefs(p).some((d) => blockedRefs.has(d))) {
+          blockedPendingIds.add(p.id);
+          extractOutboxCreatedRefs(p).forEach((r) => blockedRefs.add(r));
+        }
+      }
 
       return (
         <div className="space-y-3">
@@ -4018,7 +4113,12 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               <div className="text-[var(--text-muted)]">
                 الاتصال: <strong className={ctx.online ? 'text-[var(--income)]' : 'text-[var(--warning)]'}>{ctx.online ? 'متصل بالخادم' : 'دون اتصال'}</strong>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {needsReviewItems.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-[var(--warning-soft)] text-[var(--wa)] font-bold font-mono-num">
+                    للمراجعة: {needsReviewItems.length}
+                  </span>
+                )}
                 <span className="px-2 py-0.5 rounded-full bg-[var(--warning-soft)] text-[var(--wa)] font-bold font-mono-num">
                   معلقة: {pendingItems.length}
                 </span>
@@ -4027,6 +4127,74 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 </span>
               </div>
             </div>
+
+            {needsReviewItems.length > 0 && (() => {
+              const isOwnerUser = ctx.user.roleKey === 'owner';
+              return (
+                <div className="space-y-2">
+                  <div className="text-xs font-bold text-[var(--wa)] flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>عمليات قديمة بدون مستخدم مسجل ({needsReviewItems.length}) — للمراجعة فقط:</span>
+                  </div>
+                  <div className="p-2.5 rounded-[8px] border border-[var(--warning-bd)] bg-[var(--warning-soft)]/30 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
+                    {isOwnerUser
+                      ? 'هذه العمليات محفوظة قبل ربط الطابور بالمستخدم، لذلك لا تُرسل تلقائياً. بصفتك مالك المنشأة يمكنك مراجعتها واعتماد إرسالها أو حذفها مع التسجيل في سجل التدقيق.'
+                      : 'هذه العمليات محفوظة قبل ربط الطابور بالمستخدم، ولن تُرسل تلقائياً. اعتماد أو حذف العمليات القديمة متاح لمالك المنشأة فقط.'}
+                  </div>
+                  {needsReviewItems.map((o) => (
+                    <div key={o.id} className="p-3 rounded-[var(--r-tile)] border border-[var(--warning-bd)] bg-[var(--warning-soft)]/20 text-xs space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="font-bold text-[var(--text)] text-[13px]">{o.label}</div>
+                          <div className="font-mono-num text-[11px] text-[var(--text-muted)] mt-0.5">
+                            {o.endpoint}
+                            {o.createdAt ? ` · ${formatDateAr(o.createdAt.slice(0, 10), ctx.lang)}` : ''}
+                          </div>
+                        </div>
+                        <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-[var(--warning-soft)] text-[var(--wa)] shrink-0">
+                          تحتاج مراجعة
+                        </span>
+                      </div>
+                      {isOwnerUser ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await updateOutboxItem({
+                                  ...o,
+                                  tenantId: ctx.user.tenantId,
+                                  userId: ctx.user.id,
+                                  legacyApproved: true,
+                                  payload: { ...o.payload, userId: ctx.user.id },
+                                });
+                                await ctx.runSync();
+                              } catch (err) {
+                                ctx.notify(err instanceof Error ? err.message : 'تعذر اعتماد العملية', 'err');
+                              }
+                            }}
+                            className={`${btnPrimary} min-h-[44px] px-3 text-xs`}
+                          >
+                            اعتماد وإرسال بحسابي الحالي
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLegacyDeleteTarget(o)}
+                            className={`${btnDanger} min-h-[44px] px-3 text-xs`}
+                          >
+                            حذف
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="text-[11.5px] font-semibold text-[var(--wa)]">
+                          اعتماد أو حذف هذه العملية متاح لمالك المنشأة فقط.
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
 
             {conflictItems.length > 0 && (
               <div className="space-y-2">
@@ -4041,15 +4209,16 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                         <div className="font-bold text-[var(--text)] text-[13px]">{o.label}</div>
                         <div className="text-[11px] text-[var(--text-muted)] font-mono-num mt-0.5">
                           معرّف العملية: {o.id.slice(0, 16)}...
+                          {o.createdAt ? ` · ${formatDateAr(o.createdAt.slice(0, 10), ctx.lang)}` : ''}
                         </div>
                       </div>
                       <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-[var(--expense)] text-white shrink-0">
-                        تعارض 409
+                        تعارض
                       </span>
                     </div>
 
                     <div className="p-2.5 rounded-[8px] border border-[var(--error-bd)] bg-[var(--surface-1)] text-[var(--expense)] text-[12px] leading-relaxed">
-                      <span className="font-bold">سبب التعارض بالتفصيل: </span>
+                      <span className="font-bold">سبب التعارض: </span>
                       <span>{o.lastError || 'حدث تعارض في التحقق من الشروط أو البيانات المعتمدة على الخادم.'}</span>
                     </div>
 
@@ -4110,54 +4279,70 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             {pendingItems.length > 0 && (
               <div className="space-y-2 pt-1">
                 <div className="text-xs font-bold text-[var(--wa)]">
-                  العمليات المعلقة بانتظار المزامنة ({pendingItems.length}):
+                  العمليات المعلقة بانتظار المزامنة ({pendingItems.length} — مرتبة من الأقدم للأحدث):
                 </div>
-                {pendingItems.map((o) => (
-                  <div key={o.id} className="p-3 rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/40 text-xs space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="font-bold text-[var(--text)]">{o.label}</div>
-                        <div className="font-mono-num text-[11px] text-[var(--text-muted)] mt-0.5">
-                          {o.endpoint} · محاولات: {o.tries || 0}
+                {pendingItems.map((o) => {
+                  const isBlocked = blockedPendingIds.has(o.id);
+                  return (
+                    <div key={o.id} className="p-3 rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/40 text-xs space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="font-bold text-[var(--text)]">{o.label}</div>
+                          <div className="font-mono-num text-[11px] text-[var(--text-muted)] mt-0.5">
+                            {o.endpoint} · محاولات: {o.tries || 0}
+                            {o.createdAt ? ` · ${formatDateAr(o.createdAt.slice(0, 10), ctx.lang)}` : ''}
+                          </div>
                         </div>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[11px] font-bold shrink-0 ${
+                            isBlocked ? 'bg-[var(--error-soft)] text-[var(--expense)]' : 'bg-[var(--warning-soft)] text-[var(--wa)]'
+                          }`}
+                        >
+                          {isBlocked ? 'متوقفة على تعارض' : 'معلقة'}
+                        </span>
                       </div>
-                      <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-[var(--warning-soft)] text-[var(--wa)]">
-                        معلقة
-                      </span>
-                    </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            await ctx.runSync();
-                          } catch (err) {
-                            ctx.notify(err instanceof Error ? err.message : 'تعذر إرسال العملية', 'err');
-                          }
-                        }}
-                        className={`${btnPrimary} min-h-[44px] px-3 text-xs`}
-                      >
-                        إرسال الآن
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            await removeOutboxItem(o.id);
-                            await ctx.refreshAll();
-                            ctx.notify('تمت إزالة العملية من الطابور', 'ok');
-                          } catch (err) {
-                            ctx.notify(err instanceof Error ? err.message : 'تعذر إزالة العملية', 'err');
-                          }
-                        }}
-                        className={`${btnDanger} min-h-[44px] px-3 text-xs`}
-                      >
-                        حذف
-                      </button>
+                      {isBlocked && (
+                        <div className="text-[11.5px] text-[var(--expense)] font-semibold">
+                          تعتمد على عملية متعارضة أو بانتظار المراجعة — لن تُرسل قبل حسمها.
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {!isBlocked && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await ctx.runSync();
+                              } catch (err) {
+                                ctx.notify(err instanceof Error ? err.message : 'تعذر إرسال العملية', 'err');
+                              }
+                            }}
+                            className={`${btnPrimary} min-h-[44px] px-3 text-xs`}
+                          >
+                            إرسال الآن
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await removeOutboxItem(o.id);
+                              await ctx.refreshAll();
+                              ctx.notify('تمت إزالة العملية من الطابور', 'ok');
+                            } catch (err) {
+                              ctx.notify(err instanceof Error ? err.message : 'تعذر إزالة العملية', 'err');
+                            }
+                          }}
+                          className={`${btnDanger} min-h-[44px] px-3 text-xs`}
+                        >
+                          حذف
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
@@ -4167,25 +4352,53 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               </div>
             )}
           </div>
+          <ConfirmSheet
+            open={Boolean(legacyDeleteTarget)}
+            title="تأكيد حذف عملية قديمة"
+            message={
+              legacyDeleteTarget
+                ? `هل أنت متأكد من حذف العملية القديمة "${legacyDeleteTarget.label}"؟ سيتم تسجيل الحذف في سجل التدقيق ولا يمكن التراجع عنه.`
+                : ''
+            }
+            confirmLabel="تأكيد الحذف وتسجيله"
+            tone="danger"
+            onCancel={() => setLegacyDeleteTarget(null)}
+            onConfirm={async () => {
+              if (!legacyDeleteTarget) return;
+              const target = legacyDeleteTarget;
+              try {
+                await apiFetch('/api/sync/legacy-audit', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    action: 'delete',
+                    opId: target.id,
+                    endpoint: target.endpoint,
+                    label: target.label,
+                  }),
+                });
+                await removeOutboxItem(target.id);
+                setLegacyDeleteTarget(null);
+                await ctx.refreshAll();
+                ctx.notify('تم حذف العملية القديمة وتسجيلها في سجل التدقيق', 'ok');
+              } catch (err) {
+                ctx.notify(err instanceof Error ? err.message : 'يتطلب الحذف اتصالاً بالخادم لتسجيله في سجل التدقيق', 'err');
+              }
+            }}
+          />
         </div>
       );
     }
 
     if (sc === 'ORV-120') {
       const canEditAppPrefs = ctx.can('ORV-110', 'edit') && ctx.user.roleKey !== 'platform';
-      const saveAppPin = () => {
-        if (appPinEnabled && appPinInput.trim().length < 4) {
-          ctx.notify('يرجى إدخال رمز قفل مكوّن من 4 أرقام على الأقل', 'warn');
-          return;
-        }
+      const saveAppPin = async () => {
         try {
-          window.localStorage.setItem(
-            `orvex_lock_cfg_${ctx.user.id}`,
-            JSON.stringify({ enabled: appPinEnabled, pin: appPinInput.trim() }),
-          );
-          ctx.notify(appPinEnabled ? 'تم تفعيل وحفظ رمز قفل التطبيق' : 'تم إيقاف قفل التطبيق السريع', 'ok');
-        } catch {
-          ctx.notify('تعذر حفظ إعدادات القفل محلياً', 'err');
+          const saved = await saveLocalPin(ctx.user.id, appPinEnabled, appPinInput);
+          setAppPinConfigured(Boolean(saved));
+          setAppPinInput('');
+          ctx.notify(appPinEnabled ? 'تم تشفير وحفظ رمز قفل الجهاز بنجاح' : 'تم إيقاف قفل التطبيق السريع', 'ok');
+        } catch (err) {
+          ctx.notify(err instanceof Error ? err.message : 'تعذر حفظ إعدادات القفل محلياً', 'err');
         }
       };
 
@@ -4303,35 +4516,11 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             )}
 
             <div className="pt-3 border-t border-[var(--border)] space-y-2.5">
-              <div className="font-bold text-sm text-[var(--text)]">الأمان وقفل التطبيق السريع (PIN والبصمة)</div>
-              {ctx.user.roleKey !== 'platform' && (
-                <div className="flex items-center justify-between gap-2 text-xs text-[var(--text)] p-2.5 rounded-[var(--r-sm)] bg-[var(--surface-2)]/50 border border-[var(--bd)]">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Fingerprint className="w-4 h-4 text-[var(--pri)]" />
-                    <span>تفعيل قفل التطبيق بالبصمة</span>
-                  </span>
-                  <ToggleSwitch
-                    disabled={!canEditAppPrefs}
-                    checked={sBiometricLock}
-                    onChange={async (next) => {
-                      setSBiometricLock(next);
-                      if (!canEditAppPrefs) return;
-                      try {
-                        await apiFetch('/api/settings', {
-                          method: 'PUT',
-                          body: JSON.stringify({ biometricLock: next }),
-                        });
-                        await ctx.refreshAll();
-                        ctx.notify(next ? 'تم تفعيل قفل التطبيق بالبصمة' : 'تم إيقاف قفل البصمة', 'ok');
-                      } catch (err) {
-                        setSBiometricLock(!next);
-                        ctx.notify(err instanceof Error ? err.message : 'تعذر حفظ إعداد البصمة', 'err');
-                      }
-                    }}
-                    ariaLabel="تفعيل قفل التطبيق بالبصمة"
-                  />
-                </div>
-              )}
+              <div className="font-bold text-sm text-[var(--text)]">قفل الشاشة السريع لهذا الجهاز (PIN)</div>
+              <p className="text-[11px] text-[var(--mu)] leading-relaxed">
+                يُحفظ رمز القفل مشفّراً محلياً (SHA-256) لحماية الواجهة على هذا الجهاز فقط، ولا يُغني عن كلمة مرور الحساب على الخادم.
+                {appPinConfigured ? ' · يوجد رمز قفل محفوظ حالياً.' : ''}
+              </p>
               <div className="flex items-center justify-between gap-2 text-xs text-[var(--text)]">
                 <span>تفعيل قفل الشاشة برمز مرور سريع لهذا الجهاز</span>
                 <ToggleSwitch checked={appPinEnabled} onChange={setAppPinEnabled} ariaLabel="تفعيل قفل الشاشة برمز مرور سريع لهذا الجهاز" />
@@ -5148,6 +5337,11 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     type="button"
                     disabled={settingsSaving}
                     onClick={() => {
+                      const fyPattern = /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+                      if (!fyPattern.test(sFiscalStart.trim()) || !fyPattern.test(sFiscalEnd.trim()) || sFiscalStart.trim() === sFiscalEnd.trim()) {
+                        setSettingsSaveError('أدخل بداية ونهاية السنة المالية بصيغة MM-DD صحيحة ومختلفة (مثل 01-01 و 12-31 أو 04-01 و 03-31).');
+                        return;
+                      }
                       if (sTaxRate < 0 || sTaxRate > 100 || sExtraTaxRate < 0 || sExtraTaxRate > 100) {
                         setSettingsSaveError('نسب الضرائب يجب أن تكون بين 0 و 100.');
                         return;
@@ -5155,8 +5349,8 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                       saveTenantPatch(
                         {
                           currency: sCurrency,
-                          fiscalYearStart: sFiscalStart,
-                          fiscalYearEnd: sFiscalEnd,
+                          fiscalYearStart: sFiscalStart.trim(),
+                          fiscalYearEnd: sFiscalEnd.trim(),
                           taxNo: sTaxNo,
                           taxRate: sTaxRate,
                           taxEnabled: sTaxEn,
@@ -5226,10 +5420,6 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   <span>السماح بتحصيل دفعة مقدمة أعلى من المديونية الحالية</span>
                   <ToggleSwitch disabled={!canEditSettings} checked={sAdvanceCredit} onChange={setSAdvanceCredit} ariaLabel="السماح بتحصيل دفعة مقدمة أعلى من المديونية الحالية" />
                 </div>
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span>السماح بالبيع مع رصيد مخزني سالب (مع إشعار تنبيه)</span>
-                  <ToggleSwitch disabled={!canEditSettings} checked={sAllowNegStock} onChange={setSAllowNegStock} ariaLabel="السماح بالبيع مع رصيد مخزني سالب" />
-                </div>
                 {canEditSettings && (
                   <button
                     type="button"
@@ -5238,7 +5428,6 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                       saveTenantPatch(
                         {
                           allowAdvanceCredit: sAdvanceCredit,
-                          allowNegativeStock: sAllowNegStock,
                           creditLimitMode: sCreditLimitMode,
                           maxDiscountPct: Math.max(0, Math.min(100, sMaxDiscountPct)),
                           defaultSalePayMethod: sDefaultSalePay,
@@ -5272,10 +5461,6 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   </select>
                 </div>
                 <div className="flex items-center justify-between gap-2 text-xs">
-                  <span>عدم زيادة المخزون عند إنشاء طلب شراء إلا بعد استلام الفاتورة</span>
-                  <ToggleSwitch disabled={!canEditSettings} checked={sRequireOrderRecv} onChange={setSRequireOrderRecv} ariaLabel="عدم زيادة المخزون عند إنشاء طلب شراء إلا بعد استلام الفاتورة" />
-                </div>
-                <div className="flex items-center justify-between gap-2 text-xs">
                   <span>تحديث متوسط التكلفة المرجح للصنف تلقائياً عند الشراء</span>
                   <ToggleSwitch disabled={!canEditSettings} checked={sAutoUpdateCost} onChange={setSAutoUpdateCost} ariaLabel="تحديث متوسط التكلفة المرجح للصنف تلقائياً عند الشراء" />
                 </div>
@@ -5287,7 +5472,6 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                       saveTenantPatch(
                         {
                           defaultPurchasePayMethod: sDefaultPurchasePay,
-                          requireOrderReceiving: sRequireOrderRecv,
                           autoUpdateCostOnPurchase: sAutoUpdateCost,
                         },
                         'تم حفظ إعدادات المشتريات والتوريد',
@@ -5307,15 +5491,14 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-xs font-medium mb-1">طريقة تقييم المخزون</label>
-                    <select
-                      className={inputCls}
-                      disabled={!canEditSettings}
-                      value={sValuationMethod}
-                      onChange={(e) => setSValuationMethod(e.target.value as 'weighted_avg' | 'fifo')}
-                    >
-                      <option value="weighted_avg">المتوسط المرجح (WAC)</option>
-                      <option value="fifo">الوارد أولاً صادر أولاً (FIFO)</option>
-                    </select>
+                    <div className="px-3 py-2 rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface-2)] text-xs font-bold text-[var(--text)]">
+                      المتوسط المرجح (Weighted Average)
+                    </div>
+                    {sValuationMethod === 'fifo' && (
+                      <div className="text-[11px] text-[var(--wa)] mt-1">
+                        ملاحظة: الإعداد المحفوظ لهذه المنشأة هو (FIFO)، والتشغيل الفعلي حالياً يتم بالمتوسط المرجح.
+                      </div>
+                    )}
                   </div>
                   <div>
                     <label className="block text-xs font-medium mb-1">الحد الأدنى الافتراضي للطلب</label>
@@ -5329,13 +5512,21 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     />
                   </div>
                 </div>
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span>السماح بصرف أو بيع كميات تتجاوز الرصيد المتاح (مخزون سالب)</span>
-                  <ToggleSwitch disabled={!canEditSettings} checked={sAllowNegStock} onChange={setSAllowNegStock} ariaLabel="السماح بصرف أو بيع كميات تتجاوز الرصيد المتاح" />
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span>السماح بالبيع مع رصيد مخزني سالب (تجاوز نفاد المخزون)</span>
+                    <ToggleSwitch disabled={!canEditSettings} checked={sAllowNegStock} onChange={setSAllowNegStock} ariaLabel="السماح بالبيع مع رصيد مخزني سالب" />
+                  </div>
+                  {ctx.settings.blockOutOfStock !== undefined &&
+                    ctx.settings.blockOutOfStock === Boolean(ctx.settings.allowNegativeStock) && (
+                      <div className="text-[11px] text-[var(--wa)]">
+                        تعارض محفوظ سابقاً مع القيمة القديمة (blockOutOfStock)؛ المصدر المعتمد حالياً هو (allowNegativeStock).
+                      </div>
+                    )}
                 </div>
                 <div className="flex items-center justify-between gap-2 text-xs">
-                  <span>تفعيل تتبع تواريخ الصلاحية والدفعات للأصناف</span>
-                  <ToggleSwitch disabled={!canEditSettings} checked={sTrackExpiry} onChange={setSTrackExpiry} ariaLabel="تفعيل تتبع تواريخ الصلاحية والدفعات للأصناف" />
+                  <span>تفعيل تتبع تواريخ الصلاحية للأصناف (على مستوى الصنف فقط)</span>
+                  <ToggleSwitch disabled={!canEditSettings} checked={sTrackExpiry} onChange={setSTrackExpiry} ariaLabel="تفعيل تتبع تواريخ الصلاحية للأصناف" />
                 </div>
                 {canEditSettings && (
                   <button
@@ -5344,7 +5535,6 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     onClick={() =>
                       saveTenantPatch(
                         {
-                          valuationMethod: sValuationMethod,
                           defaultMinStock: Math.max(0, sDefaultMinStock),
                           allowNegativeStock: sAllowNegStock,
                           trackExpiryDates: sTrackExpiry,
@@ -5737,19 +5927,14 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     />
                     <button
                       type="button"
-                      onClick={() => {
-                        if (appPinEnabled && appPinInput.trim().length < 4) {
-                          ctx.notify('أدخل رمز PIN من 4 أرقام على الأقل', 'warn');
-                          return;
-                        }
+                      onClick={async () => {
                         try {
-                          window.localStorage.setItem(
-                            `orvex_lock_cfg_${ctx.user.id}`,
-                            JSON.stringify({ enabled: appPinEnabled, pin: appPinInput.trim() }),
-                          );
-                          ctx.notify(appPinEnabled ? 'تم حفظ رمز قفل التطبيق' : 'تم تعطيل رمز القفل', 'ok');
-                        } catch {
-                          ctx.notify('تعذر حفظ رمز القفل محلياً', 'err');
+                          const saved = await saveLocalPin(ctx.user.id, appPinEnabled, appPinInput);
+                          setAppPinConfigured(Boolean(saved));
+                          setAppPinInput('');
+                          ctx.notify(appPinEnabled ? 'تم تشفير وحفظ رمز قفل الجهاز' : 'تم تعطيل رمز القفل', 'ok');
+                        } catch (err) {
+                          ctx.notify(err instanceof Error ? err.message : 'تعذر حفظ رمز القفل محلياً', 'err');
                         }
                       }}
                       className={`${btnSecondary} w-full text-xs`}

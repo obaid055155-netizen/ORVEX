@@ -476,10 +476,34 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
   async function saveParty(isSup: boolean, closeSheet?: () => void) {
     try {
       const existing = editingPartyId ? ctx.parties.find((x) => x.id === editingPartyId) : undefined;
-      await apiFetch('/api/parties', {
+      const clientId =
+        !editingPartyId
+          ? typeof crypto !== 'undefined' && 'randomUUID' in crypto
+            ? crypto.randomUUID()
+            : `party-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+          : undefined;
+      const baseSnapshot = existing
+        ? {
+            name: existing.name || '',
+            shopName: existing.shop_name || '',
+            phone: existing.phone || '',
+            altPhone: existing.alt_phone || '',
+            email: existing.email || '',
+            address: existing.address || '',
+            city: existing.city || '',
+            creditLimit: Number(existing.credit_limit || 0),
+            groupName: existing.group_name || '',
+          }
+        : undefined;
+      const res = await apiFetch<{ queuedOffline?: boolean }>('/api/parties', {
         method: 'POST',
+        tenantId: ctx.user.tenantId,
+        userId: ctx.user.id,
+        offlineLabel: `${editingPartyId ? 'تعديل' : 'إضافة'} ${isSup ? 'مورد' : 'عميل'}: ${pName.trim()}`,
         body: JSON.stringify({
           id: editingPartyId || undefined,
+          clientId,
+          _baseSnapshot: baseSnapshot,
           type: isSup ? 'supplier' : 'customer',
           entityKind: pEntityKind,
           name: pName.trim(),
@@ -507,7 +531,12 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
       setPOpening(0);
       setPRepId('');
       await ctx.refreshAll();
-      ctx.notify('تم حفظ البيانات بنجاح', 'ok');
+      ctx.notify(
+        res.queuedOffline
+          ? 'تم حفظ العملية في طابور المزامنة دون إنترنت وستُرسل تلقائياً عند توفر الشبكة'
+          : 'تم حفظ البيانات بنجاح',
+        res.queuedOffline ? 'warn' : 'ok',
+      );
       if (closeSheet) {
         closeSheet();
       } else {
@@ -736,9 +765,10 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
     () => getLocalDateOffset((Number(ctx.settings.expiryAlertMonths || 1) || 1) * 30),
     [ctx.settings.expiryAlertMonths],
   );
+  const trackExpiryEnabled = ctx.settings.trackExpiryDates !== false;
   const expiringCount = useMemo(
-    () => ctx.items.filter((i) => Boolean(i.expiry_date) && String(i.expiry_date) <= soonExpiryCutoff).length,
-    [ctx.items, soonExpiryCutoff],
+    () => (trackExpiryEnabled ? ctx.items.filter((i) => Boolean(i.expiry_date) && String(i.expiry_date) <= soonExpiryCutoff).length : 0),
+    [ctx.items, soonExpiryCutoff, trackExpiryEnabled],
   );
   const inventoryModuleTabs = useMemo(
     () =>
@@ -1196,31 +1226,33 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
 
         {itemAdvancedOpen && (
           <div className={`${cardCls} p-3.5 space-y-3`}>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className={`grid ${trackExpiryEnabled ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5`}>
               <div>
                 <label className="block text-[12.5px] font-bold text-[var(--text-muted)] mb-1">حد الطلب (التنبيه)</label>
                 <input type="number" min="0" className={`${inputCls} tabular-nums`} value={itMin} onChange={(e) => setItMin(Number(e.target.value))} />
               </div>
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-[12.5px] font-bold text-[var(--text-muted)]">تاريخ الانتهاء</label>
-                  {itExpiryDate && (
-                    <button
-                      type="button"
-                      onClick={() => setItExpiryDate('')}
-                      className="text-[11.5px] font-bold text-[var(--expense)] cursor-pointer"
-                    >
-                      مسح
-                    </button>
-                  )}
+              {trackExpiryEnabled && (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[12.5px] font-bold text-[var(--text-muted)]">تاريخ الانتهاء</label>
+                    {itExpiryDate && (
+                      <button
+                        type="button"
+                        onClick={() => setItExpiryDate('')}
+                        className="text-[11.5px] font-bold text-[var(--expense)] cursor-pointer"
+                      >
+                        مسح
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="date"
+                    className={`${inputCls} tabular-nums`}
+                    value={itExpiryDate}
+                    onChange={(e) => setItExpiryDate(e.target.value)}
+                  />
                 </div>
-                <input
-                  type="date"
-                  className={`${inputCls} tabular-nums`}
-                  value={itExpiryDate}
-                  onChange={(e) => setItExpiryDate(e.target.value)}
-                />
-              </div>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
@@ -3822,28 +3854,29 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
                   const orig = ctx.parties.find((x) => x.id === editingCreditParty.id);
                   if (!orig) return;
                   try {
-                    await apiFetch('/api/parties', {
+                    const res = await apiFetch<{ queuedOffline?: boolean }>('/api/parties', {
                       method: 'POST',
+                      tenantId: ctx.user.tenantId,
+                      userId: ctx.user.id,
+                      offlineLabel: `تعديل مجموعة/ائتمان العميل: ${orig.name}`,
                       body: JSON.stringify({
                         id: orig.id,
-                        type: orig.type,
-                        entityKind: orig.entity_kind,
-                        name: orig.name,
-                        shopName: orig.shop_name,
-                        phone: orig.phone,
-                        city: orig.city,
-                        address: orig.address,
-                        lat: orig.lat,
-                        lng: orig.lng,
+                        _baseSnapshot: {
+                          creditLimit: Number(orig.credit_limit || 0),
+                          groupName: orig.group_name || '',
+                        },
                         creditLimit: editingCreditParty.creditLimit,
                         groupName: editingCreditParty.group,
-                        opening: orig.opening,
-                        branchId: orig.branch_id,
                       }),
                     });
                     setEditingCreditParty(null);
                     await ctx.refreshAll();
-                    ctx.notify('تم تحديث المجموعة والحد الائتماني', 'ok');
+                    ctx.notify(
+                      res.queuedOffline
+                        ? 'تم حفظ التعديل محلياً دون إنترنت وسيُزامن تلقائياً عند توفر الشبكة'
+                        : 'تم تحديث المجموعة والحد الائتماني',
+                      res.queuedOffline ? 'warn' : 'ok',
+                    );
                   } catch (err) {
                     ctx.notify(err instanceof Error ? err.message : 'تعذر الحفظ', 'err');
                   }
@@ -3899,10 +3932,10 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
   // ==================== ORV-042..051 INVENTORY ====================
   if (sc === 'ORV-042' || sc === 'ORV-049' || sc === 'ORV-050' || sc === 'ORV-051') {
     const items = ctx.items.filter((it) => {
-      const isExpiredOrSoon = Boolean(it.expiry_date) && String(it.expiry_date) <= soonExpiryCutoff;
+      const isExpiredOrSoon = trackExpiryEnabled && Boolean(it.expiry_date) && String(it.expiry_date) <= soonExpiryCutoff;
       if (sc === 'ORV-049' && (it.is_service || it.stockQty > it.min_stock)) return false;
       if (inventoryFilter === 'low' && (it.is_service || it.stockQty > it.min_stock)) return false;
-      if (inventoryFilter === 'expiring' && !isExpiredOrSoon) return false;
+      if (trackExpiryEnabled && inventoryFilter === 'expiring' && !isExpiredOrSoon) return false;
       if (inventoryFilter === 'service' && !it.is_service) return false;
       if (inventoryFilter === 'damaged' && it.damagedQty <= 0) return false;
       if (search.trim()) {
@@ -4026,10 +4059,10 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
             </div>
           )}
           <div className="px-1.5">
-            <div className="text-[12.5px] font-bold text-[var(--text-muted)]">ناقص / منتهي</div>
+            <div className="text-[12.5px] font-bold text-[var(--text-muted)]">{trackExpiryEnabled ? 'ناقص / منتهي' : 'ناقص المخزون'}</div>
             <div className={`text-[17px] font-extrabold tabular-nums mt-0.5 ${lowStockCount + expiringCount > 0 ? 'text-[var(--expense)]' : 'text-[var(--income)]'}`}>
               {lowStockCount}
-              {expiringCount > 0 ? ` / ${expiringCount}` : ''}
+              {trackExpiryEnabled && expiringCount > 0 ? ` / ${expiringCount}` : ''}
             </div>
           </div>
         </div>
@@ -4070,7 +4103,7 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
               {[
                 { k: 'all', l: 'الكل' },
                 { k: 'low', l: `ناقص (${lowStockCount})` },
-                { k: 'expiring', l: `منتهي / قريب (${expiringCount})` },
+                ...(trackExpiryEnabled ? [{ k: 'expiring', l: `منتهي / قريب (${expiringCount})` }] : []),
                 { k: 'damaged', l: 'به تالف' },
                 { k: 'service', l: 'خدمات' },
               ].map((f) => (
@@ -4096,8 +4129,8 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
           <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
             {items.map((it) => {
               const isLow = !it.is_service && it.stockQty <= it.min_stock;
-              const isExpired = Boolean(it.expiry_date) && String(it.expiry_date) < todayStr;
-              const isExpiringSoon = Boolean(it.expiry_date) && !isExpired && String(it.expiry_date) <= soonExpiryCutoff;
+              const isExpired = trackExpiryEnabled && Boolean(it.expiry_date) && String(it.expiry_date) < todayStr;
+              const isExpiringSoon = trackExpiryEnabled && Boolean(it.expiry_date) && !isExpired && String(it.expiry_date) <= soonExpiryCutoff;
               return (
                 <div
                   key={it.id}
@@ -4146,7 +4179,7 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
                       <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 tabular-nums truncate">
                         {it.barcode || 'بدون باركود'} · {it.is_service ? 'خدمة' : it.unit_name}
                         {it.pack_name ? ` (${it.pack_name} ×${it.unit_factor})` : ''}
-                        {it.expiry_date ? ` · انتهاء ${it.expiry_date}` : ''}
+                        {trackExpiryEnabled && it.expiry_date ? ` · انتهاء ${it.expiry_date}` : ''}
                       </div>
                     </div>
                   </div>
@@ -4230,7 +4263,7 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
                     {inspectedItem.is_service ? 'خدمي' : `${formatNum(inspectedItem.stockQty)} ${inspectedItem.unit_name}`}
                   </div>
                 </div>
-                {inspectedItem.expiry_date && (
+                {trackExpiryEnabled && inspectedItem.expiry_date && (
                   <div className="text-end">
                     <div className="text-[12px] font-bold text-[var(--text-muted)]">تاريخ الانتهاء</div>
                     <div className="text-[14px] font-extrabold tabular-nums text-[var(--text)]">{inspectedItem.expiry_date}</div>

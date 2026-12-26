@@ -28,8 +28,16 @@ import {
 } from './lib/api';
 import type { AccountingOverview, AppCtx, CustodySummaryRow, DashboardData, DocRow, ItemRow, OperationsBundle, PartyRow, TargetsBundle } from './lib/appTypes';
 import { setDisplayPrefs, type Lang } from './lib/i18n';
-import { getModuleForScreen, getParentScreen, getScreenDisplayName, OrvexNavContext } from './lib/navContext';
+import {
+  canOpenScreen,
+  getFirstPermittedScreen,
+  getModuleForScreen,
+  getPermittedParentScreen,
+  getScreenDisplayName,
+  OrvexNavContext,
+} from './lib/navContext';
 import { clearCacheStore, listOutbox } from './lib/offline';
+import { hasLocalPinEnabled, verifyLocalPin } from './lib/localPin';
 import { initPWA, useOnlineStatus } from './lib/pwa';
 import { isDeveloperOnlyScreen, isOwnerOnlyScreen } from './shared/catalog';
 import type { OutboxItem, PermissionAction, TenantSettings, UserSession } from './shared/types';
@@ -174,20 +182,8 @@ export default function App() {
   // Idle App Lock & Manual Lock Event Listener
   useEffect(() => {
     if (!user || !settings) return;
-    const readLockCfg = (): { enabled: boolean; pin: string } => {
-      try {
-        const raw = window.localStorage.getItem(`orvex_lock_cfg_${user.id}`);
-        if (!raw) return { enabled: false, pin: '' };
-        const parsed = JSON.parse(raw) as { enabled?: boolean; pin?: string };
-        return { enabled: Boolean(parsed.enabled && parsed.pin), pin: String(parsed.pin || '') };
-      } catch {
-        return { enabled: false, pin: '' };
-      }
-    };
-
     const handleManualLock = () => {
-      const cfg = readLockCfg();
-      if (cfg.enabled && cfg.pin.length >= 4) {
+      if (hasLocalPinEnabled(user.id)) {
         setPinEntry('');
         setPinError('');
         setAppLocked(true);
@@ -203,8 +199,7 @@ export default function App() {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const resetTimer = () => {
       if (timer) clearTimeout(timer);
-      const cfg = readLockCfg();
-      if (!cfg.enabled || cfg.pin.length < 4) return;
+      if (!hasLocalPinEnabled(user.id)) return;
       timer = setTimeout(() => {
         setPinEntry('');
         setPinError('');
@@ -269,16 +264,26 @@ export default function App() {
       setHistoryStack((s) => s.slice(0, -1));
       setScreen(prev.screen);
       setScreenParam(prev.param);
+      try {
+        window.history.replaceState({ orvexScreen: prev.screen, orvexParam: prev.param }, '', `#${prev.screen}`);
+      } catch {
+        // Ignore history restrictions in sandboxed environments
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
-    if (screen !== 'ORV-007') {
-      const fallback = getParentScreen(screen);
+    const fallback = getPermittedParentScreen(screen, can);
+    if (fallback && fallback !== screen) {
       setScreen(fallback);
       setScreenParam(null);
+      try {
+        window.history.replaceState({ orvexScreen: fallback, orvexParam: null }, '', `#${fallback}`);
+      } catch {
+        // Ignore history restrictions in sandboxed environments
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
-  }, [historyStack, screen]);
+  }, [historyStack, screen, can]);
 
   // Keep browser & Android hardware back button (WebView & Capacitor) synced inside the app
   useEffect(() => {
@@ -286,8 +291,21 @@ export default function App() {
     const handlePopState = () => {
       const nextHash = readScreenFromUrl();
       if (nextHash && nextHash !== screen) {
-        setScreen(nextHash);
-        setScreenParam(null);
+        const lastIdx = (() => {
+          for (let i = historyStack.length - 1; i >= 0; i--) {
+            if (historyStack[i].screen === nextHash) return i;
+          }
+          return -1;
+        })();
+        if (lastIdx >= 0) {
+          const target = historyStack[lastIdx];
+          setHistoryStack((s) => s.slice(0, lastIdx));
+          setScreen(target.screen);
+          setScreenParam(target.param);
+        } else {
+          setScreen(nextHash);
+          setScreenParam(null);
+        }
       } else {
         goBack();
       }
@@ -349,7 +367,7 @@ export default function App() {
       document.removeEventListener('backbutton', handleAndroidBack);
       capBackHandle?.remove();
     };
-  }, [user, screen, historyStack.length, goBack]);
+  }, [user, screen, historyStack, goBack]);
 
   const refreshInFlightRef = useRef<Promise<void> | null>(null);
   const lastAuthCheckRef = useRef<number>(0);
@@ -447,26 +465,67 @@ export default function App() {
       canTargets ? apiFetch<TargetsBundle>('/api/targets', { cacheKey: `tgt:${tId}:${uId}` }) : Promise.resolve(null),
     ]);
 
-    if (partiesRes.status === 'fulfilled' && partiesRes.value) setParties(partiesRes.value.parties || []);
-    else setParties([]);
-    if (itemsRes.status === 'fulfilled' && itemsRes.value) {
-      setItems(itemsRes.value.items || []);
-      setCategories(itemsRes.value.categories || []);
-      setUnits(itemsRes.value.units || []);
-      setWarehouses(itemsRes.value.warehouses || []);
-    } else {
-      setItems([]);
+    const isAuthError = (reason: unknown): boolean => {
+      const status = (reason as { status?: number } | null)?.status;
+      if (status === 401 || status === 403) return true;
+      const msg = reason instanceof Error ? reason.message : String(reason || '');
+      return /\b(401|403)\b|غير مصرح|انتهت الجلسة/.test(msg);
+    };
+
+    if (partiesRes.status === 'fulfilled') {
+      if (partiesRes.value) setParties(partiesRes.value.parties || []);
+      else setParties([]);
+    } else if (isAuthError(partiesRes.reason)) {
+      setParties([]);
     }
-    if (docsRes.status === 'fulfilled' && docsRes.value) setDocs(docsRes.value.docs || []);
-    else setDocs([]);
-    if (custRes.status === 'fulfilled' && custRes.value) setCustodyList(custRes.value.custody || []);
-    else setCustodyList([]);
-    if (appRes.status === 'fulfilled' && appRes.value) setApprovals(appRes.value.approvals || []);
-    else setApprovals([]);
-    if (accRes.status === 'fulfilled' && accRes.value) setAccounting(accRes.value);
-    else setAccounting(null);
-    if (tgtRes.status === 'fulfilled' && tgtRes.value) setTargetsBundle(tgtRes.value);
-    else setTargetsBundle(null);
+    if (itemsRes.status === 'fulfilled') {
+      if (itemsRes.value) {
+        setItems(itemsRes.value.items || []);
+        setCategories(itemsRes.value.categories || []);
+        setUnits(itemsRes.value.units || []);
+        setWarehouses(itemsRes.value.warehouses || []);
+      } else {
+        setItems([]);
+        setCategories([]);
+        setUnits([]);
+        setWarehouses([]);
+      }
+    } else if (isAuthError(itemsRes.reason)) {
+      setItems([]);
+      setCategories([]);
+      setUnits([]);
+      setWarehouses([]);
+    }
+    if (docsRes.status === 'fulfilled') {
+      if (docsRes.value) setDocs(docsRes.value.docs || []);
+      else setDocs([]);
+    } else if (isAuthError(docsRes.reason)) {
+      setDocs([]);
+    }
+    if (custRes.status === 'fulfilled') {
+      if (custRes.value) setCustodyList(custRes.value.custody || []);
+      else setCustodyList([]);
+    } else if (isAuthError(custRes.reason)) {
+      setCustodyList([]);
+    }
+    if (appRes.status === 'fulfilled') {
+      if (appRes.value) setApprovals(appRes.value.approvals || []);
+      else setApprovals([]);
+    } else if (isAuthError(appRes.reason)) {
+      setApprovals([]);
+    }
+    if (accRes.status === 'fulfilled') {
+      if (accRes.value) setAccounting(accRes.value);
+      else setAccounting(null);
+    } else if (isAuthError(accRes.reason)) {
+      setAccounting(null);
+    }
+    if (tgtRes.status === 'fulfilled') {
+      if (tgtRes.value) setTargetsBundle(tgtRes.value);
+      else setTargetsBundle(null);
+    } else if (isAuthError(tgtRes.reason)) {
+      setTargetsBundle(null);
+    }
     };
 
     const p = run().finally(() => {
@@ -558,6 +617,8 @@ export default function App() {
         const res = await syncPendingOutbox(user.tenantId, user.id);
         if (res.synced > 0) notify(`تمت مزامنة ${res.synced} عملية معلقة بنجاح`, 'ok');
         if (res.conflicts > 0) notify(`يوجد ${res.conflicts} تعارض يحتاج مراجعة في ORV-119`, 'warn');
+        if (res.blocked > 0) notify(`تم إيقاف ${res.blocked} عملية تابعة مؤقتاً بانتظار حل التعارضات في ORV-119`, 'warn');
+        if (res.needsReview > 0) notify(`توجد ${res.needsReview} عملية قديمة بدون مستخدم مسجل وتحتاج مراجعتك في ORV-119`, 'warn');
       }
       setOutbox(await listOutbox(user.tenantId, user.id));
       await refreshAll();
@@ -682,19 +743,13 @@ export default function App() {
 
   const lockApp = useCallback(() => {
     if (!user) return;
-    try {
-      const raw = window.localStorage.getItem(`orvex_lock_cfg_${user.id}`);
-      const parsed = raw ? (JSON.parse(raw) as { enabled?: boolean; pin?: string }) : null;
-      if (!parsed?.enabled || !parsed?.pin || parsed.pin.length < 4) {
-        notify('يرجى تعيين رمز قفل مكوّن من 4 أرقام أولاً من إعدادات الأمان.', 'warn');
-        return;
-      }
-      setPinEntry('');
-      setPinError('');
-      setAppLocked(true);
-    } catch {
-      notify('يرجى تعيين رمز قفل مكوّن من 4 أرقام أولاً.', 'warn');
+    if (!hasLocalPinEnabled(user.id)) {
+      notify('يرجى تعيين رمز قفل مكوّن من 4 أرقام أولاً من إعدادات الأمان.', 'warn');
+      return;
     }
+    setPinEntry('');
+    setPinError('');
+    setAppLocked(true);
   }, [user, notify]);
 
   const logout = useCallback(async () => {
@@ -720,8 +775,11 @@ export default function App() {
     setAuthScreen('ORV-002');
   }, [user]);
 
-  const canGoBack = historyStack.length > 0 || screen !== 'ORV-007';
-  const previousCode = historyStack.length > 0 ? historyStack[historyStack.length - 1].screen : screen !== 'ORV-007' ? getParentScreen(screen) : null;
+  const previousCode =
+    historyStack.length > 0
+      ? historyStack[historyStack.length - 1].screen
+      : getPermittedParentScreen(screen, can);
+  const canGoBack = historyStack.length > 0 || Boolean(previousCode && previousCode !== screen);
 
   const navCtxValue = useMemo(() => {
     const activeModule = getModuleForScreen(screen);
@@ -912,13 +970,17 @@ export default function App() {
   };
 
   function renderCurrentScreen(): React.ReactNode {
-    if (!can(screen, 'view')) {
+    if (!canOpenScreen(screen, can)) {
+      const firstPermitted = getFirstPermittedScreen(can, screen);
+      const canGoHome = screen !== 'ORV-007' && canOpenScreen('ORV-007', can);
       return (
         <div className={`${cardCls} p-5 text-center space-y-2.5`}>
           <ShieldAlert className="w-7 h-7 text-[var(--expense)] mx-auto" />
           <div className="font-bold text-[15px] text-[var(--text)]">غير مصرح بعرض هذه الشاشة</div>
           <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-            دورك الحالي ({user?.roleName}) لا يملك صلاحية العرض على هذه الوحدة.
+            {firstPermitted || canGoHome
+              ? `دورك الحالي (${user?.roleName}) لا يملك صلاحية العرض على هذه الوحدة.`
+              : `لا توجد صلاحيات مفعّلة لحسابك (${user?.roleName}) حالياً. تواصل مع مالك المنشأة لتفعيل الصلاحيات المطلوبة.`}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1.5">
             {canGoBack && (
@@ -926,9 +988,19 @@ export default function App() {
                 رجوع للشاشة السابقة
               </button>
             )}
-            <button type="button" onClick={() => ctx.go('ORV-007')} className={btnPrimary}>
-              العودة إلى الرئيسية
-            </button>
+            {canGoHome ? (
+              <button type="button" onClick={() => ctx.go('ORV-007')} className={btnPrimary}>
+                العودة إلى الرئيسية
+              </button>
+            ) : firstPermitted ? (
+              <button type="button" onClick={() => ctx.go(firstPermitted)} className={btnPrimary}>
+                فتح {getScreenDisplayName(firstPermitted, lang)}
+              </button>
+            ) : (
+              <button type="button" onClick={() => void ctx.logout()} className={btnDanger}>
+                تسجيل الخروج
+              </button>
+            )}
           </div>
         </div>
       );
@@ -942,9 +1014,6 @@ export default function App() {
 
     if (['ORV-130', 'ORV-131', 'ORV-132', 'ORV-121', 'ORV-122', 'ORV-123', 'ORV-124', 'ORV-125'].includes(screen)) {
       return <SalesPurchasesViews ctx={{ ...ctx, screen: 'ORV-012' }} />;
-    }
-    if (screen === 'ORV-081') {
-      return <SettingsCenterView ctx={ctx} />;
     }
     const num = Number(screen.replace('ORV-', ''));
     if ((num >= 12 && num <= 21) || (num >= 36 && num <= 41) || screen === 'ORV-062') {
@@ -1005,12 +1074,11 @@ export default function App() {
               </div>
               <form
                 className="space-y-3"
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
                   try {
-                    const raw = window.localStorage.getItem(`orvex_lock_cfg_${user.id}`);
-                    const parsed = raw ? (JSON.parse(raw) as { pin?: string }) : null;
-                    if (parsed?.pin && pinEntry === parsed.pin) {
+                    const ok = await verifyLocalPin(user.id, pinEntry);
+                    if (ok) {
                       setAppLocked(false);
                       setPinEntry('');
                       setPinError('');

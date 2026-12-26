@@ -230,17 +230,20 @@ export function PurchaseInvoiceScreen({
     return { grossSub, discountAmount, sub, tax, total, qtySum, rate };
   }, [lines, discountType, discountValue, ctx.settings.taxEnabled, ctx.settings.taxRate, taxKind, taxMode]);
 
-  // Keep paid amount auto-synced in the Save modal when user hasn't manually overridden it
+  // Keep paid amount auto-synced in the Save modal when user hasn't manually overridden it and autoFillPaidAmount is enabled
   useEffect(() => {
     if (!saveModalOpen || paidManuallyEdited) return;
     if (modalPayMode === 'credit') {
       setPaidInput('0');
       setPaidAmount(0);
+    } else if (ctx.settings.autoFillPaidAmount === false) {
+      setPaidInput('');
+      setPaidAmount(0);
     } else {
       setPaidInput(totals.total.toFixed(2));
       setPaidAmount(totals.total);
     }
-  }, [saveModalOpen, modalPayMode, totals.total, paidManuallyEdited, setPaidAmount]);
+  }, [saveModalOpen, modalPayMode, totals.total, paidManuallyEdited, setPaidAmount, ctx.settings.autoFillPaidAmount]);
 
   const numericPaid = useMemo(() => {
     const p = Number(paidInput);
@@ -278,8 +281,9 @@ export function PurchaseInvoiceScreen({
 
   const addItemLine = (item: ItemRow) => {
     const unitCost = round2(Number(item.cost || 0) > 0 ? Number(item.cost) : Number(item.price || 0));
+    const allowDup = Boolean(ctx.settings.allowDuplicateLines);
     setLines((prev) => {
-      const idx = prev.findIndex((l) => l.itemId === item.id && Number(l.unitFactor || 1) === 1);
+      const idx = allowDup ? -1 : prev.findIndex((l) => l.itemId === item.id && Number(l.unitFactor || 1) === 1);
       if (idx >= 0) {
         const next = [...prev];
         const row = next[idx];
@@ -468,6 +472,9 @@ export function PurchaseInvoiceScreen({
     } else if (initMode === 'credit') {
       setPaidManuallyEdited(false);
       setPaidInput('0');
+    } else if (ctx.settings.autoFillPaidAmount === false) {
+      setPaidManuallyEdited(false);
+      setPaidInput('');
     } else {
       setPaidManuallyEdited(false);
       setPaidInput(totals.total.toFixed(2));
@@ -485,6 +492,10 @@ export function PurchaseInvoiceScreen({
       setPaidInput('0');
       setPaidAmount(0);
       setPayMethod('credit');
+    } else if (ctx.settings.autoFillPaidAmount === false) {
+      setPaidInput('');
+      setPaidAmount(0);
+      setPayMethod(mode);
     } else {
       setPaidInput(totals.total.toFixed(2));
       setPaidAmount(totals.total);
@@ -536,7 +547,7 @@ export function PurchaseInvoiceScreen({
       partyId: partyId || null,
       supplierInvoiceNo: supplierInvoiceNo.trim(),
       payMethod: resolvedPayMethod,
-      paid: resolvedPayMethod === 'partial' ? numericPaid : undefined,
+      paid: resolvedPayMethod === 'partial' ? numericPaid : resolvedPayMethod === 'credit' ? 0 : numericPaid,
       accountId,
       currency: curr,
       exchangeRate,
@@ -591,6 +602,12 @@ export function PurchaseInvoiceScreen({
     if (lines.length === 0) {
       ctx.notify('أضف صنفاً واحداً على الأقل قبل المتابعة', 'warn');
       return;
+    }
+    if (ctx.settings.autoFillPaidAmount === false && modalPayMode !== 'credit') {
+      if (paidInput.trim() === '' || (totals.total > 0 && numericPaid <= 0)) {
+        ctx.notify('أدخل المبلغ المدفوع قبل الحفظ — لا يُرحّل الدفع النقدي بمبلغ فارغ', 'warn');
+        return;
+      }
     }
     if (creditBlockedOnCashSupplier) {
       ctx.notify('وجود باقٍ أو دفع آجل يتطلب اختيار مورد مسجل', 'warn');
@@ -724,9 +741,17 @@ export function PurchaseInvoiceScreen({
     }
     setSavingSupplier(true);
     try {
-      const res = await apiFetch<{ party?: PartyRow; id?: string }>('/api/parties', {
+      const clientId =
+        typeof crypto !== 'undefined' && 'randomUUID' in crypto
+          ? crypto.randomUUID()
+          : `sup-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const res = await apiFetch<{ party?: PartyRow; id?: string; queuedOffline?: boolean }>('/api/parties', {
         method: 'POST',
+        tenantId: ctx.user.tenantId,
+        userId: ctx.user.id,
+        offlineLabel: `إضافة مورد: ${newSupName.trim()}`,
         body: JSON.stringify({
+          clientId,
           type: 'supplier',
           name: newSupName.trim(),
           shopName: newSupName.trim(),
@@ -735,7 +760,7 @@ export function PurchaseInvoiceScreen({
         }),
       });
       await ctx.refreshAll();
-      const createdId = res.party?.id || res.id;
+      const createdId = res.party?.id || res.id || (res.queuedOffline ? clientId : undefined);
       if (createdId) {
         setPartyId(createdId);
         setSupplierSearch(newSupName.trim());
@@ -745,7 +770,12 @@ export function PurchaseInvoiceScreen({
       setNewSupName('');
       setNewSupPhone('');
       setNewSupTaxNo('');
-      ctx.notify('تمت إضافة المورد وربطه بالفاتورة', 'ok');
+      ctx.notify(
+        res.queuedOffline
+          ? 'تم حفظ المورد محلياً في طابور المزامنة وربطه بالفاتورة'
+          : 'تمت إضافة المورد وربطه بالفاتورة',
+        res.queuedOffline ? 'warn' : 'ok',
+      );
     } catch (err) {
       ctx.notify(err instanceof Error ? err.message : 'تعذر إضافة المورد', 'err');
     } finally {

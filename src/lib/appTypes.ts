@@ -144,6 +144,9 @@ export interface OperationsBundle {
     phone: string;
     role_id: string;
     role_key: RoleKey;
+    job_title?: string | null;
+    job_description?: string | null;
+    job_preset?: string | null;
     branch_id: string;
     rep_id: string | null;
     perms_json?: string | null;
@@ -195,6 +198,8 @@ export interface AccountingOverview {
   journals: Array<{ id: string; doc_id: string; doc_kind: string; doc_code: string; date: string; memo: string; lines_json: string; debit: number; credit: number; reversal_of: string | null; posted_at: string }>;
   trialBalance: { rows: Array<{ code: string; nameAr: string; nameEn: string; type: string; debit: number; credit: number; drBal: number; crBal: number }>; totalDr: number; totalCr: number; balanced: boolean; diff: number };
   incomeStatement: { sales: number; returns: number; netSales: number; cogs: number; grossProfit: number; opex: number; depreciation: number; payroll: number; adjustments: number; profit: number };
+  fiscalYearRange?: { from: string; to: string; startMmDd: string; endMmDd: string };
+  fiscalIncomeStatement?: { sales: number; returns: number; netSales: number; cogs: number; grossProfit: number; opex: number; depreciation: number; payroll: number; adjustments: number; profit: number };
   balanceSheet: Record<string, number>;
   cashFlow?: {
     operatingActivities: { netIncome: number; depreciation: number; arChange: number; apChange: number; inventoryChange: number; netOperating: number };

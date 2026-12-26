@@ -371,21 +371,42 @@ function addStockMove(
     }
   }
 
-  // Low stock notification check
-  const it2 = db.prepare('SELECT name, min_stock, is_service FROM items WHERE id = ? AND tenant_id = ?').get(itemId, tenantId) as
-    | { name: string; min_stock: number; is_service: number }
-    | undefined;
-  if (it2 && !it2.is_service) {
-    const stAll = getStockOf(tenantId, itemId, null);
-    if (stAll.qty <= it2.min_stock) {
-      db.prepare('INSERT INTO notifications (id, tenant_id, kind, text, screen, read, at) VALUES (?, ?, ?, ?, ?, 0, ?)').run(
-        uid(),
-        tenantId,
-        'stock',
-        `انخفاض مخزون الصنف "${it2.name}" (${stAll.qty})`,
-        'ORV-049',
-        nowIso(),
-      );
+  // Low stock notification check (respects warnLowStock and avoids repeating alerts while item remains below threshold)
+  const settingsForMove = getTenantSettings(tenantId);
+  if (settingsForMove.warnLowStock !== false && qtyBase < 0) {
+    const it2 = db.prepare('SELECT name, min_stock, is_service FROM items WHERE id = ? AND tenant_id = ?').get(itemId, tenantId) as
+      | { name: string; min_stock: number; is_service: number }
+      | undefined;
+    if (it2 && !it2.is_service) {
+      const stAll = getStockOf(tenantId, itemId, null);
+      if (stAll.qty <= it2.min_stock) {
+        const unreadExists = db
+          .prepare("SELECT id FROM notifications WHERE tenant_id = ? AND kind = 'stock' AND read = 0 AND text LIKE ? LIMIT 1")
+          .get(tenantId, `%"${it2.name}"%`);
+        if (!unreadExists) {
+          const qtyBefore = r2(stAll.qty - qtyBase);
+          let alreadyNotifiedInStreak = false;
+          if (qtyBefore <= it2.min_stock) {
+            const lastRestock = db
+              .prepare("SELECT COALESCE(MAX(created_at), '') as last_at FROM moves WHERE tenant_id = ? AND item_id = ? AND qty > 0")
+              .get(tenantId, itemId) as { last_at: string };
+            const prevNotif = db
+              .prepare("SELECT id FROM notifications WHERE tenant_id = ? AND kind = 'stock' AND text LIKE ? AND at >= ? LIMIT 1")
+              .get(tenantId, `%"${it2.name}"%`, lastRestock?.last_at || '');
+            if (prevNotif) alreadyNotifiedInStreak = true;
+          }
+          if (!alreadyNotifiedInStreak) {
+            db.prepare('INSERT INTO notifications (id, tenant_id, kind, text, screen, read, at) VALUES (?, ?, ?, ?, ?, 0, ?)').run(
+              uid(),
+              tenantId,
+              'stock',
+              `انخفاض مخزون الصنف "${it2.name}" (${stAll.qty})`,
+              'ORV-049',
+              nowIso(),
+            );
+          }
+        }
+      }
     }
   }
 }
@@ -480,6 +501,17 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
   validateDocAmountsAndLines(input);
 
   const settings = getTenantSettings(tenantId);
+  if (settings.allowDuplicateLines === false && ['sale', 'pos', 'purchase'].includes(input.kind) && Array.isArray(input.lines)) {
+    const seenLineKeys = new Set<string>();
+    for (const l of input.lines) {
+      const noteKey = String((l as { note?: string }).note || '').trim();
+      const key = `${l.itemId}:${Number(l.unitFactor || 1)}:${l.condition || 'good'}:${noteKey}`;
+      if (seenLineKeys.has(key)) {
+        throw new Error('إعداد تكرار الأصناف معطّل — يرجى دمج الكمية في سطر واحد.');
+      }
+      seenLineKeys.add(key);
+    }
+  }
   if (settings.subscription.plan === 'trial' && !['quote', 'order', 'opening', 'opening_stock'].includes(input.kind)) {
     const postedCount = (
       db.prepare("SELECT COUNT(*) as c FROM docs WHERE tenant_id = ? AND status = 'posted'").get(tenantId) as { c: number }
@@ -733,6 +765,19 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
   let linkedInvoiceUpdate: { id: string; paid: number; remaining: number } | null = null;
 
   if (input.kind === 'sale' || input.kind === 'pos') {
+    if (settings.autoFillPaidAmount === false && ['cash', 'bank', 'card'].includes(input.payMethod || '') && T.total > 0) {
+      const rawPaid = (input as { paid?: unknown }).paid;
+      if (rawPaid === undefined || rawPaid === null || String(rawPaid).trim() === '') {
+        throw new Error('إعداد الملء التلقائي للمبلغ المدفوع معطل — أدخل المبلغ المدفوع قبل ترحيل الفاتورة النقدية أو البنكية.');
+      }
+      const paidVal = r2(Number(rawPaid));
+      if (!Number.isFinite(paidVal) || paidVal <= 0) {
+        throw new Error('المبلغ المدفوع للفاتورة النقدية أو البنكية يجب أن يكون أكبر من صفر ولا يُحوّل إلى آجل تلقائياً.');
+      }
+      if (paidVal + 0.01 < T.total) {
+        throw new Error(`المبلغ المدفوع (${paidVal}) أقل من إجمالي الفاتورة النقدية (${T.total}) — عدّل المبلغ أو اختر سداداً جزئياً/آجلاً.`);
+      }
+    }
     const maxDiscPct = settings.maxDiscountPct !== undefined ? Number(settings.maxDiscountPct) : 100;
     if (maxDiscPct < 100) {
       const rawDiscVal = Math.max(0, Number(input.discountValue ?? input.discountAmount ?? 0));
@@ -852,6 +897,16 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       jLines.push({ acc: accId(tenantId, input.repId ? '1260' : '1200'), credit: cogsBase, repId: input.repId || null });
     }
   } else if (input.kind === 'purchase') {
+    if (settings.autoFillPaidAmount === false && ['cash', 'bank', 'card'].includes(input.payMethod || '') && T.total > 0) {
+      const rawPaid = (input as { paid?: unknown }).paid;
+      if (rawPaid === undefined || rawPaid === null || String(rawPaid).trim() === '') {
+        throw new Error('إعداد الملء التلقائي للمبلغ المدفوع معطل — أدخل المبلغ المدفوع قبل ترحيل فاتورة الشراء النقدية أو البنكية.');
+      }
+      const paidVal = r2(Number(rawPaid));
+      if (!Number.isFinite(paidVal) || paidVal <= 0 || paidVal + 0.01 < T.total) {
+        throw new Error('المبلغ المدفوع لفاتورة الشراء النقدية أو البنكية غير مكتمل ولا يُحوّل إلى آجل تلقائياً.');
+      }
+    }
     if (T.remaining > 0 && !input.partyId) {
       throw new Error('الشراء الآجل أو الجزئي يتطلب تحديد المورد لربط الذمم الدائنة.');
     }
@@ -1642,6 +1697,11 @@ export const saveDraftTx = db.transaction((tenantId: string, user: { id: string;
 
   const settings = getTenantSettings(tenantId);
   const docDate = input.date || todayIso();
+  const ym = docDate.slice(0, 7);
+  const closed = db.prepare("SELECT period FROM closed_periods WHERE tenant_id = ? AND period = ? AND status = 'closed'").get(tenantId, ym);
+  if (closed) {
+    throw new Error(`الفترة المحاسبية (${ym}) مقفلة — لا يمكن حفظ أو تعديل مسودة داخل فترة مقفلة.`);
+  }
   const code = existing?.code || input.code || nextDocCode(tenantId, 'DRF');
   const currency = input.currency || settings.currency || 'SAR';
   const rateRow = db.prepare('SELECT rate_to_base FROM exchange_rates WHERE tenant_id = ? AND currency = ?').get(tenantId, currency) as

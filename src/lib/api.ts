@@ -1,5 +1,15 @@
 import type { OutboxItem, TenantSettings, UserSession } from '../shared/types';
-import { cacheGet, cacheSet, enqueueOutbox, listOutbox, removeOutboxItem, updateOutboxItem } from './offline';
+import {
+  cacheGet,
+  cacheSet,
+  enqueueOutbox,
+  extractOutboxCreatedRefs,
+  extractOutboxDepRefs,
+  listOutbox,
+  removeOutboxItem,
+  sortOutboxOldestFirst,
+  updateOutboxItem,
+} from './offline';
 
 const TOKEN_KEY = 'orvex_auth_token';
 const SESSION_KEY = 'orvex_cached_session';
@@ -133,6 +143,10 @@ export async function apiFetch<T = Record<string, unknown>>(
   const isIdempotent = method === 'GET' || method === 'HEAD' || method === 'DELETE';
   const QUEUEABLE_ENDPOINTS = new Set(['/api/docs/post', '/api/docs/draft', '/api/visits', '/api/tasks', '/api/parties', '/api/hr/attendance']);
 
+  const cachedSession = getCachedSession();
+  const effectiveTenantId = tenantId || cachedSession?.user?.tenantId || '';
+  const effectiveUserId = userId || cachedSession?.user?.id || '';
+
   // Pre-generate opId BEFORE the first network send so the identical opId is used across retries
   let resolvedOpId = headers.get('x-op-id')?.trim() || '';
   if (method === 'POST' && QUEUEABLE_ENDPOINTS.has(url) && init.body) {
@@ -143,8 +157,8 @@ export async function apiFetch<T = Record<string, unknown>>(
         (typeof bodyObj.opId === 'string' && bodyObj.opId.trim() ? bodyObj.opId.trim() : '') ||
         crypto.randomUUID();
       bodyObj.opId = resolvedOpId;
-      if (userId && !bodyObj.userId) {
-        bodyObj.userId = userId;
+      if (effectiveUserId && !bodyObj.userId) {
+        bodyObj.userId = effectiveUserId;
       }
       init.body = JSON.stringify(bodyObj);
       headers.set('x-op-id', resolvedOpId);
@@ -167,7 +181,9 @@ export async function apiFetch<T = Record<string, unknown>>(
       data = { error: text || 'استجابة غير متوقعة من الخادم' };
     }
     if (!res.ok) {
-      throw new Error(String(data.error || `خطأ (${res.status})`));
+      const apiErr = new Error(String(data.error || `خطأ (${res.status})`)) as Error & { status?: number };
+      apiErr.status = res.status;
+      throw apiErr;
     }
     if (cacheKey && method === 'GET') {
       await cacheSet(cacheKey, data);
@@ -201,7 +217,7 @@ export async function apiFetch<T = Record<string, unknown>>(
     const isNetworkErr =
       (typeof navigator !== 'undefined' && !navigator.onLine) ||
       (err instanceof TypeError && /fetch|network|load/i.test(err.message));
-    if (isNetworkErr && method === 'POST' && QUEUEABLE_ENDPOINTS.has(url) && tenantId && init.body) {
+    if (isNetworkErr && method === 'POST' && QUEUEABLE_ENDPOINTS.has(url) && effectiveTenantId && init.body) {
       let payload: Record<string, unknown> = {};
       try {
         payload = JSON.parse(String(init.body)) as Record<string, unknown>;
@@ -211,11 +227,11 @@ export async function apiFetch<T = Record<string, unknown>>(
       const opId = resolvedOpId || (typeof payload.opId === 'string' && payload.opId.trim()) || crypto.randomUUID();
       const queued: OutboxItem = {
         id: opId,
-        tenantId,
-        userId: userId || (typeof payload.userId === 'string' ? payload.userId : undefined),
+        tenantId: effectiveTenantId,
+        userId: effectiveUserId || (typeof payload.userId === 'string' ? payload.userId : undefined),
         endpoint: url,
         method: 'POST',
-        payload: { ...payload, opId },
+        payload: { ...payload, opId, ...(effectiveUserId ? { userId: payload.userId || effectiveUserId } : {}) },
         label: offlineLabel || `عملية (${String(payload.kind || payload.type || payload.title || 'عملية')})`,
         status: 'pending',
         tries: 0,
@@ -231,23 +247,74 @@ export async function apiFetch<T = Record<string, unknown>>(
   }
 }
 
-export async function syncPendingOutbox(tenantId: string, userId?: string): Promise<{ synced: number; conflicts: number }> {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) return { synced: 0, conflicts: 0 };
+export function prepareSyncBatch(items: OutboxItem[], tenantId: string, userId?: string): {
+  opsToSend: OutboxItem[];
+  blockedByConflict: OutboxItem[];
+  needsReview: OutboxItem[];
+} {
+  const scoped = items.filter((i) => {
+    if (i.tenantId && i.tenantId !== tenantId) return false;
+    if (userId && i.userId && i.userId !== userId) return false;
+    return true;
+  });
+  const needsReview = sortOutboxOldestFirst(
+    scoped.filter((i) => i.status === 'pending' && (!i.userId || !i.tenantId)),
+  );
+  const blockedRefs = new Set<string>();
+  for (const c of scoped) {
+    if (c.status === 'conflict') {
+      extractOutboxCreatedRefs(c).forEach((r) => blockedRefs.add(r));
+    }
+  }
+  for (const r of needsReview) {
+    extractOutboxCreatedRefs(r).forEach((ref) => blockedRefs.add(ref));
+  }
+  const pendingBoundChronological = sortOutboxOldestFirst(
+    scoped.filter((i) => i.status === 'pending' && Boolean(i.userId) && Boolean(i.tenantId)),
+  );
+  const opsToSend: OutboxItem[] = [];
+  const blockedByConflict: OutboxItem[] = [];
+  for (const op of pendingBoundChronological) {
+    const deps = extractOutboxDepRefs(op);
+    if (deps.some((d) => blockedRefs.has(d))) {
+      blockedByConflict.push(op);
+      extractOutboxCreatedRefs(op).forEach((r) => blockedRefs.add(r));
+    } else {
+      opsToSend.push(op);
+    }
+  }
+  return { opsToSend, blockedByConflict, needsReview };
+}
+
+export async function syncPendingOutbox(
+  tenantId: string,
+  userId?: string,
+): Promise<{ synced: number; conflicts: number; blocked: number; needsReview: number }> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return { synced: 0, conflicts: 0, blocked: 0, needsReview: 0 };
   const items = await listOutbox(tenantId, userId);
-  const pending = items.filter((i) => i.status === 'pending');
-  if (pending.length === 0) return { synced: 0, conflicts: 0 };
+  const { opsToSend, blockedByConflict, needsReview } = prepareSyncBatch(items, tenantId, userId);
+  if (opsToSend.length === 0) {
+    return { synced: 0, conflicts: 0, blocked: blockedByConflict.length, needsReview: needsReview.length };
+  }
 
   const resp = await apiFetch<{ results: Array<{ id: string; status: 'sent' | 'conflict'; error?: string }> }>('/api/sync/push', {
     method: 'POST',
     body: JSON.stringify({
-      ops: pending.map((p) => ({ id: p.id, endpoint: p.endpoint, payload: p.payload })),
+      ops: opsToSend.map((p) => ({
+        id: p.id,
+        endpoint: p.endpoint,
+        payload: p.payload,
+        tenantId: p.tenantId,
+        userId: p.userId,
+        legacyApproved: p.legacyApproved,
+      })),
     }),
   });
 
   let synced = 0;
   let conflicts = 0;
   for (const r of resp.results || []) {
-    const orig = pending.find((p) => p.id === r.id);
+    const orig = opsToSend.find((p) => p.id === r.id);
     if (!orig) continue;
     if (r.status === 'sent') {
       await removeOutboxItem(r.id);
@@ -262,5 +329,5 @@ export async function syncPendingOutbox(tenantId: string, userId?: string): Prom
       conflicts++;
     }
   }
-  return { synced, conflicts };
+  return { synced, conflicts, blocked: blockedByConflict.length, needsReview: needsReview.length };
 }

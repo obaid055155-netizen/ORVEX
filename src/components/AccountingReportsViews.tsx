@@ -68,6 +68,7 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
   const [repAdvOpen, setRepAdvOpen] = useState(false);
   const [addCostCenterOpen, setAddCostCenterOpen] = useState(false);
   const [addAssetOpen, setAddAssetOpen] = useState(false);
+  const [incScope, setIncScope] = useState<'all' | 'fiscal_year'>('all');
 
   useEffect(() => {
     if (['ORV-098', 'ORV-099', 'ORV-100', 'ORV-101', 'ORV-102', 'ORV-103', 'ORV-104', 'ORV-105'].includes(sc)) {
@@ -597,7 +598,7 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
   }
 
   if (sc === 'ORV-093' || sc === 'ORV-094' || sc === 'ORV-095') {
-    const inc = acc?.incomeStatement;
+    const inc = incScope === 'fiscal_year' && acc?.fiscalIncomeStatement ? acc.fiscalIncomeStatement : acc?.incomeStatement;
     const bs = acc?.balanceSheet;
     return (
       <div className="space-y-3">
@@ -743,6 +744,33 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
         <SectionTabs tabs={accountingTabs} activeId={sc} onSelect={(id) => ctx.go(id)} />
         {sc === 'ORV-093' && inc && (
           <div className={`${cardCls} max-w-3xl p-4 space-y-2 text-[13px]`}>
+            {acc?.fiscalYearRange && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-1 border-b border-[var(--border)]">
+                <div className="inline-flex rounded-[10px] bg-[var(--surface-2)] p-0.5 border border-[var(--border)]">
+                  <button
+                    type="button"
+                    onClick={() => setIncScope('all')}
+                    className={`px-3 py-1 rounded-[8px] text-[12px] font-bold cursor-pointer ${
+                      incScope === 'all' ? 'orvex-pri-grad text-[var(--onpri)]' : 'text-[var(--text-muted)]'
+                    }`}
+                  >
+                    تراكمي (الكل)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIncScope('fiscal_year')}
+                    className={`px-3 py-1 rounded-[8px] text-[12px] font-bold cursor-pointer ${
+                      incScope === 'fiscal_year' ? 'orvex-pri-grad text-[var(--onpri)]' : 'text-[var(--text-muted)]'
+                    }`}
+                  >
+                    السنة المالية
+                  </button>
+                </div>
+                <span className="text-[11.5px] font-mono-num text-[var(--text-muted)]">
+                  {acc.fiscalYearRange.from} → {acc.fiscalYearRange.to}
+                </span>
+              </div>
+            )}
             <div className="flex justify-between gap-2 py-1"><span>إيراد المبيعات (4000)</span><span className="font-mono-num font-semibold">{formatMoney(inc.sales, curr, ctx.lang)}</span></div>
             <div className="flex justify-between gap-2 py-1 text-[var(--expense)]"><span>(-) مردودات المبيعات (4100)</span><span className="font-mono-num">{formatMoney(inc.returns, curr, ctx.lang)}</span></div>
             <div className="flex justify-between gap-2 font-bold border-t border-[var(--border)] pt-2"><span>صافي المبيعات</span><span className="font-mono-num">{formatMoney(inc.netSales, curr, ctx.lang)}</span></div>
@@ -904,6 +932,14 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
       <div className="space-y-3">
         <ScreenHeader code="ORV-097" lang={ctx.lang} />
         <SectionTabs tabs={accountingTabs} activeId="ORV-097" onSelect={(id) => ctx.go(id)} />
+        {acc?.fiscalYearRange && (
+          <div className={`${cardCls} px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs`}>
+            <span className="font-bold text-[var(--text-muted)]">نطاق السنة المالية الحالية</span>
+            <span className="font-mono-num font-extrabold text-[var(--brand)]">
+              {acc.fiscalYearRange.from} → {acc.fiscalYearRange.to}
+            </span>
+          </div>
+        )}
         <div className={`${cardCls} p-4 space-y-3`}>
           <div className="grid grid-cols-2 gap-2.5">
             <div>

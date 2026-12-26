@@ -930,6 +930,7 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
         setPartyId={setPartyId}
         repId={repId}
         docDate={docDate}
+        setDocDate={setDocDate}
         payMethod={salesPayMethod}
         setPayMethod={setSalesPayMethod}
         paidAmount={paidAmount}

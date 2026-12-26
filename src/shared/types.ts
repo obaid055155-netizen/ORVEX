@@ -127,6 +127,9 @@ export interface UserSession {
   roleId: string;
   roleKey: RoleKey;
   roleName: string;
+  jobTitle?: string;
+  jobDescription?: string;
+  jobPreset?: string;
   branchId?: string | null;
   repId?: string | null;
   allowedWarehouses?: string[];
@@ -407,6 +410,7 @@ export interface OutboxItem {
   id: string;
   tenantId: string;
   userId?: string;
+  legacyApproved?: boolean;
   endpoint: string;
   method: 'POST' | 'PUT' | 'DELETE';
   payload: Record<string, unknown>;

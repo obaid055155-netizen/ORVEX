@@ -22,6 +22,16 @@ import {
 import type { AppCtx } from '../lib/appTypes';
 import { exportReportTablePDF, exportRowsXLSX } from '../lib/exportPdfExcel';
 import { formatDateAr, formatMoney, formatNum, getLocalDateOffset, getLocalToday, labelKind } from '../lib/i18n';
+import {
+  computeCashAndBankBalance,
+  computeDocCashAmount,
+  computeDocDiscountAmount,
+  computePartyDocDelta,
+  computePartyOpeningAsOf,
+  isCashMovementIncluded,
+  labelPayMethodAr,
+} from '../lib/inquiriesCalc';
+import { resolveFiscalYearRange } from '../shared/catalog';
 import { BarcodeScannerSheet } from './BarcodeScannerSheet';
 import {
   BottomSheet,
@@ -265,9 +275,9 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
 
       case 'profit_summary':
       case 'sales_profit': {
-        const sales = docsInPeriod.filter((d) => d.kind === 'sale' && d.status === 'posted');
+        const sales = docsInPeriod.filter((d) => (d.kind === 'sale' || d.kind === 'pos') && d.status === 'posted');
         const returns = docsInPeriod.filter((d) => d.kind === 'sale_return' && d.status === 'posted');
-        const expenses = docsInPeriod.filter((d) => d.kind === 'expense' && d.status === 'posted');
+        const expenses = docsInPeriod.filter((d) => d.kind === 'expense' && d.status === 'posted' && d.source !== 'personal');
         const grossSales = sales.reduce((s, d) => s + Number(d.sub_total || d.total || 0), 0);
         const totalReturns = returns.reduce((s, d) => s + Number(d.sub_total || d.total || 0), 0);
         const netSales = grossSales - totalReturns;
@@ -311,7 +321,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
             d.code,
             d.party_name || 'بدون عميل',
             formatDateAr(d.date, ctx.lang),
-            d.pay_method === 'credit' ? 'آجل' : d.pay_method === 'bank' ? 'بنكي' : 'نقدي',
+            labelPayMethodAr(d.pay_method),
             formatMoney(d.total, d.currency || curr, ctx.lang),
             formatMoney(d.remaining, d.currency || curr, ctx.lang),
           ]),
@@ -330,9 +340,9 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
         const docIds: Array<string | undefined> = [];
         let totalDisc = 0;
         docsInPeriod
-          .filter((d) => d.kind === 'sale' && d.status === 'posted')
+          .filter((d) => (d.kind === 'sale' || d.kind === 'pos') && d.status === 'posted')
           .forEach((d) => {
-            const disc = parseLines(d).reduce((s, l) => s + Number(l.discount || 0), 0);
+            const disc = computeDocDiscountAmount(d);
             if (disc > 0) {
               totalDisc += disc;
               rows.push([d.code, d.party_name || 'نقدي', formatDateAr(d.date, ctx.lang), formatMoney(disc, curr, ctx.lang), formatMoney(d.total, curr, ctx.lang)]);
@@ -526,24 +536,14 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
           })
           .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
-        let running = Number(party?.opening || 0);
+        const periodOpening = party
+          ? computePartyOpeningAsOf(Number(party.opening || 0), party.id, ctx.docs, dateFrom, isSup)
+          : 0;
+        let running = periodOpening;
         const rows: Array<Array<string | number>> = [];
         const docIds: Array<string | undefined> = [];
         docs.forEach((d) => {
-          const isDebitForCust = d.kind === 'sale' || d.kind === 'pos' || d.kind === 'installment';
-          const isCreditForCust = d.kind === 'receipt' || d.kind === 'installment_payment' || d.kind === 'sale_return';
-          const isCreditForSup = d.kind === 'purchase';
-          const isDebitForSup = d.kind === 'payment' || d.kind === 'purchase_return';
-
-          let delta = 0;
-          if (!isSup) {
-            delta = isDebitForCust ? Number(d.total || 0) : isCreditForCust ? -Number(d.total || 0) : 0;
-            if ((d.kind === 'sale' || d.kind === 'pos') && Number(d.paid || 0) > 0) delta -= Number(d.paid || 0);
-          } else {
-            delta = isCreditForSup ? Number(d.total || 0) : isDebitForSup ? -Number(d.total || 0) : 0;
-            if (d.kind === 'purchase' && Number(d.paid || 0) > 0) delta -= Number(d.paid || 0);
-          }
-          running += delta;
+          running += computePartyDocDelta(d, isSup);
           const itemsSummary = detailed
             ? parseLines(d)
                 .map((l) => `${ctx.items.find((it) => it.id === l.itemId)?.name || l.name || l.itemId || ''} ×${l.qty || 1}`)
@@ -566,7 +566,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
           rows,
           rowDocIds: docIds,
           summaryPairs: [
-            { label: 'الرصيد الافتتاحي', value: formatMoney(party?.opening || 0, curr, ctx.lang) },
+            { label: 'الرصيد بداية الفترة', value: formatMoney(periodOpening, curr, ctx.lang) },
             { label: 'الحركات بالفترة', value: String(docs.length) },
             { label: 'الرصيد الحالي', value: formatMoney(party?.balance || 0, curr, ctx.lang) },
           ],
@@ -579,8 +579,8 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
         const isSup = activeInquiry === 'sup_payments';
         const list = docsInPeriod.filter((d) => d.kind === (isSup ? 'payment' : 'receipt') && d.status === 'posted');
         const tot = list.reduce((s, d) => s + Number(d.total || 0), 0);
-        const cashSum = list.filter((d) => d.pay_method === 'cash').reduce((s, d) => s + Number(d.total || 0), 0);
-        const bankSum = list.filter((d) => d.pay_method === 'bank').reduce((s, d) => s + Number(d.total || 0), 0);
+        const cashSum = list.filter((d) => d.pay_method === 'cash' || d.pay_method === 'partial').reduce((s, d) => s + Number(d.total || 0), 0);
+        const bankSum = list.filter((d) => d.pay_method === 'bank' || d.pay_method === 'card').reduce((s, d) => s + Number(d.total || 0), 0);
         return {
           id: activeInquiry,
           title: isSup
@@ -594,7 +594,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
             d.code,
             d.party_name || '—',
             formatDateAr(d.date, ctx.lang),
-            d.pay_method === 'bank' ? 'تحويل بنكي' : 'نقدي',
+            labelPayMethodAr(d.pay_method),
             formatMoney(d.total, curr, ctx.lang),
           ]),
           rowDocIds: list.map((d) => d.id),
@@ -860,23 +860,14 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
       case 'cash_movement': {
         const inKinds = new Set(['sale', 'pos', 'receipt', 'installment_payment', 'custody_deliver', 'purchase_return']);
         const outKinds = new Set(['purchase', 'payment', 'expense', 'sale_return', 'custody_reinforce', 'payroll', 'loan']);
-        const list = docsInPeriod.filter((d) => {
-          if (d.status !== 'posted') return false;
-          if (d.kind === 'transfer') return cashShowIn || cashShowOut;
-          if (cashMode === 'cash' && d.pay_method !== 'cash') return false;
-          if (cashMode === 'bank' && d.pay_method !== 'bank') return false;
-          if (d.pay_method === 'credit') return false;
-          const isIn = inKinds.has(d.kind);
-          const isOut = outKinds.has(d.kind);
-          if (!cashShowIn && isIn) return false;
-          if (!cashShowOut && isOut) return false;
-          return isIn || isOut;
-        });
-        const totalIn = list.filter((d) => inKinds.has(d.kind)).reduce((s, d) => s + Number(d.paid || d.total || 0), 0);
-        const totalOut = list.filter((d) => outKinds.has(d.kind)).reduce((s, d) => s + Number(d.paid || d.total || 0), 0);
+        const list = docsInPeriod.filter((d) =>
+          isCashMovementIncluded(d, { mode: cashMode, showIn: cashShowIn, showOut: cashShowOut }, inKinds, outKinds),
+        );
+        const totalIn = list.filter((d) => inKinds.has(d.kind)).reduce((s, d) => s + computeDocCashAmount(d), 0);
+        const totalOut = list.filter((d) => outKinds.has(d.kind)).reduce((s, d) => s + computeDocCashAmount(d), 0);
         return {
           id: activeInquiry,
-          title: `تقرير بحركة الصندوق والبنك (${cashMode === 'cash' ? 'نقداً' : cashMode === 'bank' ? 'بنكي' : 'الكل'})`,
+          title: `تقرير بحركة الصندوق والبنك (${cashMode === 'cash' ? 'نقداً' : cashMode === 'bank' ? 'بنكي / بطاقة' : 'الكل'})`,
           subtitle: periodSub,
           headers: ['المرجع', 'الحركة', 'الطرف', 'التاريخ', 'المبلغ'],
           rows: list.map((d) => [
@@ -884,7 +875,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
             `${labelKind(d.kind, ctx.lang)}${d.kind === 'transfer' ? '' : inKinds.has(d.kind) ? ' (+)' : ' (-)'}`,
             d.party_name || d.expense_item || d.memo || '—',
             formatDateAr(d.date, ctx.lang),
-            formatMoney(d.paid || d.total, curr, ctx.lang),
+            formatMoney(computeDocCashAmount(d), curr, ctx.lang),
           ]),
           rowDocIds: list.map((d) => d.id),
           summaryPairs: [
@@ -897,9 +888,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
 
       case 'capital_report':
       case 'zakat_calc': {
-        const cashBal = (ctx.accounting?.accounts || [])
-          .filter((a) => a.code.startsWith('111') || a.code.startsWith('112'))
-          .reduce((s, a) => s + Number(a.balance || 0), 0);
+        const cashBal = computeCashAndBankBalance(ctx.accounting?.accounts || []);
         const invBal = ctx.items.reduce((s, i) => s + Number(i.stockValue || 0), 0);
         const arBal = customers.reduce((s, c) => s + Math.max(0, Number(c.balance || 0)), 0);
         const apBal = suppliers.reduce((s, sp) => s + Math.max(0, Number(sp.balance || 0)), 0);
@@ -1271,7 +1260,9 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
         { id: 'inv_by_category', label: 'جرد مخزني حسب التصنيف' },
         { id: 'inv_low_stock', label: 'نواقص المخزون وإعادة الطلب' },
         { id: 'inv_price_lookup', label: 'استعلام السعر الشامل والباركود' },
-        { id: 'inv_expiry', label: 'تقرير بالمنتجات حسب تاريخ الانتهاء' },
+        ...(ctx.settings.trackExpiryDates !== false
+          ? [{ id: 'inv_expiry' as const, label: 'تقرير بالمنتجات حسب تاريخ الانتهاء' }]
+          : []),
         { id: 'inv_item_movement', label: 'تقرير بحركة منتج' },
         { id: 'inv_damaged', label: 'تقرير بالمنتجات التالفة' },
         { id: 'inv_transfers', label: 'التحويلات والتسويات المخزنية (تحويل، تحميل، عزل، جرد)' },
@@ -1374,30 +1365,46 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
 
   const handleExportPdf = async () => {
     if (!report) return;
-    await exportReportTablePDF({
-      filename: `orvex-${report.id}-${dateTo}`,
-      title: report.title,
-      subtitle: report.subtitle,
-      companyName: ctx.settings.name || 'ORVEX',
-      taxNo: ctx.settings.taxNo,
-      headers: report.headers,
-      rows: report.rows,
-      summaryPairs: report.summaryPairs,
-      lang: ctx.lang,
-    });
-    ctx.notify('تم تصدير تقرير الاستعلام بصيغة PDF', 'ok');
+    if (report.rows.length === 0) {
+      ctx.notify('لا توجد بيانات لتصديرها في هذه الفترة.', 'warn');
+      return;
+    }
+    try {
+      await exportReportTablePDF({
+        filename: `orvex-${report.id}-${dateTo}`,
+        title: report.title,
+        subtitle: report.subtitle,
+        companyName: ctx.settings.name || 'ORVEX',
+        taxNo: ctx.settings.taxNo,
+        headers: report.headers,
+        rows: report.rows,
+        summaryPairs: report.summaryPairs,
+        lang: ctx.lang,
+      });
+      ctx.notify('تم تصدير تقرير الاستعلام بصيغة PDF', 'ok');
+    } catch (err) {
+      ctx.notify(err instanceof Error ? err.message : 'تعذر تصدير ملف PDF', 'err');
+    }
   };
 
   const handleExportExcel = () => {
     if (!report) return;
-    exportRowsXLSX(
-      `orvex-${report.id}-${dateTo}`,
-      report.title.slice(0, 28),
-      report.headers,
-      report.rows,
-      [ctx.settings.name || 'ORVEX', report.title, report.subtitle],
-    );
-    ctx.notify('تم تصدير تقرير الاستعلام بصيغة Excel', 'ok');
+    if (report.rows.length === 0) {
+      ctx.notify('لا توجد بيانات لتصديرها في هذه الفترة.', 'warn');
+      return;
+    }
+    try {
+      exportRowsXLSX(
+        `orvex-${report.id}-${dateTo}`,
+        report.title.slice(0, 28),
+        report.headers,
+        report.rows,
+        [ctx.settings.name || 'ORVEX', report.title, report.subtitle],
+      );
+      ctx.notify('تم تصدير تقرير الاستعلام بصيغة Excel', 'ok');
+    } catch (err) {
+      ctx.notify(err instanceof Error ? err.message : 'تعذر تصدير ملف Excel', 'err');
+    }
   };
 
   const buildWhatsAppShareUrl = () => {
@@ -1453,33 +1460,40 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
         </div>
 
         {/* Quick Period Chips + Filter Search */}
-        <div className="grid grid-cols-4 gap-1.5">
-          {[
-            { label: 'اليوم', from: todayIso() },
-            { label: '7 أيام', from: daysAgoIso(7) },
-            { label: '30 يوم', from: daysAgoIso(30) },
-            { label: '90 يوم', from: daysAgoIso(90) },
-          ].map((preset) => {
-            const active = dateFrom === preset.from && dateTo === todayIso();
-            return (
-              <button
-                key={preset.label}
-                type="button"
-                onClick={() => {
-                  setDateFrom(preset.from);
-                  setDateTo(todayIso());
-                }}
-                className={`min-h-[32px] rounded-lg text-[11.5px] font-bold cursor-pointer transition-colors ${
-                  active
-                    ? 'orvex-pri-grad text-[var(--onpri)] font-extrabold'
-                    : 'bg-[var(--surface-2)] text-[var(--mu)] border border-[var(--bd)]/60'
-                }`}
-              >
-                {preset.label}
-              </button>
-            );
-          })}
-        </div>
+        {(() => {
+          const fyRange = resolveFiscalYearRange(ctx.settings.fiscalYearStart, ctx.settings.fiscalYearEnd, todayIso());
+          const presets = [
+            { label: 'اليوم', from: todayIso(), to: todayIso() },
+            { label: '7 أيام', from: daysAgoIso(7), to: todayIso() },
+            { label: '30 يوم', from: daysAgoIso(30), to: todayIso() },
+            { label: '90 يوم', from: daysAgoIso(90), to: todayIso() },
+            { label: 'السنة المالية', from: fyRange.from, to: fyRange.to },
+          ];
+          return (
+            <div className="grid grid-cols-5 gap-1">
+              {presets.map((preset) => {
+                const active = dateFrom === preset.from && dateTo === preset.to;
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      setDateFrom(preset.from);
+                      setDateTo(preset.to);
+                    }}
+                    className={`min-h-[32px] px-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors truncate ${
+                      active
+                        ? 'orvex-pri-grad text-[var(--onpri)] font-extrabold'
+                        : 'bg-[var(--surface-2)] text-[var(--mu)] border border-[var(--bd)]/60'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })()}
 
         <div className="relative">
           <Search className="w-4 h-4 text-[var(--pri)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />

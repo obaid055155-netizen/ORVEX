@@ -59,6 +59,7 @@ import {
 import type { AppCtx } from '../lib/appTypes';
 import { formatDateAr, formatNotificationText } from '../lib/i18n';
 import {
+  canOpenScreen,
   getModuleForScreen,
   getScreenDisplayName,
 } from '../lib/navContext';
@@ -211,6 +212,7 @@ export function ShellLayout({
               ]),
           { id: 'inv-stk', code: 'ORV-052', label: ar ? 'الجرد' : 'Stocktake', icon: ClipboardCheck },
           { id: 'inv-low', code: 'ORV-049', label: ar ? 'نواقص المخزون' : 'Low Stock', icon: AlertTriangle },
+          { id: 'inv-cat', code: 'ORV-045', label: ar ? 'التصنيفات والوحدات' : 'Categories & Units', icon: Boxes },
         ],
       },
       {
@@ -222,9 +224,12 @@ export function ShellLayout({
           { id: 'fin-jrn', code: 'ORV-090', label: ar ? 'دفتر اليومية' : 'Journal Ledger', icon: FileText },
           { id: 'fin-man', code: 'ORV-089', label: ar ? 'قيد يدوي' : 'Manual Entry', icon: FilePlus2 },
           { id: 'fin-cash', code: 'ORV-071', label: ar ? 'الصناديق والبنوك' : 'Cashboxes & Banks', icon: Landmark },
+          { id: 'fin-close', code: 'ORV-066', label: ar ? 'الإغلاق اليومي' : 'Daily Close', icon: Shield },
           { id: 'fin-exp', code: 'ORV-067', label: ar ? 'المصروفات' : 'Expenses', icon: Receipt },
           { id: 'fin-cust', code: 'ORV-058', label: ar ? 'إدارة العهد' : 'Custody Management', icon: Briefcase },
+          { id: 'fin-app', code: 'ORV-063', label: ar ? 'اعتمادات العهدة' : 'Custody Approvals', icon: CheckCheck },
           { id: 'fin-act', code: 'ORV-077', label: ar ? 'سجل حركة الشركة' : 'Company Activity', icon: Activity },
+          { id: 'fin-aud', code: 'ORV-078', label: ar ? 'سجل التدقيق' : 'Audit Trail', icon: Shield },
         ],
       },
       {
@@ -234,6 +239,7 @@ export function ShellLayout({
         items: [
           { id: 'hr-emp', code: 'ORV-079', label: ar ? 'قائمة الموظفين' : 'Employees List', icon: Users },
           { id: 'hr-wrk', code: 'ORV-080', label: ar ? 'المستخدمون والصلاحيات' : 'Users & Permissions', icon: UserCog },
+          { id: 'hr-rol', code: 'ORV-081', label: ar ? 'الأدوار القياسية' : 'Core Roles', icon: Shield },
           { id: 'hr-rep', code: 'ORV-109', label: ar ? 'الأهداف' : 'Targets', icon: Target },
         ],
       },
@@ -256,7 +262,10 @@ export function ShellLayout({
         items: [
           { id: 'set-gen', code: 'ORV-110', label: ar ? 'إعدادات المنشأة العامة' : 'Organization Settings', icon: Settings },
           { id: 'set-br', code: 'ORV-111', label: ar ? 'الفروع والمواقع' : 'Branch Settings', icon: Building2 },
-          { id: 'set-tax', code: 'ORV-112', label: ar ? 'الضرائب والعملات' : 'Tax & Currencies', icon: Percent },
+          { id: 'set-tax', code: 'ORV-112', label: ar ? 'الضرائب' : 'Tax Settings', icon: Percent },
+          { id: 'set-cur', code: 'ORV-113', label: ar ? 'العملات وأسعار الصرف' : 'Currencies & Rates', icon: CreditCard },
+          { id: 'set-num', code: 'ORV-114', label: ar ? 'ترقيم المستندات' : 'Document Numbering', icon: FileText },
+          { id: 'set-sub', code: 'ORV-116', label: ar ? 'الاشتراك والباقة' : 'Subscription', icon: Shield },
           { id: 'set-prt', code: 'ORV-144', label: ar ? 'الطباعة' : 'Printing', icon: Printer },
           { id: 'set-bkp', code: 'ORV-117', label: ar ? 'النسخ الاحتياطي' : 'Backup', icon: Database },
           { id: 'set-syn', code: 'ORV-119', label: ar ? 'العمل بدون إنترنت' : 'Offline Mode', icon: RefreshCw, badgeType: 'sync' },
@@ -275,7 +284,7 @@ export function ShellLayout({
     return sections
       .map((sec) => ({
         ...sec,
-        items: sec.items.filter((item) => ctx.can(item.code, 'view')),
+        items: sec.items.filter((item) => canOpenScreen(item.code, ctx.can)),
       }))
       .filter((sec) => sec.items.length > 0);
   }, [ctx]);
@@ -297,42 +306,46 @@ export function ShellLayout({
   const conflictCount = ctx.outbox.filter((o) => o.status === 'conflict').length;
   const pendingOutbox = pendingCount + conflictCount;
 
-  // Resolve 4 outer slots for the 5-item bottom bar (Slot 3 center is prominent + FAB)
+  // Resolve outer slots for the bottom bar strictly from permitted screens
   const navSlots = useMemo(() => {
     if (ctx.user.roleKey === 'platform') {
       return {
         slot1: { code: 'ORV-007', label: ctx.lang === 'ar' ? 'الرئيسية' : 'Home', icon: Home, modId: 'dashboard' },
         slot2: { code: 'ORV-139', label: ctx.lang === 'ar' ? 'الاختبارات' : 'QA', icon: ServerCog, modId: 'settings' },
-        slot4: { code: 'ORV-110', label: ctx.lang === 'ar' ? 'الإعدادات' : 'Settings', icon: Users, modId: 'settings' },
+        slot4: { code: 'ORV-110', label: ctx.lang === 'ar' ? 'الإعدادات' : 'Settings', icon: Settings, modId: 'settings' },
       };
     }
 
-    const salesTab = (ctx.can('ORV-013', 'add') || ctx.can('ORV-013', 'view'))
-      ? { code: 'ORV-013', label: ctx.lang === 'ar' ? 'المبيعات' : 'Sales', icon: ShoppingCart, modId: 'sales' }
-      : ctx.can('ORV-012', 'view')
-        ? { code: 'ORV-012', label: ctx.lang === 'ar' ? 'المبيعات' : 'Sales', icon: ShoppingCart, modId: 'sales' }
-        : (ctx.can('ORV-037', 'add') || ctx.can('ORV-037', 'view'))
-          ? { code: 'ORV-037', label: ctx.lang === 'ar' ? 'المشتريات' : 'Purchases', icon: ShoppingCart, modId: 'purchases' }
-          : ctx.can('ORV-036', 'view')
-            ? { code: 'ORV-036', label: ctx.lang === 'ar' ? 'المشتريات' : 'Purchases', icon: ShoppingCart, modId: 'purchases' }
-          : ctx.can('ORV-087', 'view')
-            ? { code: 'ORV-087', label: ctx.lang === 'ar' ? 'المحاسبة' : 'Accounting', icon: BookOpen, modId: 'accounting' }
-            : { code: 'ORV-042', label: ctx.lang === 'ar' ? 'المخزون' : 'Inventory', icon: Boxes, modId: 'inventory' };
+    const slot1 = canOpenScreen('ORV-007', ctx.can)
+      ? { code: 'ORV-007', label: ctx.lang === 'ar' ? 'الرئيسية' : 'Home', icon: Home, modId: 'dashboard' }
+      : null;
+
+    const salesCandidates = [
+      { code: 'ORV-013', label: ctx.lang === 'ar' ? 'المبيعات' : 'Sales', icon: ShoppingCart, modId: 'sales' },
+      { code: 'ORV-012', label: ctx.lang === 'ar' ? 'المبيعات' : 'Sales', icon: ShoppingCart, modId: 'sales' },
+      { code: 'ORV-037', label: ctx.lang === 'ar' ? 'المشتريات' : 'Purchases', icon: ShoppingBag, modId: 'purchases' },
+      { code: 'ORV-036', label: ctx.lang === 'ar' ? 'المشتريات' : 'Purchases', icon: ShoppingBag, modId: 'purchases' },
+      { code: 'ORV-087', label: ctx.lang === 'ar' ? 'المحاسبة' : 'Accounting', icon: BookOpen, modId: 'accounting' },
+      { code: 'ORV-042', label: ctx.lang === 'ar' ? 'المخزون' : 'Inventory', icon: Boxes, modId: 'inventory' },
+      { code: 'ORV-067', label: ctx.lang === 'ar' ? 'المصروفات' : 'Expenses', icon: Receipt, modId: 'custody' },
+      { code: 'ORV-063', label: ctx.lang === 'ar' ? 'الاعتمادات' : 'Approvals', icon: CheckCheck, modId: 'custody' },
+    ];
+    const slot2 = salesCandidates.find((c) => canOpenScreen(c.code, ctx.can)) || null;
 
     const isFieldRep = Boolean(ctx.user.repId) && !ctx.user.isIndependent;
-    const rightTab = isFieldRep && ctx.can('ORV-058', 'view')
-      ? { code: 'ORV-058', label: ctx.lang === 'ar' ? 'العهدة' : 'Custody', icon: Briefcase, modId: 'custody' }
-      : ctx.can('ORV-042', 'view')
-        ? { code: 'ORV-042', label: ctx.lang === 'ar' ? 'المخزون' : 'Inventory', icon: Boxes, modId: 'inventory' }
-        : ctx.can('ORV-087', 'view')
-          ? { code: 'ORV-087', label: ctx.lang === 'ar' ? 'المحاسبة' : 'Accounting', icon: BookOpen, modId: 'accounting' }
-          : { code: 'ORV-022', label: ctx.lang === 'ar' ? 'العملاء' : 'Clients', icon: Users, modId: 'customers' };
+    const rightCandidates = [
+      ...(isFieldRep
+        ? [{ code: 'ORV-058', label: ctx.lang === 'ar' ? 'العهدة' : 'Custody', icon: Briefcase, modId: 'custody' }]
+        : []),
+      { code: 'ORV-042', label: ctx.lang === 'ar' ? 'المخزون' : 'Inventory', icon: Boxes, modId: 'inventory' },
+      { code: 'ORV-087', label: ctx.lang === 'ar' ? 'المحاسبة' : 'Accounting', icon: BookOpen, modId: 'accounting' },
+      { code: 'ORV-022', label: ctx.lang === 'ar' ? 'العملاء' : 'Clients', icon: Users, modId: 'customers' },
+      { code: 'ORV-098', label: ctx.lang === 'ar' ? 'التقارير' : 'Reports', icon: BarChart2, modId: 'reports' },
+      { code: 'ORV-058', label: ctx.lang === 'ar' ? 'العهدة' : 'Custody', icon: Briefcase, modId: 'custody' },
+    ];
+    const slot4 = rightCandidates.find((c) => c.code !== slot2?.code && canOpenScreen(c.code, ctx.can)) || null;
 
-    return {
-      slot1: { code: 'ORV-007', label: ctx.lang === 'ar' ? 'الرئيسية' : 'Home', icon: Home, modId: 'dashboard' },
-      slot2: salesTab,
-      slot4: rightTab,
-    };
+    return { slot1, slot2, slot4 };
   }, [ctx]);
 
   const handleCenterFab = () => {
@@ -419,7 +432,7 @@ export function ShellLayout({
         )}
       </div>
 
-      {/* Reorganized Logical Mobile Sidebar (8 Clean Categories, Single-Open Accordion) */}
+      {/* Organized Mobile Sidebar (11 Clean Categories, Single-Open Accordion, Permission-Filtered) */}
       <nav aria-label="القائمة الجانبية المنظمة" className="flex-1 overflow-y-auto px-3 py-2.5 space-y-1.5">
         {sidebarSections.map((section) => {
           const SecIcon = section.icon;
@@ -753,7 +766,7 @@ export function ShellLayout({
           </header>
         )}
 
-        {conflictCount > 0 && ctx.screen !== 'ORV-119' && (
+        {conflictCount > 0 && ctx.screen !== 'ORV-119' && canOpenScreen('ORV-119', ctx.can) && (
           <div className="px-4 pt-2 no-print z-20 relative">
             <button
               type="button"
@@ -766,7 +779,7 @@ export function ShellLayout({
                   توجد {conflictCount} عملية متعارضة بحاجة لمراجعة أو تعديل
                 </span>
               </div>
-              <span className="text-[11px] font-bold underline shrink-0">معالجة (ORV-119)</span>
+              <span className="text-[11px] font-bold underline shrink-0">معالجة</span>
             </button>
           </div>
         )}
@@ -791,46 +804,50 @@ export function ShellLayout({
         className="fixed bottom-0 inset-x-0 z-40 max-w-[460px] mx-auto bg-[var(--card)] rounded-t-[24px] border-t border-x border-[var(--bd)]/80 shadow-[var(--shadow-sheet)] flex items-end justify-around px-2 pt-2 pb-[max(0.6rem,env(safe-area-inset-bottom))] no-print"
       >
         {/* 1. Home */}
-        <button
-          type="button"
-          onClick={() => ctx.go(navSlots.slot1.code)}
-          className={`relative min-h-[52px] min-w-[62px] flex flex-col items-center justify-center gap-0.5 text-[12px] cursor-pointer transition-colors active:scale-95 ${
-            activeModule.id === navSlots.slot1.modId ? 'text-[var(--pri)] font-bold' : 'text-[var(--mu)] font-semibold'
-          }`}
-        >
-          <span
-            className={`inline-flex items-center justify-center rounded-xl px-2.5 py-1 transition-colors ${
-              activeModule.id === navSlots.slot1.modId ? 'bg-[var(--primary-soft)]' : ''
+        {navSlots.slot1 && (
+          <button
+            type="button"
+            onClick={() => ctx.go(navSlots.slot1!.code)}
+            className={`relative min-h-[52px] min-w-[62px] flex flex-col items-center justify-center gap-0.5 text-[12px] cursor-pointer transition-colors active:scale-95 ${
+              activeModule.id === navSlots.slot1.modId ? 'text-[var(--pri)] font-bold' : 'text-[var(--mu)] font-semibold'
             }`}
           >
-            <navSlots.slot1.icon className="w-[21px] h-[21px]" strokeWidth={activeModule.id === navSlots.slot1.modId ? 2.2 : 1.8} />
-          </span>
-          <span className="leading-tight">{navSlots.slot1.label}</span>
-          {activeModule.id === navSlots.slot1.modId && (
-            <span className="absolute -bottom-0.5 w-6 h-[3px] rounded-full bg-[var(--pri)]" aria-hidden="true" />
-          )}
-        </button>
+            <span
+              className={`inline-flex items-center justify-center rounded-xl px-2.5 py-1 transition-colors ${
+                activeModule.id === navSlots.slot1.modId ? 'bg-[var(--primary-soft)]' : ''
+              }`}
+            >
+              <navSlots.slot1.icon className="w-[21px] h-[21px]" strokeWidth={activeModule.id === navSlots.slot1.modId ? 2.2 : 1.8} />
+            </span>
+            <span className="leading-tight">{navSlots.slot1.label}</span>
+            {activeModule.id === navSlots.slot1.modId && (
+              <span className="absolute -bottom-0.5 w-6 h-[3px] rounded-full bg-[var(--pri)]" aria-hidden="true" />
+            )}
+          </button>
+        )}
 
         {/* 2. Sales / Primary Ops */}
-        <button
-          type="button"
-          onClick={() => ctx.go(navSlots.slot2.code)}
-          className={`relative min-h-[52px] min-w-[62px] flex flex-col items-center justify-center gap-0.5 text-[12px] cursor-pointer transition-colors active:scale-95 ${
-            activeModule.id === navSlots.slot2.modId ? 'text-[var(--pri)] font-bold' : 'text-[var(--mu)] font-semibold'
-          }`}
-        >
-          <span
-            className={`inline-flex items-center justify-center rounded-xl px-2.5 py-1 transition-colors ${
-              activeModule.id === navSlots.slot2.modId ? 'bg-[var(--primary-soft)]' : ''
+        {navSlots.slot2 && (
+          <button
+            type="button"
+            onClick={() => ctx.go(navSlots.slot2!.code)}
+            className={`relative min-h-[52px] min-w-[62px] flex flex-col items-center justify-center gap-0.5 text-[12px] cursor-pointer transition-colors active:scale-95 ${
+              activeModule.id === navSlots.slot2.modId ? 'text-[var(--pri)] font-bold' : 'text-[var(--mu)] font-semibold'
             }`}
           >
-            <navSlots.slot2.icon className="w-[21px] h-[21px]" strokeWidth={activeModule.id === navSlots.slot2.modId ? 2.2 : 1.8} />
-          </span>
-          <span className="leading-tight">{navSlots.slot2.label}</span>
-          {activeModule.id === navSlots.slot2.modId && (
-            <span className="absolute -bottom-0.5 w-6 h-[3px] rounded-full bg-[var(--pri)]" aria-hidden="true" />
-          )}
-        </button>
+            <span
+              className={`inline-flex items-center justify-center rounded-xl px-2.5 py-1 transition-colors ${
+                activeModule.id === navSlots.slot2.modId ? 'bg-[var(--primary-soft)]' : ''
+              }`}
+            >
+              <navSlots.slot2.icon className="w-[21px] h-[21px]" strokeWidth={activeModule.id === navSlots.slot2.modId ? 2.2 : 1.8} />
+            </span>
+            <span className="leading-tight">{navSlots.slot2.label}</span>
+            {activeModule.id === navSlots.slot2.modId && (
+              <span className="absolute -bottom-0.5 w-6 h-[3px] rounded-full bg-[var(--pri)]" aria-hidden="true" />
+            )}
+          </button>
+        )}
 
         {/* 3. Raised Center Prominent + FAB (New Invoice / Quick Action) */}
         <button
@@ -844,32 +861,34 @@ export function ShellLayout({
         </button>
 
         {/* 4. Inventory / Custody / Accounting */}
-        <button
-          type="button"
-          onClick={() => ctx.go(navSlots.slot4.code)}
-          className={`relative min-h-[52px] min-w-[62px] flex flex-col items-center justify-center gap-0.5 text-[12px] cursor-pointer transition-colors active:scale-95 ${
-            activeModule.id === navSlots.slot4.modId && (ctx.user.roleKey !== 'platform' || ctx.screen === navSlots.slot4.code)
-              ? 'text-[var(--pri)] font-bold'
-              : 'text-[var(--mu)] font-semibold'
-          }`}
-        >
-          <span
-            className={`inline-flex items-center justify-center rounded-xl px-2.5 py-1 transition-colors ${
+        {navSlots.slot4 && (
+          <button
+            type="button"
+            onClick={() => ctx.go(navSlots.slot4!.code)}
+            className={`relative min-h-[52px] min-w-[62px] flex flex-col items-center justify-center gap-0.5 text-[12px] cursor-pointer transition-colors active:scale-95 ${
               activeModule.id === navSlots.slot4.modId && (ctx.user.roleKey !== 'platform' || ctx.screen === navSlots.slot4.code)
-                ? 'bg-[var(--primary-soft)]'
-                : ''
+                ? 'text-[var(--pri)] font-bold'
+                : 'text-[var(--mu)] font-semibold'
             }`}
           >
-            <navSlots.slot4.icon
-              className="w-[21px] h-[21px]"
-              strokeWidth={activeModule.id === navSlots.slot4.modId && (ctx.user.roleKey !== 'platform' || ctx.screen === navSlots.slot4.code) ? 2.2 : 1.8}
-            />
-          </span>
-          <span className="leading-tight">{navSlots.slot4.label}</span>
-          {activeModule.id === navSlots.slot4.modId && (ctx.user.roleKey !== 'platform' || ctx.screen === navSlots.slot4.code) && (
-            <span className="absolute -bottom-0.5 w-6 h-[3px] rounded-full bg-[var(--pri)]" aria-hidden="true" />
-          )}
-        </button>
+            <span
+              className={`inline-flex items-center justify-center rounded-xl px-2.5 py-1 transition-colors ${
+                activeModule.id === navSlots.slot4.modId && (ctx.user.roleKey !== 'platform' || ctx.screen === navSlots.slot4.code)
+                  ? 'bg-[var(--primary-soft)]'
+                  : ''
+              }`}
+            >
+              <navSlots.slot4.icon
+                className="w-[21px] h-[21px]"
+                strokeWidth={activeModule.id === navSlots.slot4.modId && (ctx.user.roleKey !== 'platform' || ctx.screen === navSlots.slot4.code) ? 2.2 : 1.8}
+              />
+            </span>
+            <span className="leading-tight">{navSlots.slot4.label}</span>
+            {activeModule.id === navSlots.slot4.modId && (ctx.user.roleKey !== 'platform' || ctx.screen === navSlots.slot4.code) && (
+              <span className="absolute -bottom-0.5 w-6 h-[3px] rounded-full bg-[var(--pri)]" aria-hidden="true" />
+            )}
+          </button>
+        )}
 
         {/* 5. Smart AI Assistant */}
         <button
@@ -941,16 +960,18 @@ export function ShellLayout({
         onClose={() => setNotifOpen(false)}
         footer={
           <div className="w-full flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setNotifOpen(false);
-                ctx.go('ORV-010');
-              }}
-              className={btnSecondary}
-            >
-              فتح مركز الإشعارات
-            </button>
+            {canOpenScreen('ORV-010', ctx.can) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNotifOpen(false);
+                  ctx.go('ORV-010');
+                }}
+                className={btnSecondary}
+              >
+                فتح مركز الإشعارات
+              </button>
+            )}
             <button
               type="button"
               onClick={async () => {
@@ -966,24 +987,32 @@ export function ShellLayout({
         }
       >
         <div className="rounded-[var(--r-card)] border border-[var(--bd)] bg-[var(--surface-2)]/40 divide-y divide-[var(--bd)] overflow-hidden">
-          {(ctx.ops?.notifications || []).slice(0, 12).map((n) => (
-            <button
-              key={n.id}
-              type="button"
-              onClick={() => {
-                setNotifOpen(false);
-                ctx.go(n.screen || 'ORV-010');
-              }}
-              className="w-full text-start px-3.5 py-3 flex items-center justify-between gap-2.5 active:bg-[var(--primary-soft)]/50 cursor-pointer transition-colors"
-            >
-              <div className="text-[14px] font-bold text-[var(--tx)] leading-snug min-w-0 flex-1">
-                {formatNotificationText(n.text)}
-              </div>
-              <div dir="ltr" className="text-[12px] font-medium text-[var(--mu)] tabular-nums shrink-0">
-                {formatDateAr(n.at, ctx.lang, true)}
-              </div>
-            </button>
-          ))}
+          {(ctx.ops?.notifications || []).slice(0, 12).map((n) => {
+            const targetScreen = n.screen || 'ORV-010';
+            const canOpenTarget = canOpenScreen(targetScreen, ctx.can);
+            return (
+              <button
+                key={n.id}
+                type="button"
+                disabled={!canOpenTarget}
+                onClick={() => {
+                  if (!canOpenTarget) return;
+                  setNotifOpen(false);
+                  ctx.go(targetScreen);
+                }}
+                className={`w-full text-start px-3.5 py-3 flex items-center justify-between gap-2.5 transition-colors ${
+                  canOpenTarget ? 'active:bg-[var(--primary-soft)]/50 cursor-pointer' : 'cursor-default opacity-80'
+                }`}
+              >
+                <div className="text-[14px] font-bold text-[var(--tx)] leading-snug min-w-0 flex-1">
+                  {formatNotificationText(n.text)}
+                </div>
+                <div dir="ltr" className="text-[12px] font-medium text-[var(--mu)] tabular-nums shrink-0">
+                  {formatDateAr(n.at, ctx.lang, true)}
+                </div>
+              </button>
+            );
+          })}
           {(ctx.ops?.notifications || []).length === 0 && (
             <div className="p-4">
               <EmptyState bare text="لا توجد إشعارات جديدة." />

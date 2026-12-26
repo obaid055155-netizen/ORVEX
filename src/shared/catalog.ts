@@ -1145,3 +1145,55 @@ function canPermBasic(perms: PermissionMap, code: string, act: PermissionAction)
   return Boolean(arr && (arr.includes('*') || arr.includes(act)));
 }
 
+const MAX_DAYS_BY_MONTH = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+export function isValidMonthDay(mmdd: string): boolean {
+  const trimmed = String(mmdd || '').trim();
+  if (!/^\d{2}-\d{2}$/.test(trimmed)) return false;
+  const month = Number(trimmed.slice(0, 2));
+  const day = Number(trimmed.slice(3, 5));
+  if (!Number.isInteger(month) || month < 1 || month > 12) return false;
+  return Number.isInteger(day) && day >= 1 && day <= MAX_DAYS_BY_MONTH[month];
+}
+
+function clampMonthDayToYear(year: number, mmdd: string): string {
+  if (mmdd === '02-29') {
+    const isLeap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    if (!isLeap) return `${year}-02-28`;
+  }
+  return `${year}-${mmdd}`;
+}
+
+export function resolveFiscalYearRange(
+  fiscalStartMmDd?: string,
+  fiscalEndMmDd?: string,
+  refDateStr?: string,
+): { from: string; to: string; startMmDd: string; endMmDd: string } {
+  const startMmDd = isValidMonthDay(String(fiscalStartMmDd || '')) ? String(fiscalStartMmDd).trim() : '01-01';
+  const endMmDd = isValidMonthDay(String(fiscalEndMmDd || '')) ? String(fiscalEndMmDd).trim() : '12-31';
+  const ref =
+    refDateStr && /^\d{4}-\d{2}-\d{2}$/.test(String(refDateStr).trim())
+      ? String(refDateStr).trim()
+      : new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Riyadh' }).format(new Date());
+  const refYear = Number(ref.slice(0, 4));
+  const refMmDd = ref.slice(5, 10);
+
+  if (startMmDd <= endMmDd) {
+    return {
+      from: clampMonthDayToYear(refYear, startMmDd),
+      to: clampMonthDayToYear(refYear, endMmDd),
+      startMmDd,
+      endMmDd,
+    };
+  }
+
+  const startYear = refMmDd < startMmDd ? refYear - 1 : refYear;
+  const endYear = startYear + 1;
+  return {
+    from: clampMonthDayToYear(startYear, startMmDd),
+    to: clampMonthDayToYear(endYear, endMmDd),
+    startMmDd,
+    endMmDd,
+  };
+}
+

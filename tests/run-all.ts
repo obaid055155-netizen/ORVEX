@@ -27,9 +27,11 @@ async function main() {
   const { evaluateTargetRecord, getCommissionTiers } = await import('../server/targets.js');
   const { todayIso } = await import('../server/db.js');
   const { generateZatcaTlv } = await import('../src/shared/zatca.js');
-  const { toggleCapabilityInPerms, DEFAULT_ROLE_PERMS } = await import('../src/shared/catalog.js');
+  const { toggleCapabilityInPerms, DEFAULT_ROLE_PERMS, isValidMonthDay, resolveFiscalYearRange } = await import('../src/shared/catalog.js');
+  const { buildEmptyModuleMatrix, moduleMatrixToPerms, WORKER_JOB_PRESET_MAP } = await import('../src/shared/workerJobs.js');
   const { buildBusinessContext, buildGeminiMinimalPayload, getAssistantQuota } = await import('../server/assistant.js');
-  const { ASSISTANT_HISTORY_PREFIX, clearAssistantHistoryStorage } = await import('../src/lib/api.js');
+  const { ASSISTANT_HISTORY_PREFIX, clearAssistantHistoryStorage, prepareSyncBatch } = await import('../src/lib/api.js');
+  const { sortOutboxOldestFirst } = await import('../src/lib/offline.js');
 
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
@@ -720,7 +722,7 @@ async function main() {
       const cashExp = await api('/api/docs/post', {
         method: 'POST',
         token: tenantAToken,
-        body: { kind: 'expense', source: 'custody', expenseItem: 'وقود', amount: 200, payMethod: 'cash', date: todayStr },
+        body: { kind: 'expense', source: 'cash', expenseItem: 'وقود', amount: 200, payMethod: 'cash', date: todayStr },
       });
       assert.equal(cashExp.status, 200);
 
@@ -4493,6 +4495,2321 @@ async function main() {
 
       const resolvedPlatform = resolveEffectivePerms('platform', null, null);
       assert.ok(resolvedPlatform.perms['ORV-139'], 'platform role must retain ORV-139');
+    });
+
+    await test('33. Stage 1 Offline Sync: suppliers, partial edits, opening idempotency, ordering, dependencies & tenant/user isolation', async () => {
+      const ts = Date.now();
+      const regA = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'مالك مزامنة أ',
+          email: `sync-a-${ts}@orvex.test`,
+          password: 'Password123!',
+          companyName: 'شركة المزامنة أ',
+          operationMode: 'team',
+        },
+      });
+      assert.equal(regA.status, 201);
+      const tokA = regA.data.token as string;
+      const tenantA = (regA.data.user as { tenantId: string; id: string }).tenantId;
+      const ownerAId = (regA.data.user as { tenantId: string; id: string }).id;
+
+      const regB = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'مالك مزامنة ب',
+          email: `sync-b-${ts}@orvex.test`,
+          password: 'Password123!',
+          companyName: 'شركة المزامنة ب',
+          operationMode: 'solo',
+        },
+      });
+      assert.equal(regB.status, 201);
+      const tokB = regB.data.token as string;
+
+      // Worker in Tenant A with customer-only add perm (no ORV-031 supplier add perm)
+      const workerEmail = `sync-worker-${ts}@orvex.test`;
+      const workerCreate = await api('/api/hr/users', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          name: 'عامل مبيعات مزامنة',
+          email: workerEmail,
+          password: 'Password123!',
+          roleKey: 'sales',
+          perms: { 'ORV-023': ['view', 'add', 'edit'], 'ORV-106': ['view', 'add'] },
+          autoEnableTeamMode: true,
+        },
+      });
+      assert.equal(workerCreate.status, 200);
+      const workerLogin = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: workerEmail, password: 'Password123!' },
+      });
+      assert.equal(workerLogin.status, 200);
+      const workerTok = workerLogin.data.token as string;
+      const workerId = (workerLogin.data.user as { id: string }).id;
+
+      // Worker without ORV-031 must get 403 conflict when trying to sync an offline supplier
+      const workerSupBlocked = await api('/api/sync/push', {
+        method: 'POST',
+        token: workerTok,
+        body: {
+          ops: [
+            {
+              id: `op-worker-sup-deny-${ts}`,
+              endpoint: '/api/parties',
+              tenantId: tenantA,
+              userId: workerId,
+              payload: { clientId: `sup-deny-${ts}`, type: 'supplier', name: 'مورد غير مصرح', phone: '0500001122' },
+            },
+          ],
+        },
+      });
+      assert.equal(workerSupBlocked.status, 200);
+      assert.equal(workerSupBlocked.data.results[0].status, 'conflict');
+      assert.equal(workerSupBlocked.data.results[0].code, 403);
+
+      // 1) Offline supplier creation preserves type=supplier, extended fields, opening journal, and enforces permissions
+      const supClientId = `sup-off-${ts}`;
+      const supOpId = `op-sup-create-${ts}`;
+      const supSyncRes = await api('/api/sync/push', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          ops: [
+            {
+              id: supOpId,
+              endpoint: '/api/parties',
+              tenantId: tenantA,
+              userId: ownerAId,
+              payload: {
+                opId: supOpId,
+                clientId: supClientId,
+                type: 'supplier',
+                name: 'مورد الأوفلاين الرئيسي',
+                shopName: 'مؤسسة التوريد',
+                phone: '0551112233',
+                altPhone: '0559998877',
+                email: 'sup@orvex.test',
+                address: 'حي العليا شارع 5',
+                city: 'الرياض',
+                lat: 24.7136,
+                lng: 46.6753,
+                opening: 350,
+              },
+            },
+          ],
+        },
+      });
+      assert.equal(supSyncRes.status, 200);
+      assert.equal(supSyncRes.data.results[0].status, 'sent');
+
+      const supRow = db.prepare('SELECT * FROM parties WHERE id = ? AND tenant_id = ?').get(supClientId, tenantA) as Record<string, any>;
+      assert.ok(supRow, 'Offline supplier must be inserted with clientId');
+      assert.equal(supRow.type, 'supplier', 'Offline supplier MUST remain type=supplier (never saved as customer)');
+      assert.equal(supRow.alt_phone, '0559998877');
+      assert.equal(supRow.email, 'sup@orvex.test');
+      assert.equal(supRow.address, 'حي العليا شارع 5');
+      assert.equal(supRow.city, 'الرياض');
+      assert.equal(Number(supRow.lat), 24.7136);
+      assert.equal(Number(supRow.lng), 46.6753);
+      assert.equal(Number(supRow.opening), 350);
+
+      const openingDocs1 = db
+        .prepare("SELECT COUNT(*) as c FROM docs WHERE tenant_id = ? AND kind = 'opening' AND party_id = ?")
+        .get(tenantA, supClientId) as { c: number };
+      assert.equal(openingDocs1.c, 1, 'Opening balance journal must be posted once');
+      assert.equal(getTrialBalance(tenantA).balanced, true, 'Trial balance must stay balanced after offline supplier opening');
+
+      const idempRow = db
+        .prepare('SELECT op_id FROM idempotency_keys WHERE op_id = ? AND tenant_id = ?')
+        .get(`${tenantA}:parties:${supOpId}`, tenantA) as { op_id: string } | undefined;
+      assert.ok(idempRow, 'opId must be recorded in idempotency_keys inside the transaction');
+
+      // 2) Replaying exact same opId twice must be idempotent (no duplicate party, no duplicate opening entry)
+      const replayRes = await api('/api/sync/push', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          ops: [
+            {
+              id: supOpId,
+              endpoint: '/api/parties',
+              tenantId: tenantA,
+              userId: ownerAId,
+              payload: { opId: supOpId, clientId: supClientId, type: 'supplier', name: 'مورد الأوفلاين الرئيسي', phone: '0551112233', opening: 350 },
+            },
+          ],
+        },
+      });
+      assert.equal(replayRes.status, 200);
+      assert.equal(replayRes.data.results[0].status, 'sent');
+      assert.equal(
+        (db.prepare('SELECT COUNT(*) as c FROM parties WHERE id = ? AND tenant_id = ?').get(supClientId, tenantA) as { c: number }).c,
+        1,
+      );
+      assert.equal(
+        (db.prepare("SELECT COUNT(*) as c FROM docs WHERE tenant_id = ? AND kind = 'opening' AND party_id = ?").get(tenantA, supClientId) as { c: number }).c,
+        1,
+      );
+
+      // 3) Partial edit offline preserves omitted fields & does NOT duplicate or re-post opening balance
+      const supEditOpId = `op-sup-edit-${ts}`;
+      const partialEditRes = await api('/api/sync/push', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          ops: [
+            {
+              id: supEditOpId,
+              endpoint: '/api/parties',
+              tenantId: tenantA,
+              userId: ownerAId,
+              payload: {
+                opId: supEditOpId,
+                id: supClientId,
+                type: 'supplier',
+                name: 'مورد الأوفلاين المعدل',
+                _baseSnapshot: { name: 'مورد الأوفلاين الرئيسي', city: 'الرياض' },
+              },
+            },
+          ],
+        },
+      });
+      assert.equal(partialEditRes.status, 200);
+      assert.equal(partialEditRes.data.results[0].status, 'sent');
+      const supAfterEdit = db.prepare('SELECT * FROM parties WHERE id = ? AND tenant_id = ?').get(supClientId, tenantA) as Record<string, any>;
+      assert.equal(supAfterEdit.name, 'مورد الأوفلاين المعدل');
+      assert.equal(supAfterEdit.alt_phone, '0559998877', 'Omitted alt_phone must be preserved on partial edit');
+      assert.equal(supAfterEdit.address, 'حي العليا شارع 5', 'Omitted address must be preserved on partial edit');
+      assert.equal(Number(supAfterEdit.lat), 24.7136, 'Omitted lat must be preserved on partial edit');
+      assert.equal(
+        (db.prepare('SELECT COUNT(*) as c FROM parties WHERE tenant_id = ? AND type = ?').get(tenantA, 'supplier') as { c: number }).c,
+        1,
+      );
+      assert.equal(
+        (db.prepare("SELECT COUNT(*) as c FROM docs WHERE tenant_id = ? AND kind = 'opening' AND party_id = ?").get(tenantA, supClientId) as { c: number }).c,
+        1,
+      );
+
+      // 4) Server change after local edit -> stale _baseSnapshot rejected with 409 conflict without silent overwrite
+      const directServerEdit = await api('/api/parties', {
+        method: 'POST',
+        token: tokA,
+        body: { id: supClientId, city: 'جدة' },
+      });
+      assert.equal(directServerEdit.status, 200);
+      const staleOpId = `op-sup-stale-${ts}`;
+      const staleSyncRes = await api('/api/sync/push', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          ops: [
+            {
+              id: staleOpId,
+              endpoint: '/api/parties',
+              tenantId: tenantA,
+              userId: ownerAId,
+              payload: {
+                opId: staleOpId,
+                id: supClientId,
+                city: 'الدمام',
+                _baseSnapshot: { city: 'الرياض' },
+              },
+            },
+          ],
+        },
+      });
+      assert.equal(staleSyncRes.status, 200);
+      assert.equal(staleSyncRes.data.results[0].status, 'conflict');
+      assert.equal(staleSyncRes.data.results[0].code, 409);
+      const supAfterConflict = db.prepare('SELECT city FROM parties WHERE id = ?').get(supClientId) as { city: string };
+      assert.equal(supAfterConflict.city, 'جدة', 'Stale offline edit must NOT overwrite newer server value');
+
+      // 5) requirePartyPhone enforced in /api/sync/push
+      const settingsRes = await api('/api/settings', {
+        method: 'PUT',
+        token: tokA,
+        body: { requirePartyPhone: true },
+      });
+      assert.equal(settingsRes.status, 200);
+
+      const noPhoneCustId = `cust-nophone-${ts}`;
+      const noPhoneSync = await api('/api/sync/push', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          ops: [
+            {
+              id: `op-nophone-${ts}`,
+              endpoint: '/api/parties',
+              tenantId: tenantA,
+              userId: ownerAId,
+              payload: {
+                clientId: noPhoneCustId,
+                type: 'customer',
+                name: 'عميل بدون جوال',
+                phone: '',
+              },
+            },
+          ],
+        },
+      });
+      assert.equal(noPhoneSync.status, 200);
+      assert.equal(noPhoneSync.data.results[0].status, 'conflict');
+      assert.equal(
+        db.prepare('SELECT id FROM parties WHERE id = ?').get(noPhoneCustId),
+        undefined,
+        'Party without phone must NOT be inserted when requirePartyPhone=true',
+      );
+
+      // 6) Client queue ordering (oldest->newest) + dependency blocking & server sequential create->edit->visit
+      const clientQueued: any[] = [
+        {
+          id: 'op-2-edit',
+          tenantId: tenantA,
+          userId: ownerAId,
+          endpoint: '/api/parties',
+          method: 'POST',
+          payload: { id: 'cust-chain-1', name: 'تعديل لاحق' },
+          label: 'تعديل',
+          status: 'pending',
+          tries: 0,
+          createdAt: '2026-12-01T10:05:00.000Z',
+        },
+        {
+          id: 'op-1-create',
+          tenantId: tenantA,
+          userId: ownerAId,
+          endpoint: '/api/parties',
+          method: 'POST',
+          payload: { clientId: 'cust-chain-1', name: 'إنشاء أولاً', phone: '0501234567' },
+          label: 'إنشاء',
+          status: 'pending',
+          tries: 0,
+          createdAt: '2026-12-01T10:00:00.000Z',
+        },
+        {
+          id: 'op-legacy-no-user',
+          tenantId: tenantA,
+          endpoint: '/api/tasks',
+          method: 'POST',
+          payload: { title: 'مهمة قديمة متوافقة' },
+          label: 'مهمة قديمة',
+          status: 'pending',
+          tries: 0,
+          createdAt: '2026-12-01T10:10:00.000Z',
+        },
+        {
+          id: 'op-other-user',
+          tenantId: tenantA,
+          userId: workerId,
+          endpoint: '/api/tasks',
+          method: 'POST',
+          payload: { title: 'مهمة لموظف آخر' },
+          label: 'موظف آخر',
+          status: 'pending',
+          tries: 0,
+          createdAt: '2026-12-01T10:01:00.000Z',
+        },
+      ];
+      assert.deepEqual(
+        sortOutboxOldestFirst(clientQueued).map((x) => x.id),
+        ['op-1-create', 'op-other-user', 'op-2-edit', 'op-legacy-no-user'],
+      );
+      const batchA = prepareSyncBatch(clientQueued, tenantA, ownerAId);
+      assert.deepEqual(
+        batchA.opsToSend.map((x) => x.id),
+        ['op-1-create', 'op-2-edit'],
+        'prepareSyncBatch must sort oldest->newest and NEVER auto-send legacy items missing userId or items from another user',
+      );
+      assert.deepEqual(
+        batchA.needsReview.map((x) => x.id),
+        ['op-legacy-no-user'],
+        'Legacy items without userId must remain preserved in needsReview for manual review instead of auto-sending or deleting',
+      );
+      const batchDepOnLegacy = prepareSyncBatch(
+        [
+          {
+            id: 'op-legacy-cust',
+            tenantId: tenantA,
+            endpoint: '/api/parties',
+            method: 'POST',
+            payload: { clientId: 'legacy-cust-1', name: 'عميل قديم' },
+            label: 'عميل قديم',
+            status: 'pending',
+            tries: 0,
+            createdAt: '2026-12-01T09:50:00.000Z',
+          },
+          {
+            id: 'op-visit-on-legacy',
+            tenantId: tenantA,
+            userId: ownerAId,
+            endpoint: '/api/visits',
+            method: 'POST',
+            payload: { partyId: 'legacy-cust-1', time: '10:00' },
+            label: 'زيارة تابعة',
+            status: 'pending',
+            tries: 0,
+            createdAt: '2026-12-01T09:55:00.000Z',
+          },
+        ],
+        tenantA,
+        ownerAId,
+      );
+      assert.equal(batchDepOnLegacy.opsToSend.length, 0);
+      assert.equal(batchDepOnLegacy.needsReview.length, 1);
+      assert.equal(batchDepOnLegacy.blockedByConflict.length, 1, 'Pending op depending on a legacy needsReview item must not auto-send first');
+      const batchBlocked = prepareSyncBatch(
+        [
+          { ...clientQueued[1], status: 'conflict', lastError: 'فشل الإنشاء' },
+          clientQueued[0],
+        ],
+        tenantA,
+        ownerAId,
+      );
+      assert.equal(batchBlocked.opsToSend.length, 0);
+      assert.equal(batchBlocked.blockedByConflict.length, 1, 'Pending edit depending on conflicted create must be blocked locally');
+
+      // Server chronological chain: create -> edit -> visit
+      const chainCustId = `cust-chain-${ts}`;
+      const chainVisitId = `visit-chain-${ts}`;
+      const chainOk = await api('/api/sync/push', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          ops: [
+            {
+              id: `op-chain-1-${ts}`,
+              endpoint: '/api/parties',
+              tenantId: tenantA,
+              userId: ownerAId,
+              payload: { clientId: chainCustId, type: 'customer', name: 'عميل السلسلة 1', phone: '0504445566' },
+            },
+            {
+              id: `op-chain-2-${ts}`,
+              endpoint: '/api/parties',
+              tenantId: tenantA,
+              userId: ownerAId,
+              payload: { id: chainCustId, name: 'عميل السلسلة المعدل', city: 'مكة' },
+            },
+            {
+              id: `op-chain-3-${ts}`,
+              endpoint: '/api/visits',
+              tenantId: tenantA,
+              userId: ownerAId,
+              payload: { clientId: chainVisitId, partyId: chainCustId, time: '11:30' },
+            },
+          ],
+        },
+      });
+      assert.equal(chainOk.status, 200);
+      assert.deepEqual(
+        chainOk.data.results.map((r: any) => r.status),
+        ['sent', 'sent', 'sent'],
+      );
+      const chainCustRow = db.prepare('SELECT name, city FROM parties WHERE id = ?').get(chainCustId) as { name: string; city: string };
+      assert.equal(chainCustRow.name, 'عميل السلسلة المعدل');
+      assert.equal(chainCustRow.city, 'مكة');
+      assert.ok(db.prepare('SELECT id FROM visits WHERE id = ? AND party_id = ?').get(chainVisitId, chainCustId));
+
+      // Server failing chain: failed create (missing phone) blocks subsequent edit & visit
+      const failCustId = `cust-fail-chain-${ts}`;
+      const failChain = await api('/api/sync/push', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          ops: [
+            {
+              id: `op-fchain-1-${ts}`,
+              endpoint: '/api/parties',
+              tenantId: tenantA,
+              userId: ownerAId,
+              payload: { clientId: failCustId, type: 'customer', name: 'سلسلة فاشلة', phone: '' },
+            },
+            {
+              id: `op-fchain-2-${ts}`,
+              endpoint: '/api/parties',
+              tenantId: tenantA,
+              userId: ownerAId,
+              payload: { id: failCustId, name: 'لن يتم التعديل' },
+            },
+            {
+              id: `op-fchain-3-${ts}`,
+              endpoint: '/api/visits',
+              tenantId: tenantA,
+              userId: ownerAId,
+              payload: { clientId: `v-fail-${ts}`, partyId: failCustId, time: '12:00' },
+            },
+          ],
+        },
+      });
+      assert.equal(failChain.status, 200);
+      assert.deepEqual(
+        failChain.data.results.map((r: any) => r.status),
+        ['conflict', 'conflict', 'conflict'],
+      );
+      assert.equal(failChain.data.results[1].code, 409);
+      assert.equal(failChain.data.results[2].code, 409);
+      assert.equal(db.prepare('SELECT id FROM visits WHERE id = ?').get(`v-fail-${ts}`), undefined);
+
+      // 7) Tasks & Visits validation, idempotency, and zero silent ignores
+      const taskClientId = `task-off-${ts}`;
+      const taskOpId = `op-task-${ts}`;
+      const taskPush = await api('/api/sync/push', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          ops: [
+            {
+              id: `op-task-empty-${ts}`,
+              endpoint: '/api/tasks',
+              tenantId: tenantA,
+              userId: ownerAId,
+              payload: { title: '   ' },
+            },
+            {
+              id: `op-task-missing-${ts}`,
+              endpoint: '/api/tasks',
+              tenantId: tenantA,
+              userId: ownerAId,
+              payload: { id: 'non-existent-task-id', done: true },
+            },
+            {
+              id: taskOpId,
+              endpoint: '/api/tasks',
+              tenantId: tenantA,
+              userId: ownerAId,
+              payload: { opId: taskOpId, clientId: taskClientId, title: 'مهمة تحصيل حقيقية' },
+            },
+            {
+              id: taskOpId,
+              endpoint: '/api/tasks',
+              tenantId: tenantA,
+              userId: ownerAId,
+              payload: { opId: taskOpId, clientId: taskClientId, title: 'مهمة تحصيل حقيقية' },
+            },
+          ],
+        },
+      });
+      assert.equal(taskPush.status, 200);
+      assert.equal(taskPush.data.results[0].status, 'conflict', 'Empty task title must NOT succeed silently');
+      assert.equal(taskPush.data.results[1].status, 'conflict', 'Missing task id must return conflict 404');
+      assert.equal(taskPush.data.results[2].status, 'sent');
+      assert.equal(taskPush.data.results[3].status, 'sent');
+      assert.equal(
+        (db.prepare('SELECT COUNT(*) as c FROM tasks WHERE id = ?').get(taskClientId) as { c: number }).c,
+        1,
+      );
+
+      // 8) Cross-tenant access (403) + cross-user sync (403) + legacy op without userId/tenantId
+      const crossTenantRes = await api('/api/sync/push', {
+        method: 'POST',
+        token: tokB,
+        body: {
+          ops: [
+            {
+              id: `op-xtenant-${ts}`,
+              endpoint: '/api/parties',
+              payload: { id: supClientId, name: 'اختراق منشأة أخرى' },
+            },
+          ],
+        },
+      });
+      assert.equal(crossTenantRes.status, 200);
+      assert.equal(crossTenantRes.data.results[0].status, 'conflict');
+      assert.equal(crossTenantRes.data.results[0].code, 403, 'Cross-tenant party edit must be rejected with 403');
+      const intactSup = db.prepare('SELECT name FROM parties WHERE id = ?').get(supClientId) as { name: string };
+      assert.equal(intactSup.name, 'مورد الأوفلاين المعدل');
+
+      const crossUserRes = await api('/api/sync/push', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          ops: [
+            {
+              id: `op-xuser-${ts}`,
+              endpoint: '/api/tasks',
+              tenantId: tenantA,
+              userId: workerId,
+              payload: { title: 'مهمة بحساب آخر' },
+            },
+            {
+              id: `op-legacy-ok-${ts}`,
+              endpoint: '/api/tasks',
+              payload: { title: 'مهمة قديمة بلا userId' },
+            },
+          ],
+        },
+      });
+      assert.equal(crossUserRes.status, 200);
+      assert.equal(crossUserRes.data.results[0].status, 'conflict');
+      assert.equal(crossUserRes.data.results[0].code, 403, 'Syncing op belonging to another user must return 403 conflict');
+      assert.equal(crossUserRes.data.results[1].status, 'sent', 'Legacy op without userId/tenantId must remain compatible and sync cleanly');
+    });
+
+    await test('34. Stage 2 Batch 1 settings (direct + /api/sync/push) and owner-only legacy outbox audit', async () => {
+      const r2 = (n: number) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+      const ts = Date.now();
+      const reg = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'مؤسسة الدفعة الأولى',
+          email: `batch1-${ts}@orvex.test`,
+          password: 'Batch1Pass!123',
+          accountType: 'company',
+          activityTemplate: 'retail',
+          openingCash: 50000,
+          taxEnabled: false,
+        },
+      });
+      assert.equal(reg.status, 201);
+      const ownerTok = reg.data.token as string;
+      const tid = reg.data.user.tenantId as string;
+      const ownerId = reg.data.user.id as string;
+
+      // Verify defaults on new tenant: valuationMethod === 'weighted_avg', allowDuplicateLines === false
+      const meInit = await api('/api/auth/me', { token: ownerTok });
+      assert.equal(meInit.status, 200);
+      assert.equal(meInit.data.settings.valuationMethod, 'weighted_avg');
+      assert.equal(meInit.data.settings.allowDuplicateLines, false);
+
+      // Create supplier & customer & item (minStock = 5, initial cost 20, price 100)
+      const supRes = await api('/api/parties', {
+        method: 'POST',
+        token: ownerTok,
+        body: { type: 'supplier', name: 'مورد الدفعة الأولى', phone: '0501112233' },
+      });
+      assert.equal(supRes.status, 200);
+      const supId = supRes.data.party.id as string;
+
+      const custRes = await api('/api/parties', {
+        method: 'POST',
+        token: ownerTok,
+        body: { type: 'customer', name: 'عميل الدفعة الأولى', phone: '0502223344', creditLimit: 50000 },
+      });
+      assert.equal(custRes.status, 200);
+      const custId = custRes.data.party.id as string;
+
+      const itemRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: ownerTok,
+        body: { name: 'صنف الدفعة الأولى', price: 100, cost: 20, minStock: 5, openingQty: 0 },
+      });
+      assert.equal(itemRes.status, 200);
+      const itemId = itemRes.data.item.id as string;
+
+      // 1) valuationMethod: even if 'fifo' is saved on tenant, server evaluates COGS using Weighted Average and keeps past docs intact
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: ownerTok,
+          body: { kind: 'purchase', partyId: supId, payMethod: 'cash', paid: 200, taxKind: 'zero', lines: [{ itemId, qty: 10, price: 20 }] },
+        })).status,
+        200,
+      );
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: ownerTok,
+          body: { kind: 'purchase', partyId: supId, payMethod: 'cash', paid: 400, taxKind: 'zero', lines: [{ itemId, qty: 10, price: 40 }] },
+        })).status,
+        200,
+      ); // Weighted avg = (200 + 400) / 20 = 30
+      const setFifoRes = await api('/api/settings', { method: 'PUT', token: ownerTok, body: { valuationMethod: 'fifo' } });
+      assert.equal(setFifoRes.status, 200);
+      assert.equal(setFifoRes.data.settings.valuationMethod, 'fifo');
+      const saleValRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: ownerTok,
+        body: { kind: 'sale', partyId: custId, payMethod: 'cash', paid: 200, taxKind: 'zero', lines: [{ itemId, qty: 2, price: 100 }] },
+      });
+      assert.equal(saleValRes.status, 200);
+      const cogsMoves = db
+        .prepare('SELECT cost, value FROM moves WHERE tenant_id = ? AND doc_id = ?')
+        .get(tid, saleValRes.data.doc.id) as { cost: number; value: number };
+      assert.equal(r2(cogsMoves.cost), 30, 'COGS must continue using Weighted Average (30) rather than FIFO (20)');
+      assert.equal(r2(Math.abs(cogsMoves.value)), 60);
+      await api('/api/settings', { method: 'PUT', token: ownerTok, body: { valuationMethod: 'weighted_avg' } });
+      // Stock is now 18 units
+
+      // 2) allowNegativeStock as single source of truth (direct + sync/push + conflict against blockOutOfStock)
+      const saveNegOff = await api('/api/settings', { method: 'PUT', token: ownerTok, body: { allowNegativeStock: false } });
+      assert.equal(saveNegOff.status, 200);
+      assert.equal(saveNegOff.data.settings.allowNegativeStock, false);
+      assert.equal(saveNegOff.data.settings.blockOutOfStock, true);
+
+      // Inject legacy conflicting settings: allowNegativeStock: false WITH blockOutOfStock: false -> allowNegativeStock MUST win
+      const rawT1 = db.prepare('SELECT settings_json FROM tenants WHERE id = ?').get(tid) as { settings_json: string };
+      const parsedT1 = JSON.parse(rawT1.settings_json);
+      parsedT1.allowNegativeStock = false;
+      parsedT1.blockOutOfStock = false;
+      db.prepare('UPDATE tenants SET settings_json = ? WHERE id = ?').run(JSON.stringify(parsedT1), tid);
+
+      const negBlockedDirect = await api('/api/docs/post', {
+        method: 'POST',
+        token: ownerTok,
+        body: { kind: 'sale', payMethod: 'cash', paid: 5000, taxKind: 'zero', lines: [{ itemId, qty: 50, price: 100 }] },
+      });
+      assert.equal(negBlockedDirect.status, 400, 'allowNegativeStock=false must block excess sale even when blockOutOfStock=false');
+
+      const negBlockedSync = await api('/api/sync/push', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          ops: [
+            {
+              id: `op-neg-off-${ts}`,
+              endpoint: '/api/docs/post',
+              tenantId: tid,
+              userId: ownerId,
+              payload: { kind: 'sale', payMethod: 'cash', paid: 5000, taxKind: 'zero', lines: [{ itemId, qty: 50, price: 100 }] },
+            },
+          ],
+        },
+      });
+      assert.equal(negBlockedSync.data.results[0].status, 'conflict');
+
+      // Flip conflict: allowNegativeStock: true WITH blockOutOfStock: true -> allowNegativeStock MUST win
+      parsedT1.allowNegativeStock = true;
+      parsedT1.blockOutOfStock = true;
+      db.prepare('UPDATE tenants SET settings_json = ? WHERE id = ?').run(JSON.stringify(parsedT1), tid);
+
+      const negAllowedDirect = await api('/api/docs/post', {
+        method: 'POST',
+        token: ownerTok,
+        body: { kind: 'sale', payMethod: 'cash', paid: 2000, taxKind: 'zero', lines: [{ itemId, qty: 20, price: 100 }] },
+      }); // stock: 18 - 20 = -2
+      assert.equal(negAllowedDirect.status, 200, 'allowNegativeStock=true must allow negative stock even if blockOutOfStock=true');
+
+      const negAllowedSync = await api('/api/sync/push', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          ops: [
+            {
+              id: `op-neg-on-${ts}`,
+              endpoint: '/api/docs/post',
+              tenantId: tid,
+              userId: ownerId,
+              payload: { kind: 'sale', payMethod: 'cash', paid: 100, taxKind: 'zero', lines: [{ itemId, qty: 1, price: 100 }] },
+            },
+          ],
+        },
+      }); // stock: -2 - 1 = -3
+      assert.equal(negAllowedSync.data.results[0].status, 'sent');
+
+      // Restore stock back to +8 and set allowNegativeStock=false via API
+      assert.equal((await api('/api/settings', { method: 'PUT', token: ownerTok, body: { allowNegativeStock: false } })).status, 200);
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: ownerTok,
+          body: { kind: 'purchase', partyId: supId, payMethod: 'cash', paid: 330, taxKind: 'zero', lines: [{ itemId, qty: 11, price: 30 }] },
+        })).status,
+        200,
+      ); // stock: -3 + 11 = 8
+
+      // 3) warnLowStock: ON prevents duplicate notification per streak, resets after restock, OFF skips notifications
+      db.prepare("DELETE FROM notifications WHERE tenant_id = ? AND kind = 'stock'").run(tid);
+      assert.equal((await api('/api/settings', { method: 'PUT', token: ownerTok, body: { warnLowStock: true } })).status, 200);
+      const countStockNotifs = () =>
+        (db.prepare("SELECT COUNT(*) as c FROM notifications WHERE tenant_id = ? AND kind = 'stock'").get(tid) as { c: number }).c;
+
+      // Sale 4 -> stock 4 <= minStock(5) => 1 notification
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: ownerTok,
+          body: { kind: 'sale', payMethod: 'cash', paid: 400, taxKind: 'zero', lines: [{ itemId, qty: 4, price: 100 }] },
+        })).status,
+        200,
+      );
+      assert.equal(countStockNotifs(), 1, 'First drop below minStock must emit 1 notification');
+
+      // Sale 1 while still below minStock -> 0 extra notifications
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: ownerTok,
+          body: { kind: 'sale', payMethod: 'cash', paid: 100, taxKind: 'zero', lines: [{ itemId, qty: 1, price: 100 }] },
+        })).status,
+        200,
+      );
+      assert.equal(countStockNotifs(), 1, 'Second sale while still below minStock must NOT repeat notification');
+
+      // Mark read, then sell 1 via /api/sync/push while STILL below minStock -> still 0 extra
+      assert.equal((await api('/api/notifications/read-all', { method: 'POST', token: ownerTok })).status, 200);
+      const syncLowStill = await api('/api/sync/push', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          ops: [
+            {
+              id: `op-low-still-${ts}`,
+              endpoint: '/api/docs/post',
+              tenantId: tid,
+              userId: ownerId,
+              payload: { kind: 'sale', payMethod: 'cash', paid: 100, taxKind: 'zero', lines: [{ itemId, qty: 1, price: 100 }] },
+            },
+          ],
+        },
+      });
+      assert.equal(syncLowStill.data.results[0].status, 'sent');
+      assert.equal(countStockNotifs(), 1, 'Sync sale while still below minStock must NOT repeat notification even after read-all');
+
+      // Restock +10 (stock 2 -> 12 > 5), then sell 8 via /api/sync/push (12 -> 4 <= 5) => new notification emitted (count = 2)
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: ownerTok,
+          body: { kind: 'purchase', partyId: supId, payMethod: 'cash', paid: 300, taxKind: 'zero', lines: [{ itemId, qty: 10, price: 30 }] },
+        })).status,
+        200,
+      );
+      const syncLowAgain = await api('/api/sync/push', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          ops: [
+            {
+              id: `op-low-again-${ts}`,
+              endpoint: '/api/docs/post',
+              tenantId: tid,
+              userId: ownerId,
+              payload: { kind: 'sale', payMethod: 'cash', paid: 800, taxKind: 'zero', lines: [{ itemId, qty: 8, price: 100 }] },
+            },
+          ],
+        },
+      });
+      assert.equal(syncLowAgain.data.results[0].status, 'sent');
+      assert.equal(countStockNotifs(), 2, 'Restocking above minStock then dropping again must notify once more');
+
+      // Turn warnLowStock OFF -> restock +10 (14 > 5), then sell 10 direct & 1 sync -> NO notifications emitted
+      assert.equal((await api('/api/settings', { method: 'PUT', token: ownerTok, body: { warnLowStock: false } })).status, 200);
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: ownerTok,
+          body: { kind: 'purchase', partyId: supId, payMethod: 'cash', paid: 300, taxKind: 'zero', lines: [{ itemId, qty: 10, price: 30 }] },
+        })).status,
+        200,
+      );
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: ownerTok,
+          body: { kind: 'sale', payMethod: 'cash', paid: 1000, taxKind: 'zero', lines: [{ itemId, qty: 10, price: 100 }] },
+        })).status,
+        200,
+      );
+      const syncLowMuted = await api('/api/sync/push', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          ops: [
+            {
+              id: `op-low-muted-${ts}`,
+              endpoint: '/api/docs/post',
+              tenantId: tid,
+              userId: ownerId,
+              payload: { kind: 'sale', payMethod: 'cash', paid: 100, taxKind: 'zero', lines: [{ itemId, qty: 1, price: 100 }] },
+            },
+          ],
+        },
+      });
+      assert.equal(syncLowMuted.data.results[0].status, 'sent');
+      assert.equal(countStockNotifs(), 2, 'warnLowStock=false must skip notifications on both direct and sync');
+
+      // Restock +10 so plenty of stock remains for subsequent checks (3 -> 13)
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: ownerTok,
+          body: { kind: 'purchase', partyId: supId, payMethod: 'cash', paid: 300, taxKind: 'zero', lines: [{ itemId, qty: 10, price: 30 }] },
+        })).status,
+        200,
+      );
+
+      // 4) allowDuplicateLines (false vs true on direct + sync/push)
+      assert.equal((await api('/api/settings', { method: 'PUT', token: ownerTok, body: { allowDuplicateLines: false } })).status, 200);
+      const dupLines = [
+        { itemId, qty: 1, price: 100 },
+        { itemId, qty: 1, price: 100 },
+      ];
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: ownerTok,
+          body: { kind: 'sale', payMethod: 'cash', paid: 200, taxKind: 'zero', lines: dupLines },
+        })).status,
+        400,
+        'Duplicate item lines must be rejected directly when allowDuplicateLines=false',
+      );
+      const dupBlockedSync = await api('/api/sync/push', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          ops: [
+            {
+              id: `op-dup-off-${ts}`,
+              endpoint: '/api/docs/post',
+              tenantId: tid,
+              userId: ownerId,
+              payload: { kind: 'sale', payMethod: 'cash', paid: 200, taxKind: 'zero', lines: dupLines },
+            },
+          ],
+        },
+      });
+      assert.equal(dupBlockedSync.data.results[0].status, 'conflict');
+
+      assert.equal((await api('/api/settings', { method: 'PUT', token: ownerTok, body: { allowDuplicateLines: true } })).status, 200);
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: ownerTok,
+          body: { kind: 'sale', payMethod: 'cash', paid: 200, taxKind: 'zero', lines: dupLines },
+        })).status,
+        200,
+        'Duplicate item lines must succeed directly when allowDuplicateLines=true',
+      );
+      const dupAllowedSync = await api('/api/sync/push', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          ops: [
+            {
+              id: `op-dup-on-${ts}`,
+              endpoint: '/api/docs/post',
+              tenantId: tid,
+              userId: ownerId,
+              payload: { kind: 'sale', payMethod: 'cash', paid: 200, taxKind: 'zero', lines: dupLines },
+            },
+          ],
+        },
+      });
+      assert.equal(dupAllowedSync.data.results[0].status, 'sent');
+
+      // 5) autoFillPaidAmount (true vs false on direct + sync/push)
+      assert.equal((await api('/api/settings', { method: 'PUT', token: ownerTok, body: { autoFillPaidAmount: true } })).status, 200);
+      const afOnDirect = await api('/api/docs/post', {
+        method: 'POST',
+        token: ownerTok,
+        body: { kind: 'sale', payMethod: 'cash', taxKind: 'zero', lines: [{ itemId, qty: 1, price: 100 }] },
+      });
+      assert.equal(afOnDirect.status, 200);
+      assert.equal(r2(afOnDirect.data.doc.paid), 100);
+      assert.equal(r2(afOnDirect.data.doc.remaining), 0);
+
+      const afOnSync = await api('/api/sync/push', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          ops: [
+            {
+              id: `op-af-on-${ts}`,
+              endpoint: '/api/docs/post',
+              tenantId: tid,
+              userId: ownerId,
+              payload: { kind: 'purchase', partyId: supId, payMethod: 'cash', taxKind: 'zero', lines: [{ itemId, qty: 2, price: 30 }] },
+            },
+          ],
+        },
+      });
+      assert.equal(afOnSync.data.results[0].status, 'sent');
+
+      assert.equal((await api('/api/settings', { method: 'PUT', token: ownerTok, body: { autoFillPaidAmount: false } })).status, 200);
+      const docsBeforeAfOff = (db.prepare('SELECT COUNT(*) as c FROM docs WHERE tenant_id = ?').get(tid) as { c: number }).c;
+
+      // Reject missing, empty, zero, and underpaid cash sale/purchase without converting to credit
+      for (const badPaid of [undefined, '', 0, 50]) {
+        const resSaleBad = await api('/api/docs/post', {
+          method: 'POST',
+          token: ownerTok,
+          body: {
+            kind: 'sale',
+            partyId: custId,
+            payMethod: 'cash',
+            taxKind: 'zero',
+            ...(badPaid === undefined ? {} : { paid: badPaid }),
+            lines: [{ itemId, qty: 1, price: 100 }],
+          },
+        });
+        assert.equal(resSaleBad.status, 400, `autoFillPaidAmount=false must reject cash sale with paid=${String(badPaid)}`);
+      }
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: ownerTok,
+          body: { kind: 'purchase', partyId: supId, payMethod: 'cash', taxKind: 'zero', lines: [{ itemId, qty: 1, price: 30 }] },
+        })).status,
+        400,
+        'autoFillPaidAmount=false must reject cash purchase without paid',
+      );
+      const afOffSync = await api('/api/sync/push', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          ops: [
+            {
+              id: `op-af-off-sale-${ts}`,
+              endpoint: '/api/docs/post',
+              tenantId: tid,
+              userId: ownerId,
+              payload: { kind: 'sale', partyId: custId, payMethod: 'cash', taxKind: 'zero', lines: [{ itemId, qty: 1, price: 100 }] },
+            },
+            {
+              id: `op-af-off-pur-${ts}`,
+              endpoint: '/api/docs/post',
+              tenantId: tid,
+              userId: ownerId,
+              payload: { kind: 'purchase', partyId: supId, payMethod: 'cash', taxKind: 'zero', paid: 0, lines: [{ itemId, qty: 1, price: 30 }] },
+            },
+          ],
+        },
+      });
+      assert.equal(afOffSync.data.results[0].status, 'conflict');
+      assert.equal(afOffSync.data.results[1].status, 'conflict');
+      const docsAfterAfOff = (db.prepare('SELECT COUNT(*) as c FROM docs WHERE tenant_id = ?').get(tid) as { c: number }).c;
+      assert.equal(docsAfterAfOff, docsBeforeAfOff, 'Rejected cash docs when autoFillPaidAmount=false must NOT convert to credit or post');
+
+      // Explicit paid=total succeeds via both direct & sync/push when autoFillPaidAmount=false
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: ownerTok,
+          body: { kind: 'sale', payMethod: 'cash', paid: 100, taxKind: 'zero', lines: [{ itemId, qty: 1, price: 100 }] },
+        })).status,
+        200,
+      );
+      const afExplicitSync = await api('/api/sync/push', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          ops: [
+            {
+              id: `op-af-explicit-${ts}`,
+              endpoint: '/api/docs/post',
+              tenantId: tid,
+              userId: ownerId,
+              payload: { kind: 'purchase', partyId: supId, payMethod: 'cash', paid: 30, taxKind: 'zero', lines: [{ itemId, qty: 1, price: 30 }] },
+            },
+          ],
+        },
+      });
+      assert.equal(afExplicitSync.data.results[0].status, 'sent');
+
+      // 6) Legacy outbox approve & delete: owner-only + audit log
+      const workerEmail = `w-b1-${ts}@orvex.test`;
+      const workerRes = await api('/api/hr/users', {
+        method: 'POST',
+        token: ownerTok,
+        body: { name: 'عامل مبيعات', email: workerEmail, password: 'WorkerPass!123', roleKey: 'sales', autoEnableTeamMode: true },
+      });
+      assert.equal(workerRes.status, 200);
+      const workerLogin = await api('/api/auth/login', { method: 'POST', body: { email: workerEmail, password: 'WorkerPass!123' } });
+      assert.equal(workerLogin.status, 200);
+      const workerTok = workerLogin.data.token as string;
+
+      assert.equal(
+        (await api('/api/sync/legacy-audit', {
+          method: 'POST',
+          token: workerTok,
+          body: { action: 'delete', opId: `legacy-op-${ts}`, endpoint: '/api/tasks', label: 'مهمة قديمة' },
+        })).status,
+        403,
+        'Non-owner must be forbidden from auditing/deleting legacy outbox items',
+      );
+      const workerApproveSync = await api('/api/sync/push', {
+        method: 'POST',
+        token: workerTok,
+        body: {
+          ops: [
+            {
+              id: `legacy-w-app-${ts}`,
+              endpoint: '/api/tasks',
+              legacyApproved: true,
+              payload: { clientId: `task-w-leg-${ts}`, title: 'مهمة مرفوضة للعامل' },
+            },
+          ],
+        },
+      });
+      assert.equal(workerApproveSync.data.results[0].status, 'conflict');
+      assert.equal(workerApproveSync.data.results[0].code, 403);
+      assert.equal(db.prepare('SELECT id FROM tasks WHERE id = ?').get(`task-w-leg-${ts}`), undefined);
+
+      // Owner approves & sends legacy op -> succeeds + audit logged
+      const ownerApproveSync = await api('/api/sync/push', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          ops: [
+            {
+              id: `legacy-o-app-${ts}`,
+              endpoint: '/api/tasks',
+              legacyApproved: true,
+              payload: { clientId: `task-o-leg-${ts}`, title: 'مهمة معتمدة من المالك' },
+            },
+          ],
+        },
+      });
+      assert.equal(ownerApproveSync.data.results[0].status, 'sent');
+      assert.ok(db.prepare('SELECT id FROM tasks WHERE id = ?').get(`task-o-leg-${ts}`));
+      const approveAudit = db
+        .prepare("SELECT action, user_id, entity_id FROM audit WHERE tenant_id = ? AND action = 'legacy_outbox_approve' AND entity_id = ?")
+        .get(tid, `legacy-o-app-${ts}`) as { action: string; user_id: string; entity_id: string } | undefined;
+      assert.ok(approveAudit, 'Owner approving legacy op must be recorded in audit');
+      assert.equal(approveAudit.user_id, ownerId);
+
+      // Owner deletes legacy op -> logged in audit
+      const ownerDeleteAuditRes = await api('/api/sync/legacy-audit', {
+        method: 'POST',
+        token: ownerTok,
+        body: { action: 'delete', opId: `legacy-o-del-${ts}`, endpoint: '/api/tasks', label: 'مهمة محذوفة' },
+      });
+      assert.equal(ownerDeleteAuditRes.status, 200);
+      const deleteAudit = db
+        .prepare("SELECT action, user_id, entity_id FROM audit WHERE tenant_id = ? AND action = 'legacy_outbox_delete' AND entity_id = ?")
+        .get(tid, `legacy-o-del-${ts}`) as { action: string; user_id: string; entity_id: string } | undefined;
+      assert.ok(deleteAudit, 'Owner deleting legacy op must be recorded in audit');
+      assert.equal(deleteAudit.user_id, ownerId);
+    });
+
+    await test('35. Stage 2 Batch 2: defaults, showDateOnSale date/period enforcement (direct & sync), trackExpiryDates, hidden keys, and non-January fiscalYearStart/End', async () => {
+      const ts = Date.now();
+      const ownerEmail = `b2-owner-${ts}@orvex.test`;
+      const regRes = await api('/api/auth/register', {
+        method: 'POST',
+        body: { businessName: `شركة الدفعة الثانية ${ts}`, name: 'مالك الدفعة الثانية', email: ownerEmail, password: 'OwnerPass!123' },
+      });
+      assert.equal(regRes.status, 201);
+      const ownerTok = regRes.data.token as string;
+      const tid = regRes.data.user.tenantId as string;
+
+      // 1) Defaults check on newly registered tenant (no surprise UI/alert change for existing users)
+      const meRes = await api('/api/auth/me', { token: ownerTok });
+      assert.equal(meRes.status, 200);
+      assert.equal(meRes.data.settings.showDateOnSale, false, 'showDateOnSale default must be false');
+      assert.equal(meRes.data.settings.trackExpiryDates, true, 'trackExpiryDates default must be true');
+      assert.equal(meRes.data.settings.showInvoiceNoOnSale, true, 'showInvoiceNoOnSale default must be true');
+      assert.equal(meRes.data.settings.hidePriceOnSale, false, 'hidePriceOnSale default must be false');
+      assert.equal(meRes.data.settings.fiscalYearStart, '01-01');
+      assert.equal(meRes.data.settings.fiscalYearEnd, '12-31');
+
+      // 2) Hidden keys are preserved in DB even when omitted in subsequent PUT /api/settings calls
+      assert.equal(
+        (await api('/api/settings', {
+          method: 'PUT',
+          token: ownerTok,
+          body: {
+            allowCreditTopUpFromInvoice: true,
+            requireOrderReceiving: true,
+            adjustTotalAffectsQty: true,
+            commissionPolicy: 'gross',
+          },
+        })).status,
+        200,
+      );
+      assert.equal(
+        (await api('/api/settings', {
+          method: 'PUT',
+          token: ownerTok,
+          body: { hidePriceOnSale: true, showInvoiceNoOnSale: false },
+        })).status,
+        200,
+      );
+      const afterPartial = (await api('/api/auth/me', { token: ownerTok })).data.settings;
+      assert.equal(afterPartial.hidePriceOnSale, true);
+      assert.equal(afterPartial.showInvoiceNoOnSale, false);
+      assert.equal(afterPartial.allowCreditTopUpFromInvoice, true, 'Omitted hidden key allowCreditTopUpFromInvoice must remain intact');
+      assert.equal(afterPartial.requireOrderReceiving, true, 'Omitted hidden key requireOrderReceiving must remain intact');
+      assert.equal(afterPartial.adjustTotalAffectsQty, true, 'Omitted hidden key adjustTotalAffectsQty must remain intact');
+      assert.equal(afterPartial.commissionPolicy, 'gross', 'Omitted hidden key commissionPolicy must remain intact');
+
+      // Setup stock item + worker (sales role without ORV-013 edit) + accountant (with ORV-013 edit)
+      const soonDate = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
+      const itemRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: ownerTok,
+        body: { name: 'صنف صلاحية دفعة 2', barcode: `B2-${ts}`, price: 200, cost: 100, openingQty: 50, expiryDate: soonDate },
+      });
+      assert.equal(itemRes.status, 200);
+      const itemId = itemRes.data.item.id as string;
+
+      const salesEmail = `b2-sales-${ts}@orvex.test`;
+      assert.equal(
+        (await api('/api/hr/users', {
+          method: 'POST',
+          token: ownerTok,
+          body: { name: 'بائع بدون تعديل تاريخ', email: salesEmail, password: 'SalesPass!123', roleKey: 'sales', autoEnableTeamMode: true },
+        })).status,
+        200,
+      );
+      const salesLogin = await api('/api/auth/login', { method: 'POST', body: { email: salesEmail, password: 'SalesPass!123' } });
+      assert.equal(salesLogin.status, 200);
+      const salesTok = salesLogin.data.token as string;
+      const salesId = salesLogin.data.user.id as string;
+
+      const supEmail = `b2-sup-${ts}@orvex.test`;
+      assert.equal(
+        (await api('/api/hr/users', {
+          method: 'POST',
+          token: ownerTok,
+          body: { name: 'مشرف بتعديل تاريخ', email: supEmail, password: 'SupPass!123', roleKey: 'supervisor', autoEnableTeamMode: true },
+        })).status,
+        200,
+      );
+      const supLogin = await api('/api/auth/login', { method: 'POST', body: { email: supEmail, password: 'SupPass!123' } });
+      assert.equal(supLogin.status, 200);
+      const supTok = supLogin.data.token as string;
+
+      // 3) showDateOnSale: permission + closed-period checks across direct & sync/push
+      const openPastDate = '2025-05-10';
+      // Even if showDateOnSale=true, sales user without ORV-013 'edit' cannot backdate direct or via sync
+      assert.equal((await api('/api/settings', { method: 'PUT', token: ownerTok, body: { showDateOnSale: true } })).status, 200);
+      const salesBackdateDirect = await api('/api/docs/post', {
+        method: 'POST',
+        token: salesTok,
+        body: { kind: 'sale', date: openPastDate, payMethod: 'cash', paid: 230, lines: [{ itemId, qty: 1, price: 200 }] },
+      });
+      assert.equal(salesBackdateDirect.status, 403, 'User without ORV-013 edit perm must be rejected (403) when changing doc date');
+
+      const salesBackdateDraft = await api('/api/docs/draft', {
+        method: 'POST',
+        token: salesTok,
+        body: { kind: 'sale', date: openPastDate, payMethod: 'cash', lines: [{ itemId, qty: 1, price: 200 }] },
+      });
+      assert.equal(salesBackdateDraft.status, 403, 'User without ORV-013 edit perm must be rejected (403) when drafting with past date');
+
+      const salesBackdateSync = await api('/api/sync/push', {
+        method: 'POST',
+        token: salesTok,
+        body: {
+          ops: [
+            {
+              id: `op-b2-sales-date-${ts}`,
+              endpoint: '/api/docs/post',
+              tenantId: tid,
+              userId: salesId,
+              payload: { kind: 'sale', date: openPastDate, payMethod: 'cash', paid: 230, lines: [{ itemId, qty: 1, price: 200 }] },
+            },
+          ],
+        },
+      });
+      assert.equal(salesBackdateSync.data.results[0].status, 'conflict');
+      assert.equal(salesBackdateSync.data.results[0].code, 403, 'Sync push must return 403 conflict for unauthorized date change');
+
+      // Supervisor with ORV-013 'edit' perm CAN draft/post open past date
+      const supDraftRes = await api('/api/docs/draft', {
+        method: 'POST',
+        token: supTok,
+        body: { kind: 'sale', date: '2025-06-15', payMethod: 'cash', lines: [{ itemId, qty: 1, price: 200 }] },
+      });
+      assert.equal(supDraftRes.status, 200);
+      const supDraftId = supDraftRes.data.doc.id as string;
+
+      // Owner posts two open past sales: one inside fiscal year (2025-05-10, 1000) and one before fiscal year (2025-02-10, 400)
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: ownerTok,
+          body: { kind: 'sale', date: '2025-05-10', payMethod: 'cash', paid: 1000, taxKind: 'zero', lines: [{ itemId, qty: 5, price: 200 }] },
+        })).status,
+        200,
+      );
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: ownerTok,
+          body: { kind: 'sale', date: '2025-02-10', payMethod: 'cash', paid: 400, taxKind: 'zero', lines: [{ itemId, qty: 2, price: 200 }] },
+        })).status,
+        200,
+      );
+
+      // Close 2025-06 -> rejects draft update in closed period (PUT /api/docs/:id), new draft, new post, AND sync/push even for owner
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: ownerTok,
+          body: { kind: 'period_close', period: '2025-06', date: '2025-06-30', reason: 'اختبار إقفال الدفعة 2' },
+        })).status,
+        200,
+      );
+      assert.equal(
+        (await api(`/api/docs/${supDraftId}`, {
+          method: 'PUT',
+          token: supTok,
+          body: { kind: 'sale', date: '2025-06-16', payMethod: 'cash', lines: [{ itemId, qty: 1, price: 200 }] },
+        })).status,
+        400,
+        'PUT /api/docs/:id inside closed period must be rejected',
+      );
+      assert.equal(
+        (await api('/api/docs/draft', {
+          method: 'POST',
+          token: ownerTok,
+          body: { kind: 'sale', date: '2025-06-20', payMethod: 'cash', taxKind: 'zero', lines: [{ itemId, qty: 1, price: 200 }] },
+        })).status,
+        400,
+        'POST /api/docs/draft inside closed period must be rejected',
+      );
+      const ownerClosedSync = await api('/api/sync/push', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          ops: [
+            {
+              id: `op-b2-closed-date-${ts}`,
+              endpoint: '/api/docs/post',
+              payload: { kind: 'sale', date: '2025-06-21', payMethod: 'cash', paid: 200, taxKind: 'zero', lines: [{ itemId, qty: 1, price: 200 }] },
+            },
+          ],
+        },
+      });
+      assert.equal(ownerClosedSync.data.results[0].status, 'conflict');
+      assert.equal(ownerClosedSync.data.results[0].code, 400);
+
+      // 4) trackExpiryDates: emits expiry_alert when enabled; suppresses when disabled while preserving items.expiry_date
+      const scanOn = await api('/api/notifications/scan', { method: 'POST', token: ownerTok });
+      assert.equal(scanOn.status, 200);
+      assert.ok(
+        (scanOn.data.alerts as Array<{ kind: string }>).some((a) => a.kind === 'expiry_alert'),
+        'expiry_alert must be emitted when trackExpiryDates is true',
+      );
+
+      assert.equal((await api('/api/settings', { method: 'PUT', token: ownerTok, body: { trackExpiryDates: false } })).status, 200);
+      const scanOff = await api('/api/notifications/scan', { method: 'POST', token: ownerTok });
+      assert.equal(scanOff.status, 200);
+      assert.ok(
+        !(scanOff.data.alerts as Array<{ kind: string }>).some((a) => a.kind === 'expiry_alert'),
+        'expiry_alert must NOT be emitted when trackExpiryDates is false',
+      );
+      const itemRow = db.prepare('SELECT expiry_date FROM items WHERE id = ?').get(itemId) as { expiry_date: string | null };
+      assert.equal(itemRow.expiry_date, soonDate, 'Disabling trackExpiryDates must preserve saved expiry_date in DB');
+
+      // 5) fiscalYearStart / fiscalYearEnd: MM-DD validation + non-January fiscal year ('04-01' -> '03-31')
+      assert.equal(isValidMonthDay('04-01'), true);
+      assert.equal(isValidMonthDay('02-30'), false);
+      assert.equal(isValidMonthDay('13-01'), false);
+
+      assert.equal((await api('/api/settings', { method: 'PUT', token: ownerTok, body: { fiscalYearStart: '13-40' } })).status, 400);
+      assert.equal(
+        (await api('/api/settings', { method: 'PUT', token: ownerTok, body: { fiscalYearStart: '04-01', fiscalYearEnd: '04-01' } })).status,
+        400,
+      );
+      assert.equal(
+        (await api('/api/settings', { method: 'PUT', token: ownerTok, body: { fiscalYearStart: '04-01', fiscalYearEnd: '03-31' } })).status,
+        200,
+      );
+
+      const fyBeforeStart = resolveFiscalYearRange('04-01', '03-31', '2026-02-15');
+      assert.deepEqual(fyBeforeStart, { from: '2025-04-01', to: '2026-03-31', startMmDd: '04-01', endMmDd: '03-31' });
+      const fyAfterStart = resolveFiscalYearRange('04-01', '03-31', '2026-04-15');
+      assert.deepEqual(fyAfterStart, { from: '2026-04-01', to: '2027-03-31', startMmDd: '04-01', endMmDd: '03-31' });
+
+      const fyOverview = await api('/api/accounting/overview?scope=fiscal_year&refDate=2026-02-15', { token: ownerTok });
+      assert.equal(fyOverview.status, 200);
+      assert.equal(fyOverview.data.fiscalYearRange.from, '2025-04-01');
+      assert.equal(fyOverview.data.fiscalYearRange.to, '2026-03-31');
+      assert.equal(fyOverview.data.incomeStatement.sales, 1000, 'Fiscal-year scoped income statement must include 2025-05-10 (1000) and exclude 2025-02-10 (400)');
+
+      const cumOverview = await api('/api/accounting/overview?refDate=2026-02-15', { token: ownerTok });
+      assert.equal(cumOverview.status, 200);
+      assert.equal(cumOverview.data.incomeStatement.sales, 1400, 'Default overview remains cumulative (1000 + 400)');
+      assert.equal(cumOverview.data.fiscalIncomeStatement.sales, 1000, 'Overview also includes fiscalIncomeStatement for toggle');
+    });
+
+    await test('36. Batch 1: Workers & Jobs (presets, custom zero-perm, written title/desc, solo->team, cost/accounting/warehouse boundaries)', async () => {
+      const reg = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          companyName: 'مؤسسة دفعة العمال',
+          name: 'مالك المؤسسة',
+          email: `b1-owner-${Date.now()}@orvex.test`,
+          password: 'Password123!',
+          country: 'SA',
+          activityTemplate: 'distribution',
+          operationMode: 'solo',
+        },
+      });
+      assert.equal(reg.status, 201, `register failed: ${reg.status}`);
+      const ownerTok = String(reg.data.token);
+      const tId = String(reg.data.user.tenantId);
+
+      // Owner works solo first & creates warehouses, item with cost, and a purchase/sale doc
+      const badMetaRes = await api('/api/inventory/meta', {
+        method: 'POST',
+        token: ownerTok,
+        body: { type: 'warehouse', name: 'مستودع خاطئ' },
+      });
+      assert.equal(badMetaRes.status, 400, 'Invalid/missing kind on /api/inventory/meta must return 400');
+
+      const whBRes = await api('/api/inventory/meta', {
+        method: 'POST',
+        token: ownerTok,
+        body: { kind: 'warehouse', name: 'مستودع ب', warehouseKind: 'branch' },
+      });
+      assert.equal(whBRes.status, 200);
+      const whBId = String(whBRes.data.id);
+      const whRows = db.prepare('SELECT id FROM warehouses WHERE tenant_id = ?').all(tId) as Array<{ id: string }>;
+      assert.ok(whRows.some((w) => w.id === whBId), 'whB must be persisted in warehouses table');
+      const whAId = whRows.find((w) => w.id !== whBId)!.id;
+
+      const itemRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: ownerTok,
+        body: { name: 'صنف اختبار عمال', price: 100, cost: 40, openingQty: 20, warehouseId: whAId },
+      });
+      assert.equal(itemRes.status, 200);
+      const itemId = String(itemRes.data.item?.id || itemRes.data.id);
+
+      const ownerSale = await api('/api/docs/post', {
+        method: 'POST',
+        token: ownerTok,
+        body: { kind: 'sale', payMethod: 'cash', paid: 115, lines: [{ itemId, qty: 1, price: 100, loc: `wh:${whAId}` }] },
+      });
+      assert.equal(ownerSale.status, 200, `ownerSale failed: ${JSON.stringify(ownerSale.data)}`);
+      const ownerDocCountBefore = (db.prepare('SELECT COUNT(*) as c FROM docs WHERE tenant_id = ?').get(tId) as { c: number }).c;
+
+      // 1) Add Rep worker — auto-enables team mode without losing owner data
+      const repEmail = `b1-rep-${Date.now()}@orvex.test`;
+      const repCreate = await api('/api/hr/users', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          name: 'سالم المندوب',
+          loginId: repEmail,
+          email: repEmail,
+          password: 'Password123!',
+          roleKey: 'sales',
+          jobPreset: 'rep',
+          jobTitle: 'مندوب المنطقة الشرقية',
+          jobDescription: 'زيارة العملاء وإصدار الفواتير والتحصيل فقط',
+          isRep: true,
+          perms: { ...moduleMatrixToPerms(WORKER_JOB_PRESET_MAP.rep.defaultMatrix(), 'rep'), 'ORV-110': ['view', 'edit'] }, // Attempt owner-only escalation
+          autoEnableTeamMode: true,
+        },
+      });
+      assert.equal(repCreate.status, 200);
+      assert.ok(repCreate.data.repId, 'Rep must get repId');
+      const ownerDocCountAfter = (db.prepare('SELECT COUNT(*) as c FROM docs WHERE tenant_id = ?').get(tId) as { c: number }).c;
+      assert.equal(ownerDocCountAfter, ownerDocCountBefore, 'Enabling team mode must NOT lose owner docs');
+
+      const repLogin = await api('/api/auth/login', { method: 'POST', body: { email: repEmail, password: 'Password123!' } });
+      assert.equal(repLogin.status, 200);
+      const repTok = String(repLogin.data.token);
+      assert.equal(repLogin.data.user.jobTitle, 'مندوب المنطقة الشرقية');
+      assert.equal(repLogin.data.user.jobDescription, 'زيارة العملاء وإصدار الفواتير والتحصيل فقط');
+      assert.equal(repLogin.data.user.jobPreset, 'rep');
+      assert.equal(repLogin.data.user.perms['ORV-110'], undefined, 'Owner-only screen MUST be stripped server-side');
+
+      // Rep must NOT see cost, stockValue, cogs, netProfit, inventoryValue, or accounting
+      const repItems = await api('/api/inventory/items', { token: repTok });
+      assert.equal(repItems.status, 200);
+      const repItem = (repItems.data.items || []).find((it: { id: string }) => it.id === itemId);
+      assert.ok(repItem, 'Rep can view item list for selling');
+      assert.ok(!repItem.cost, 'Rep must NOT see item cost');
+      assert.ok(!repItem.stockValue, 'Rep must NOT see item stockValue');
+
+      const repDocs = await api('/api/docs', { token: repTok });
+      assert.equal(repDocs.status, 200);
+      for (const d of repDocs.data.docs || []) {
+        assert.equal(Number(d.cogs || 0), 0, 'Rep must NOT see COGS on docs');
+      }
+      const repDash = await api('/api/dashboard', { token: repTok });
+      assert.equal(repDash.status, 200);
+      assert.equal(repDash.data.metrics.netProfit, undefined, 'Rep must NOT see netProfit');
+      assert.equal(repDash.data.metrics.cogs, undefined, 'Rep must NOT see cogs');
+      assert.equal(repDash.data.metrics.inventoryValue, undefined, 'Rep must NOT see inventoryValue');
+      assert.equal((await api('/api/accounting/overview', { token: repTok })).status, 403);
+      assert.equal((await api('/api/settings', { method: 'PUT', token: repTok, body: { name: 'Hack' } })).status, 403);
+      assert.equal((await api('/api/hr/users', { method: 'POST', token: repTok, body: { name: 'X' } })).status, 403);
+
+      // 2) Add Stock Keeper restricted to whA ONLY
+      const stockEmail = `b1-stock-${Date.now()}@orvex.test`;
+      const stockCreate = await api('/api/hr/users', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          name: 'خالد أمين المستودع',
+          loginId: stockEmail,
+          email: stockEmail,
+          password: 'Password123!',
+          roleKey: 'stock',
+          jobPreset: 'stock',
+          jobTitle: 'أمين المستودع الرئيسي',
+          allowedWarehouses: [whAId],
+          perms: moduleMatrixToPerms(WORKER_JOB_PRESET_MAP.stock.defaultMatrix(), 'stock'),
+        },
+      });
+      assert.equal(stockCreate.status, 200);
+      const stockLogin = await api('/api/auth/login', { method: 'POST', body: { email: stockEmail, password: 'Password123!' } });
+      assert.equal(stockLogin.status, 200);
+      const stockTok = String(stockLogin.data.token);
+      assert.equal((await api('/api/accounting/overview', { token: stockTok })).status, 403, 'Stock keeper must NOT access accounting');
+      // Stock keeper transfer to unassigned whB must be blocked
+      const stockCrossWh = await api('/api/docs/post', {
+        method: 'POST',
+        token: stockTok,
+        body: { kind: 'stock_transfer', toAccountId: `wh:${whBId}`, lines: [{ itemId, qty: 1, loc: `wh:${whAId}` }] },
+      });
+      assert.equal(stockCrossWh.status, 403, 'Stock keeper must be blocked outside assigned warehouse');
+      const stockDocs = await api('/api/docs', { token: stockTok });
+      assert.equal(stockDocs.status, 200);
+      assert.ok((stockDocs.data.docs || []).every((d: { kind: string }) => !['sale', 'receipt', 'payment', 'expense', 'transfer'].includes(d.kind)), 'Stock keeper must NOT see cash/sales/expense docs');
+
+      // 3) Add Accountant — accounting/expenses/reports OK, NO user management
+      const accEmail = `b1-acc-${Date.now()}@orvex.test`;
+      const accCreate = await api('/api/hr/users', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          name: 'نورة المحاسبة',
+          loginId: accEmail,
+          email: accEmail,
+          password: 'Password123!',
+          roleKey: 'accountant',
+          jobPreset: 'accountant',
+          perms: moduleMatrixToPerms(WORKER_JOB_PRESET_MAP.accountant.defaultMatrix(), 'accountant'),
+        },
+      });
+      assert.equal(accCreate.status, 200);
+      const accLogin = await api('/api/auth/login', { method: 'POST', body: { email: accEmail, password: 'Password123!' } });
+      assert.equal(accLogin.status, 200);
+      const accTok = String(accLogin.data.token);
+      assert.equal((await api('/api/accounting/overview', { token: accTok })).status, 200);
+      assert.equal((await api('/api/hr/users', { method: 'POST', token: accTok, body: { name: 'X' } })).status, 403, 'Accountant must NOT create users');
+      assert.equal((await api(`/api/hr/users/${repCreate.data.id}`, { method: 'DELETE', token: accTok })).status, 403, 'Accountant must NOT delete users');
+
+      // 4) Add Supervisor — approvals OK, NO perms/settings changes
+      const supEmail = `b1-sup-${Date.now()}@orvex.test`;
+      const supCreate = await api('/api/hr/users', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          name: 'فهد المشرف',
+          loginId: supEmail,
+          email: supEmail,
+          password: 'Password123!',
+          roleKey: 'supervisor',
+          jobPreset: 'supervisor',
+          perms: moduleMatrixToPerms(WORKER_JOB_PRESET_MAP.supervisor.defaultMatrix(), 'supervisor'),
+        },
+      });
+      assert.equal(supCreate.status, 200);
+      const supLogin = await api('/api/auth/login', { method: 'POST', body: { email: supEmail, password: 'Password123!' } });
+      assert.equal(supLogin.status, 200);
+      const supTok = String(supLogin.data.token);
+      assert.equal((await api('/api/approvals', { token: supTok })).status, 200, 'Supervisor can view approvals');
+      assert.equal((await api(`/api/hr/users/${repCreate.data.id}/permissions`, { method: 'PUT', token: supTok, body: { perms: {} } })).status, 403, 'Supervisor must NOT change permissions');
+      assert.equal((await api('/api/settings', { method: 'PUT', token: supTok, body: { name: 'Hack' } })).status, 403, 'Supervisor must NOT change settings');
+
+      // 5) Add Custom Job with NO perms -> starts with ZERO permissions
+      const custEmail = `b1-custom-${Date.now()}@orvex.test`;
+      const custCreate = await api('/api/hr/users', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          name: 'عمر وظيفة مخصصة',
+          loginId: custEmail,
+          email: custEmail,
+          password: 'Password123!',
+          jobPreset: 'custom',
+          jobTitle: 'متدرب',
+          jobDescription: 'بدون صلاحيات مبدئياً',
+        },
+      });
+      assert.equal(custCreate.status, 200);
+      const custLogin = await api('/api/auth/login', { method: 'POST', body: { email: custEmail, password: 'Password123!' } });
+      assert.equal(custLogin.status, 200);
+      const custTok = String(custLogin.data.token);
+      assert.equal(Object.keys(custLogin.data.user.perms || {}).length, 0, 'Custom job must start with ZERO permissions');
+      assert.equal((await api('/api/docs', { token: custTok })).status, 403);
+      assert.equal((await api('/api/accounting/overview', { token: custTok })).status, 403);
+      assert.equal((await api('/api/approvals', { token: custTok })).status, 403);
+
+      // Owner edits custom worker via PUT /api/hr/users/:id -> grant sales view only + rename job title
+      const customMatrix = buildEmptyModuleMatrix();
+      customMatrix.sales.view = true;
+      const editRes = await api(`/api/hr/users/${custCreate.data.id}`, {
+        method: 'PUT',
+        token: ownerTok,
+        body: {
+          jobTitle: 'مراجع فواتير',
+          jobDescription: 'عرض فواتير المبيعات فقط',
+          perms: moduleMatrixToPerms(customMatrix),
+        },
+      });
+      assert.equal(editRes.status, 200);
+      const custMe = await api('/api/auth/me', { token: custTok });
+      assert.equal(custMe.data.user.jobTitle, 'مراجع فواتير');
+      assert.equal((await api('/api/docs', { token: custTok })).status, 200, 'Edited custom worker can view docs');
+      assert.equal((await api('/api/accounting/overview', { token: custTok })).status, 403, 'Edited custom worker still blocked from accounting');
+      assert.equal((await api('/api/docs/post', { method: 'POST', token: custTok, body: { kind: 'sale', lines: [{ itemId, qty: 1, price: 100 }] } })).status, 403, 'View-only custom worker cannot post sale');
+    });
+
+    await test('37. Batch 2: Menus, 14 sections, ORV-081 routing, permission-aware nav & back sync', async () => {
+      const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+      const dashSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/DashboardView.tsx'), 'utf8');
+      const shellSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/ShellLayout.tsx'), 'utf8');
+      const navSrc = fs.readFileSync(path.join(process.cwd(), 'src/lib/navContext.tsx'), 'utf8');
+      const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AdminOperationsViews.tsx'), 'utf8');
+      const searchSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/GlobalSearchSheet.tsx'), 'utf8');
+      const fabSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/QuickAddFab.tsx'), 'utf8');
+
+      // 1) ORV-081 must NOT be intercepted to SettingsCenterView
+      assert.ok(
+        !/if\s*\(\s*screen\s*===\s*'ORV-081'\s*\)\s*\{\s*return\s*<SettingsCenterView/.test(appSrc),
+        'ORV-081 must render Core Roles in AdminOperationsViews, not SettingsCenterView',
+      );
+      assert.ok(adminSrc.includes("{ id: 'ORV-081', label: 'الأدوار القياسية' }"), 'ORV-081 tab must be present in hrTabs');
+      assert.ok(navSrc.includes("'ORV-081': { ar: 'الأدوار القياسية'"), 'ORV-081 unified title must exist');
+
+      // 2) Back button & popstate sync + permission-aware fallback
+      assert.ok(appSrc.includes('getPermittedParentScreen(screen, can)'), 'goBack must fall back to a permitted parent screen');
+      assert.ok(appSrc.includes('window.history.replaceState'), 'goBack must keep URL hash synced');
+      assert.ok(appSrc.includes('setHistoryStack((s) => s.slice(0, lastIdx))'), 'handlePopState must trim historyStack properly');
+      assert.ok(appSrc.includes('getFirstPermittedScreen(can, screen)'), 'Unauthorized screen must offer first permitted screen or logout');
+
+      // 3) Dashboard must include all 14 sections (including settings)
+      const homeBlockMatch = dashSrc.match(/const HOME_MODULE_IDS = \[([\s\S]*?)\];/);
+      assert.ok(homeBlockMatch, 'HOME_MODULE_IDS must exist in DashboardView');
+      const homeIds = Array.from(homeBlockMatch[1].matchAll(/'([^']+)'/g)).map((m) => m[1]);
+      assert.equal(homeIds.length, 14, `Expected 14 balanced home sections, got ${homeIds.length}: ${homeIds.join(', ')}`);
+      assert.ok(homeIds.includes('settings'), 'HOME_MODULE_IDS must include settings as the 14th section');
+      assert.ok(dashSrc.includes('canOpenScreen(code, ctx.can)'), 'Dashboard homeModules must use canOpenScreen');
+      assert.ok(dashSrc.includes("canOpenScreen(n.screen || 'ORV-007', ctx.can)"), 'Notification center jump must be permission-gated');
+
+      // 4) Sidebar & bottom bar visibility + platform icon fix + conflict/notif guards
+      assert.ok(shellSrc.includes('canOpenScreen(item.code, ctx.can)'), 'Sidebar must filter items with canOpenScreen');
+      for (const requiredSidebarCode of ['ORV-045', 'ORV-063', 'ORV-066', 'ORV-078', 'ORV-081', 'ORV-113', 'ORV-114', 'ORV-116']) {
+        assert.ok(shellSrc.includes(`'${requiredSidebarCode}'`), `Sidebar must include ${requiredSidebarCode}`);
+      }
+      assert.ok(shellSrc.includes("icon: Settings, modId: 'settings'"), 'Platform Settings bottom tab must use Settings icon');
+      assert.ok(shellSrc.includes("canOpenScreen('ORV-119', ctx.can)"), 'Offline conflict banner must be permission-gated');
+      assert.ok(shellSrc.includes("canOpenScreen('ORV-010', ctx.can)"), 'Notifications sheet footer button must be permission-gated');
+      assert.ok(shellSrc.includes('{navSlots.slot1 && (') && shellSrc.includes('{navSlots.slot2 && (') && shellSrc.includes('{navSlots.slot4 && ('), 'Bottom bar slots must render only when permitted');
+
+      // 5) Global search doc filtering synced with server DOC_KIND_VIEW_SCREENS
+      assert.ok(searchSrc.includes('DOC_KIND_VIEW_SCREENS'), 'GlobalSearchSheet must filter docs using DOC_KIND_VIEW_SCREENS');
+
+      // 6) QuickAdd empty state for zero-perm users
+      assert.ok(fabSrc.includes('displayList.length === 0'), 'QuickAddSheet must show empty state when no actions are permitted');
+    });
+
+    await test('38. Batch 3: Multi-page PDF pagination, refreshAll error preservation, hashed PIN lock & hidden fake biometric toggle', async () => {
+      // 1) Multi-page PDF line pagination preserves all items with no truncation/duplication
+      const { paginateInvoiceLines } = await import('../src/lib/exportPdfExcel');
+      const sampleLines = Array.from({ length: 45 }, (_, i) => ({
+        name: `صنف ${i + 1}`,
+        qty: 1,
+        price: 10 + i,
+        note: i % 3 === 0 ? `ملاحظة للصنف ${i + 1}` : undefined,
+      }));
+      const pages = paginateInvoiceLines(sampleLines, {
+        firstPageYStart: 500,
+        continuationPageYStart: 200,
+        footerReservedY: 1650,
+      });
+      assert.ok(pages.length >= 2, `Expected >= 2 pages for 45 lines, got ${pages.length}`);
+      const flattened = pages.flat();
+      assert.equal(flattened.length, 45, 'All 45 lines must be preserved across pages');
+      flattened.forEach((entry, idx) => {
+        assert.equal(entry.index, idx, `Line index mismatch at ${idx}`);
+        assert.equal(entry.item.name, `صنف ${idx + 1}`, `Line name mismatch at ${idx}`);
+      });
+
+      // 2) Local PIN hashing, verification, legacy migration, and toggle preservation
+      const memStore = new Map<string, string>();
+      const prevWindow = (globalThis as { window?: unknown }).window;
+      (globalThis as { window?: unknown }).window = {
+        localStorage: {
+          getItem: (k: string) => memStore.get(k) ?? null,
+          setItem: (k: string, v: string) => {
+            memStore.set(k, v);
+          },
+          removeItem: (k: string) => {
+            memStore.delete(k);
+          },
+        },
+      };
+      try {
+        const {
+          hashPinWithSalt,
+          readLocalPinMeta,
+          hasLocalPinEnabled,
+          saveLocalPin,
+          verifyLocalPin,
+        } = await import('../src/lib/localPin');
+
+        const h1 = await hashPinWithSalt('1234', 'salt-a');
+        const h2 = await hashPinWithSalt('1234', 'salt-b');
+        const h1Again = await hashPinWithSalt('1234', 'salt-a');
+        assert.equal(h1, h1Again, 'Same PIN + salt must produce identical hash');
+        assert.notEqual(h1, h2, 'Different salts must produce different hashes');
+
+        // Save new PIN
+        const uid = 'u-test-pin';
+        const saved = await saveLocalPin(uid, true, '2580');
+        assert.ok(saved && saved.version === 2, 'Saved PIN must use version 2');
+        const rawAfterSave = memStore.get(`orvex_lock_cfg_${uid}`) || '';
+        assert.ok(!rawAfterSave.includes('2580'), 'Plaintext PIN must never be stored');
+        assert.ok(!rawAfterSave.includes('"pin"'), 'Plaintext pin field must not exist in v2 record');
+        assert.equal(hasLocalPinEnabled(uid), true);
+        assert.equal(await verifyLocalPin(uid, '2580'), true);
+        assert.equal(await verifyLocalPin(uid, '0000'), false);
+
+        // Toggle off & back on with empty PIN preserves hash
+        const prevHash = saved!.hash;
+        const off = await saveLocalPin(uid, false, '');
+        assert.equal(off?.enabled, false);
+        assert.equal(off?.hash, prevHash, 'Toggling off must preserve existing hash');
+        const on = await saveLocalPin(uid, true, '');
+        assert.equal(on?.enabled, true);
+        assert.equal(on?.hash, prevHash, 'Toggling on must preserve existing hash');
+        assert.equal(await verifyLocalPin(uid, '2580'), true);
+
+        // Legacy plaintext migration on successful verify
+        const legacyUid = 'u-legacy-pin';
+        memStore.set(`orvex_lock_cfg_${legacyUid}`, JSON.stringify({ enabled: true, pin: '4321' }));
+        assert.equal(readLocalPinMeta(legacyUid).isLegacyPlaintext, true);
+        assert.equal(await verifyLocalPin(legacyUid, '9999'), false);
+        assert.equal(readLocalPinMeta(legacyUid).isLegacyPlaintext, true, 'Wrong PIN must not migrate legacy record');
+        assert.equal(await verifyLocalPin(legacyUid, '4321'), true);
+        const migratedRaw = memStore.get(`orvex_lock_cfg_${legacyUid}`) || '';
+        assert.ok(!migratedRaw.includes('4321') && !migratedRaw.includes('"pin"'), 'Legacy record must migrate to hashed v2 without plaintext pin');
+        assert.equal(readLocalPinMeta(legacyUid).isLegacyPlaintext, false);
+        assert.equal(await verifyLocalPin(legacyUid, '4321'), true);
+      } finally {
+        if (prevWindow === undefined) {
+          delete (globalThis as { window?: unknown }).window;
+        } else {
+          (globalThis as { window?: unknown }).window = prevWindow;
+        }
+      }
+
+      // 3) Static invariants across Batch 3 files
+      const pdfSrc = fs.readFileSync(path.join(process.cwd(), 'src/lib/exportPdfExcel.ts'), 'utf8');
+      const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+      const apiSrc = fs.readFileSync(path.join(process.cwd(), 'src/lib/api.ts'), 'utf8');
+      const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AdminOperationsViews.tsx'), 'utf8');
+
+      assert.ok(!pdfSrc.includes('lines.slice(0, 18)'), 'PDF export must not truncate invoice lines at 18');
+      assert.ok(apiSrc.includes('apiErr.status = res.status'), 'apiFetch must attach HTTP status to thrown errors');
+      assert.ok(appSrc.includes('const isAuthError ='), 'refreshAll must preserve cached state on transient errors and clear only on auth/perm errors');
+      assert.ok(appSrc.includes('verifyLocalPin('), 'App lock screen must use verifyLocalPin');
+      assert.ok(!appSrc.includes('parsed?.pin'), 'App must not compare plaintext parsed?.pin');
+      assert.ok(!adminSrc.includes('biometricLock'), 'Fake biometricLock toggle UI must be hidden from AdminOperationsViews');
+      assert.ok(!/orvex_lock_cfg_[\s\S]{0,80}\bpin\s*:/.test(adminSrc), 'AdminOperationsViews must not store plaintext pin in localStorage');
+    });
+
+    await test('39. Batch 4: Full business cycle (owner solo + with workers): sale, purchase, collection, return, custody, settlement, expense, stocktake & daily close', async () => {
+      const { getAccountBalance } = await import('../server/accounting.js');
+      const r2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+      const getItemQty = (tenantId: string, itemId: string, loc: string) =>
+        r2((db.prepare('SELECT COALESCE(SUM(qty),0) as q FROM moves WHERE tenant_id = ? AND item_id = ? AND loc = ?').get(tenantId, itemId, loc) as { q: number }).q);
+      const getPartyBal = async (token: string, partyId: string) => {
+        const res = await api('/api/parties', { token });
+        assert.equal(res.status, 200);
+        const found = (res.data.parties as Array<{ id: string; balance: number }>).find((p) => p.id === partyId);
+        assert.ok(found, `Party ${partyId} must exist`);
+        return r2(found.balance);
+      };
+
+      // =====================================================================
+      // PART A: OWNER SOLO FULL CYCLE (no workers needed)
+      // =====================================================================
+      const soloEmail = `b4-solo-${Date.now()}@orvex.test`;
+      const soloReg = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'مالك منفرد',
+          companyName: 'منشأة الدورة الفردية',
+          email: soloEmail,
+          password: 'Password123!',
+          country: 'SA',
+          activityTemplate: 'distribution',
+          operationMode: 'solo',
+        },
+      });
+      assert.equal(soloReg.status, 201, `solo register failed: ${JSON.stringify(soloReg.data)}`);
+      const soloTok = String(soloReg.data.token);
+      const soloTid = String(soloReg.data.user.tenantId);
+
+      // Ensure explicit 15% exclusive VAT & opening settings
+      const soloWhRow = db.prepare('SELECT id FROM warehouses WHERE tenant_id = ? LIMIT 1').get(soloTid) as { id: string };
+      const soloWhId = soloWhRow.id;
+      const soloLoc = `wh:${soloWhId}`;
+
+      const soloCust = await api('/api/parties', {
+        method: 'POST',
+        token: soloTok,
+        body: { type: 'customer', name: 'عميل فردي', phone: '0501112223' },
+      });
+      assert.equal(soloCust.status, 200);
+      const soloCustId = String(soloCust.data.party?.id || soloCust.data.id);
+
+      const soloSup = await api('/api/parties', {
+        method: 'POST',
+        token: soloTok,
+        body: { type: 'supplier', name: 'مورد فردي', phone: '0504445556' },
+      });
+      assert.equal(soloSup.status, 200);
+      const soloSupId = String(soloSup.data.party?.id || soloSup.data.id);
+
+      const soloItemRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: soloTok,
+        body: { name: 'منتج أ فردي', price: 100, cost: 50, openingQty: 20, warehouseId: soloWhId },
+      });
+      assert.equal(soloItemRes.status, 200);
+      const soloItemId = String(soloItemRes.data.item?.id || soloItemRes.data.id);
+      assert.equal(getItemQty(soloTid, soloItemId, soloLoc), 20);
+
+      // 1) Credit purchase: 10 @ 60 + 15% VAT = 690
+      const sPur = await api('/api/docs/post', {
+        method: 'POST',
+        token: soloTok,
+        body: {
+          kind: 'purchase',
+          partyId: soloSupId,
+          payMethod: 'credit',
+          paid: 0,
+          lines: [{ itemId: soloItemId, qty: 10, price: 60, loc: soloLoc }],
+        },
+      });
+      assert.equal(sPur.status, 200, `solo purchase failed: ${JSON.stringify(sPur.data)}`);
+      assert.equal(getItemQty(soloTid, soloItemId, soloLoc), 30);
+
+      // 2) Purchase return (credit): 2 @ 60 + 15% VAT = 138 (linked to original purchase)
+      const sPurId = String(sPur.data.doc?.id || sPur.data.id);
+      const sPurRet = await api('/api/docs/post', {
+        method: 'POST',
+        token: soloTok,
+        body: {
+          kind: 'purchase_return',
+          partyId: soloSupId,
+          origDocId: sPurId,
+          payMethod: 'credit',
+          paid: 0,
+          lines: [{ itemId: soloItemId, qty: 2, price: 60, loc: soloLoc }],
+        },
+      });
+      assert.equal(sPurRet.status, 200, `solo purchase_return failed: ${JSON.stringify(sPurRet.data)}`);
+      assert.equal(getItemQty(soloTid, soloItemId, soloLoc), 28);
+      assert.equal(await getPartyBal(soloTok, soloSupId), 552, 'Supplier balance must be 690 - 138 = 552');
+
+      // 3) Payment voucher (cash): 252 to supplier -> balance 300
+      const sPay = await api('/api/docs/post', {
+        method: 'POST',
+        token: soloTok,
+        body: { kind: 'payment', partyId: soloSupId, amount: 252, payMethod: 'cash', memo: 'سداد جزء من المورد' },
+      });
+      assert.equal(sPay.status, 200, `solo payment failed: ${JSON.stringify(sPay.data)}`);
+      assert.equal(await getPartyBal(soloTok, soloSupId), 300, 'Supplier balance must be 552 - 252 = 300');
+
+      // 4) Credit sale: 10 @ 100 + 15% VAT = 1150
+      const sSaleCredit = await api('/api/docs/post', {
+        method: 'POST',
+        token: soloTok,
+        body: {
+          kind: 'sale',
+          partyId: soloCustId,
+          payMethod: 'credit',
+          paid: 0,
+          lines: [{ itemId: soloItemId, qty: 10, price: 100, loc: soloLoc }],
+        },
+      });
+      assert.equal(sSaleCredit.status, 200, `solo credit sale failed: ${JSON.stringify(sSaleCredit.data)}`);
+      assert.equal(getItemQty(soloTid, soloItemId, soloLoc), 18);
+
+      // 5) Cash sale: 2 @ 100 + 15% VAT = 230
+      const sSaleCash = await api('/api/docs/post', {
+        method: 'POST',
+        token: soloTok,
+        body: {
+          kind: 'sale',
+          payMethod: 'cash',
+          paid: 230,
+          lines: [{ itemId: soloItemId, qty: 2, price: 100, loc: soloLoc }],
+        },
+      });
+      assert.equal(sSaleCash.status, 200, `solo cash sale failed: ${JSON.stringify(sSaleCash.data)}`);
+      assert.equal(getItemQty(soloTid, soloItemId, soloLoc), 16);
+
+      // 6) Sale return (credit): 1 @ 100 + 15% VAT = 115 (linked to original credit sale)
+      const sSaleCreditId = String(sSaleCredit.data.doc?.id || sSaleCredit.data.id);
+      const sSaleRet = await api('/api/docs/post', {
+        method: 'POST',
+        token: soloTok,
+        body: {
+          kind: 'sale_return',
+          partyId: soloCustId,
+          origDocId: sSaleCreditId,
+          payMethod: 'credit',
+          paid: 0,
+          lines: [{ itemId: soloItemId, qty: 1, price: 100, loc: soloLoc }],
+        },
+      });
+      assert.equal(sSaleRet.status, 200, `solo sale_return failed: ${JSON.stringify(sSaleRet.data)}`);
+      assert.equal(getItemQty(soloTid, soloItemId, soloLoc), 17);
+      assert.equal(await getPartyBal(soloTok, soloCustId), 1035, 'Customer balance must be 1150 - 115 = 1035');
+
+      // 7) Collection (receipt voucher cash): 535 from customer -> balance 500
+      const sRec = await api('/api/docs/post', {
+        method: 'POST',
+        token: soloTok,
+        body: { kind: 'receipt', partyId: soloCustId, amount: 535, payMethod: 'cash', memo: 'تحصيل من العميل' },
+      });
+      assert.equal(sRec.status, 200, `solo receipt failed: ${JSON.stringify(sRec.data)}`);
+      assert.equal(await getPartyBal(soloTok, soloCustId), 500, 'Customer balance must be 1035 - 535 = 500');
+
+      // 8) Direct operating expense (cash): 120
+      const sExp = await api('/api/docs/post', {
+        method: 'POST',
+        token: soloTok,
+        body: { kind: 'expense', source: 'cash', expenseItem: 'إيجار ومرافق', amount: 120, payMethod: 'cash' },
+      });
+      assert.equal(sExp.status, 200, `solo expense failed: ${JSON.stringify(sExp.data)}`);
+
+      // 9) Stocktake: counted 15 vs system 17 (-2 variance)
+      const sStk = await api('/api/docs/post', {
+        method: 'POST',
+        token: soloTok,
+        body: {
+          kind: 'stocktake',
+          reason: 'جرد دوري فردي',
+          lines: [{ itemId: soloItemId, loc: soloLoc, countedQty: 15, reason: 'تالف أثناء التخزين' }],
+        },
+      });
+      assert.equal(sStk.status, 200, `solo stocktake failed: ${JSON.stringify(sStk.data)}`);
+      assert.equal(getItemQty(soloTid, soloItemId, soloLoc), 15);
+
+      // 10) Verify Solo Accounting & Daily Close match GL exactly
+      const soloCashGl = r2(getAccountBalance(soloTid, '1000'));
+      assert.equal(soloCashGl, 393, 'Solo cash GL must equal +230 (cash sale) + 535 (receipt) - 252 (supplier pay) - 120 (expense) = 393');
+      const soloClose = await api('/api/shifts/daily-close', {
+        method: 'POST',
+        token: soloTok,
+        body: { date: todayIso(), cashActual: 393, notes: 'إغلاق يومي فردي' },
+      });
+      assert.equal(soloClose.status, 200);
+      assert.equal(soloClose.data.dailyClose.cashExpected, 393, 'Solo daily close must match cash GL 393');
+      assert.equal(soloClose.data.dailyClose.cashVariance, 0);
+
+      const soloTb = getTrialBalance(soloTid);
+      assert.equal(soloTb.balanced, true, `Solo Trial Balance must be balanced (diff=${soloTb.diff})`);
+      const soloBs = getBalanceSheet(soloTid);
+      assert.ok(Math.abs(soloBs.check) < 0.01, `Solo Balance Sheet must be balanced (check=${soloBs.check})`);
+
+      // =====================================================================
+      // PART B: OWNER + WORKERS FULL CYCLE (rep, storekeeper, accountant, supervisor)
+      // =====================================================================
+      const teamEmail = `b4-team-${Date.now()}@orvex.test`;
+      const teamReg = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'مالك الفريق',
+          companyName: 'منشأة دورة الفريق',
+          email: teamEmail,
+          password: 'Password123!',
+          country: 'SA',
+          activityTemplate: 'distribution',
+          operationMode: 'solo',
+        },
+      });
+      assert.equal(teamReg.status, 201);
+      const tOwnerTok = String(teamReg.data.token);
+      const teamTid = String(teamReg.data.user.tenantId);
+      const teamWhRow = db.prepare('SELECT id FROM warehouses WHERE tenant_id = ? LIMIT 1').get(teamTid) as { id: string };
+      const teamWhId = teamWhRow.id;
+      const teamLoc = `wh:${teamWhId}`;
+
+      const tCustRes = await api('/api/parties', { method: 'POST', token: tOwnerTok, body: { type: 'customer', name: 'عميل الفريق', phone: '0551112223' } });
+      const tCustId = String(tCustRes.data.party?.id || tCustRes.data.id);
+      const tSupRes = await api('/api/parties', { method: 'POST', token: tOwnerTok, body: { type: 'supplier', name: 'مورد الفريق', phone: '0554445556' } });
+      const tSupId = String(tSupRes.data.party?.id || tSupRes.data.id);
+      const tItemRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: tOwnerTok,
+        body: { name: 'منتج الفريق', price: 100, cost: 50, openingQty: 20, warehouseId: teamWhId },
+      });
+      const tItemId = String(tItemRes.data.item?.id || tItemRes.data.id);
+
+      const makeWorker = async (preset: 'rep' | 'stock' | 'accountant' | 'supervisor', roleKey: string, label: string, extra: Record<string, unknown> = {}) => {
+        const email = `b4-${preset}-${Date.now()}@orvex.test`;
+        const res = await api('/api/hr/users', {
+          method: 'POST',
+          token: tOwnerTok,
+          body: {
+            name: label,
+            loginId: email,
+            email,
+            password: 'Password123!',
+            roleKey,
+            jobPreset: preset,
+            perms: moduleMatrixToPerms(WORKER_JOB_PRESET_MAP[preset].defaultMatrix(), preset),
+            autoEnableTeamMode: true,
+            ...extra,
+          },
+        });
+        assert.equal(res.status, 200, `create ${preset} failed: ${JSON.stringify(res.data)}`);
+        const login = await api('/api/auth/login', { method: 'POST', body: { email, password: 'Password123!' } });
+        assert.equal(login.status, 200);
+        return { id: String(res.data.id), repId: String(res.data.repId || ''), tok: String(login.data.token) };
+      };
+
+      const rep = await makeWorker('rep', 'sales', 'مندوب الدورة', { isRep: true });
+      assert.ok(rep.repId, 'Rep must have repId');
+      const storekeeper = await makeWorker('stock', 'stock', 'أمين المستودع', { allowedWarehouseIds: [teamWhId] });
+      const accountant = await makeWorker('accountant', 'accountant', 'محاسب الدورة');
+      const supervisor = await makeWorker('supervisor', 'supervisor', 'مشرف الدورة');
+
+      // 1) Storekeeper is blocked from posting purchase invoices (ORV-037); owner posts credit purchase (10 @ 50 + 15% VAT = 575) & storekeeper does stocktake (30 -> 28)
+      const stockPurBlocked = await api('/api/docs/post', {
+        method: 'POST',
+        token: storekeeper.tok,
+        body: { kind: 'purchase', partyId: tSupId, payMethod: 'credit', paid: 0, lines: [{ itemId: tItemId, qty: 10, price: 50, loc: teamLoc }] },
+      });
+      assert.equal(stockPurBlocked.status, 403, 'Storekeeper must be blocked from posting credit purchase invoices');
+
+      const wPur = await api('/api/docs/post', {
+        method: 'POST',
+        token: tOwnerTok,
+        body: { kind: 'purchase', partyId: tSupId, payMethod: 'credit', paid: 0, lines: [{ itemId: tItemId, qty: 10, price: 50, loc: teamLoc }] },
+      });
+      assert.equal(wPur.status, 200, `owner purchase failed: ${JSON.stringify(wPur.data)}`);
+      assert.equal(getItemQty(teamTid, tItemId, teamLoc), 30);
+
+      const stockStkBlocked = await api('/api/docs/post', {
+        method: 'POST',
+        token: storekeeper.tok,
+        body: { kind: 'stocktake', reason: 'جرد أمين المستودع', lines: [{ itemId: tItemId, loc: teamLoc, countedQty: 28, reason: 'فقدان وحدتين' }] },
+      });
+      assert.equal(stockStkBlocked.status, 403, 'Storekeeper without approve must not unilaterally post GL stocktake variance');
+
+      const wStk = await api('/api/docs/post', {
+        method: 'POST',
+        token: tOwnerTok,
+        body: { kind: 'stocktake', reason: 'اعتماد جرد أمين المستودع', lines: [{ itemId: tItemId, loc: teamLoc, countedQty: 28, reason: 'فقدان وحدتين' }] },
+      });
+      assert.equal(wStk.status, 200, `owner stocktake failed: ${JSON.stringify(wStk.data)}`);
+      assert.equal(getItemQty(teamTid, tItemId, teamLoc), 28);
+      assert.equal((await api('/api/accounting/overview', { token: storekeeper.tok })).status, 403, 'Storekeeper must be blocked from accounting');
+
+      // 2) Owner reinforces cash custody to rep: 500; storekeeper transfers 10 units to rep's custody
+      const wReinforce = await api('/api/docs/post', {
+        method: 'POST',
+        token: tOwnerTok,
+        body: { kind: 'custody_reinforce', repId: rep.repId, amount: 500, payMethod: 'cash', memo: 'تعزيز عهدة مندوب الدورة' },
+      });
+      assert.equal(wReinforce.status, 200, `custody_reinforce failed: ${JSON.stringify(wReinforce.data)}`);
+
+      const stockLoadBlocked = await api('/api/docs/post', {
+        method: 'POST',
+        token: storekeeper.tok,
+        body: {
+          kind: 'load',
+          repId: rep.repId,
+          memo: 'محاولة تحميل عهدة بلا صلاحية',
+          lines: [{ itemId: tItemId, qty: 10, loc: teamLoc }],
+        },
+      });
+      assert.equal(stockLoadBlocked.status, 403, 'Storekeeper without custody perm must not post custody load (ORV-062)');
+
+      const wLoad = await api('/api/docs/post', {
+        method: 'POST',
+        token: supervisor.tok,
+        body: {
+          kind: 'load',
+          repId: rep.repId,
+          memo: 'تحميل بضاعة عهدة المندوب',
+          lines: [{ itemId: tItemId, qty: 10, loc: teamLoc }],
+        },
+      });
+      assert.equal(wLoad.status, 200, `supervisor custody load failed: ${JSON.stringify(wLoad.data)}`);
+      assert.equal(getItemQty(teamTid, tItemId, `cust:${rep.repId}`), 10);
+      assert.equal(getItemQty(teamTid, tItemId, teamLoc), 18);
+
+      // 3) Rep posts credit sale (4 @ 100 + 15% VAT = 460), receipt (260), custody expense (60), sale return (1 @ 100 + 15% = 115)
+      const wSale = await api('/api/docs/post', {
+        method: 'POST',
+        token: rep.tok,
+        body: { kind: 'sale', partyId: tCustId, payMethod: 'credit', paid: 0, lines: [{ itemId: tItemId, qty: 4, price: 100 }] },
+      });
+      assert.equal(wSale.status, 200, `rep sale failed: ${JSON.stringify(wSale.data)}`);
+      assert.equal(getItemQty(teamTid, tItemId, `cust:${rep.repId}`), 6);
+
+      const wRec = await api('/api/docs/post', {
+        method: 'POST',
+        token: rep.tok,
+        body: { kind: 'receipt', partyId: tCustId, amount: 260, payMethod: 'cash', memo: 'تحصيل مندوب من العميل' },
+      });
+      assert.equal(wRec.status, 200, `rep receipt failed: ${JSON.stringify(wRec.data)}`);
+
+      const repExpBlocked = await api('/api/docs/post', {
+        method: 'POST',
+        token: rep.tok,
+        body: { kind: 'expense', source: 'custody', expenseItem: 'وقود سيارة المندوب', amount: 60, payMethod: 'cash' },
+      });
+      assert.equal(repExpBlocked.status, 403, 'Rep without expenses.add perm must not post ORV-068 expense');
+
+      const wCustExp = await api('/api/docs/post', {
+        method: 'POST',
+        token: supervisor.tok,
+        body: { kind: 'expense', source: 'custody', repId: rep.repId, expenseItem: 'وقود سيارة المندوب', amount: 60, payMethod: 'cash' },
+      });
+      assert.equal(wCustExp.status, 200, `supervisor custody expense failed: ${JSON.stringify(wCustExp.data)}`);
+
+      const wSaleId = String(wSale.data.doc?.id || wSale.data.id);
+      const wSaleRet = await api('/api/docs/post', {
+        method: 'POST',
+        token: rep.tok,
+        body: { kind: 'sale_return', partyId: tCustId, origDocId: wSaleId, payMethod: 'credit', paid: 0, lines: [{ itemId: tItemId, qty: 1, price: 100 }] },
+      });
+      assert.equal(wSaleRet.status, 200, `rep sale_return failed: ${JSON.stringify(wSaleRet.data)}`);
+      assert.equal(getItemQty(teamTid, tItemId, `cust:${rep.repId}`), 7);
+      assert.equal((await api('/api/accounting/overview', { token: rep.tok })).status, 403, 'Rep must be blocked from accounting');
+
+      // 4) Accountant posts direct cash expense (100) and supplier payment (200)
+      const wAccExp = await api('/api/docs/post', {
+        method: 'POST',
+        token: accountant.tok,
+        body: { kind: 'expense', source: 'cash', expenseItem: 'مستلزمات مكتب', amount: 100, payMethod: 'cash' },
+      });
+      assert.equal(wAccExp.status, 200, `accountant expense failed: ${JSON.stringify(wAccExp.data)}`);
+
+      const wAccPay = await api('/api/docs/post', {
+        method: 'POST',
+        token: accountant.tok,
+        body: { kind: 'payment', partyId: tSupId, amount: 200, payMethod: 'cash', memo: 'دفعة لمورد الفريق' },
+      });
+      assert.equal(wAccPay.status, 200, `accountant payment failed: ${JSON.stringify(wAccPay.data)}`);
+      assert.equal((await api('/api/accounting/overview', { token: accountant.tok })).status, 200, 'Accountant can view accounting overview');
+      assert.equal((await api('/api/hr/users', { method: 'POST', token: accountant.tok, body: { name: 'x' } })).status, 403, 'Accountant cannot manage users');
+
+      // 5) Check rep custody statement (500 + 260 - 60 = 700) & customer/supplier balances
+      const stmt = await api(`/api/custody/statement/${rep.repId}`, { token: supervisor.tok });
+      assert.equal(stmt.status, 200);
+      assert.equal(r2(stmt.data.summary.cash), 700, 'Rep custody cash must be 500 + 260 - 60 = 700');
+      assert.equal(await getPartyBal(tOwnerTok, tCustId), 85, 'Customer balance must be 460 - 260 - 115 = 85');
+      assert.equal(await getPartyBal(tOwnerTok, tSupId), 375, 'Supplier balance must be 575 - 200 = 375');
+
+      // 6) Custody settlement with -50 variance -> requires reason -> supervisor approves
+      const noNoteSettle = await api('/api/custody/settle', {
+        method: 'POST',
+        token: supervisor.tok,
+        body: { repId: rep.repId, cashActual: 650, goodsActualVal: Number(stmt.data.summary.goods), notes: '' },
+      });
+      assert.equal(noNoteSettle.status, 400, 'Settlement variance without reason must return 400');
+
+      const varSettle = await api('/api/custody/settle', {
+        method: 'POST',
+        token: rep.tok,
+        body: { repId: rep.repId, cashActual: 650, goodsActualVal: Number(stmt.data.summary.goods), notes: 'عجز طفيف قيد المراجعة' },
+      });
+      assert.equal(varSettle.status, 200, `rep settle failed: ${JSON.stringify(varSettle.data)}`);
+      assert.equal(varSettle.data.status, 'pending_approval');
+
+      const supApprove = await api(`/api/approvals/${varSettle.data.approvalId}/decide`, {
+        method: 'POST',
+        token: supervisor.tok,
+        body: { decision: 'approved', reason: 'تم التحقق واعتماد التسوية' },
+      });
+      assert.equal(supApprove.status, 200, `supervisor approve failed: ${JSON.stringify(supApprove.data)}`);
+      assert.equal((await api('/api/settings', { method: 'PUT', token: supervisor.tok, body: { name: 'Hack' } })).status, 403, 'Supervisor cannot change settings');
+
+      const stmtAfter = await api(`/api/custody/statement/${rep.repId}`, { token: tOwnerTok });
+      assert.equal(r2(stmtAfter.data.summary.cash), 650, 'Custody cash after approved variance must be 650');
+
+      // 7) Rep delivers exact remaining 650 cash to main cashbox on final settlement
+      const finalSettle = await api('/api/custody/settle', {
+        method: 'POST',
+        token: tOwnerTok,
+        body: {
+          repId: rep.repId,
+          cashActual: 650,
+          goodsActualVal: Number(stmtAfter.data.summary.goods),
+          deliverCashToCashier: true,
+          notes: 'تسليم كامل العهدة النقدية',
+        },
+      });
+      assert.equal(finalSettle.status, 200);
+      assert.equal(finalSettle.data.status, 'settled');
+      const stmtFinal = await api(`/api/custody/statement/${rep.repId}`, { token: tOwnerTok });
+      assert.equal(r2(stmtFinal.data.summary.cash), 0, 'Custody cash after full delivery must be 0');
+
+      // 8) Verify main cashbox GL (1000) AND Daily Close match EXACTLY!
+      // Main cashbox outflows: -500 (reinforce) -100 (office exp) -200 (supplier pay) = -800
+      // Main cashbox inflows: +650 (custody deliver)
+      // Net main cashbox GL (1000) = -150
+      const teamCashGl = r2(getAccountBalance(teamTid, '1000'));
+      assert.equal(teamCashGl, -150, `Team main cashbox GL (1000) must be -150, got ${teamCashGl}`);
+
+      const teamClose = await api('/api/shifts/daily-close', {
+        method: 'POST',
+        token: tOwnerTok,
+        body: { date: todayIso(), cashActual: -150, notes: 'إغلاق يومي بعد دورة الفريق' },
+      });
+      assert.equal(teamClose.status, 200);
+      assert.equal(
+        teamClose.data.dailyClose.cashExpected,
+        teamCashGl,
+        `Daily close expected cash (${teamClose.data.dailyClose.cashExpected}) must match main cashbox GL 1000 (${teamCashGl})`,
+      );
+
+      // 9) Trial balance & balance sheet check
+      const teamTb = getTrialBalance(teamTid);
+      assert.equal(teamTb.balanced, true, `Team Trial Balance must be balanced (diff=${teamTb.diff})`);
+      const teamBs = getBalanceSheet(teamTid);
+      assert.ok(Math.abs(teamBs.check) < 0.01, `Team Balance Sheet must be balanced (check=${teamBs.check})`);
+    });
+
+    await test('40. Batch 5: Settings cleanup (hide non-working controls, keep DB keys) & Inquiries filters, totals, statements & export guards', async () => {
+      const {
+        computeCashAndBankBalance,
+        computeDocCashAmount,
+        computeDocDiscountAmount,
+        computePartyDocDelta,
+        computePartyOpeningAsOf,
+        isCashMovementIncluded,
+        labelPayMethodAr,
+      } = await import('../src/lib/inquiriesCalc.js');
+
+      // 1) Cash & Bank balance uses real ORVEX codes 1000/1005/1010 (not dead 111/112)
+      const cashTotal = computeCashAndBankBalance([
+        { code: '1000', balance: 400 },
+        { code: '1005', balance: 150 },
+        { code: '1010', balance: 1000 },
+        { code: '1100', balance: 9999 }, // AR must NOT be counted
+        { code: '1200', balance: 8888 }, // Inventory must NOT be counted
+        { code: '2000', balance: -500 }, // AP must NOT be counted
+      ]);
+      assert.equal(cashTotal, 1550, 'Capital/Zakat cash total must sum 1000 + 1005 + 1010 = 1550');
+
+      // 2) Invoice-level & line-level discounts
+      assert.equal(
+        computeDocDiscountAmount({
+          kind: 'sale',
+          status: 'posted',
+          date: '2026-01-01',
+          discount_amount: 50,
+          lines_json: JSON.stringify([{ discount: 50 }]),
+        }),
+        50,
+        'Must use invoice-level discount_amount without double-counting lines',
+      );
+      assert.equal(
+        computeDocDiscountAmount({
+          kind: 'sale',
+          status: 'posted',
+          date: '2026-01-01',
+          discount_amount: 0,
+          lines_json: JSON.stringify([{ discount: 15 }, { discount: 10 }]),
+        }),
+        25,
+        'Must fall back to line-level discounts when discount_amount is zero',
+      );
+
+      // 3) Pay method labels
+      assert.equal(labelPayMethodAr('credit'), 'آجل');
+      assert.equal(labelPayMethodAr('bank'), 'تحويل بنكي');
+      assert.equal(labelPayMethodAr('card'), 'بطاقة / مدى');
+      assert.equal(labelPayMethodAr('partial'), 'جزئي');
+      assert.equal(labelPayMethodAr('cash'), 'نقدي');
+
+      // 4) Cash movement filters & amounts
+      const inKinds = new Set(['sale', 'pos', 'receipt', 'installment_payment', 'custody_deliver', 'purchase_return']);
+      const outKinds = new Set(['purchase', 'payment', 'expense', 'sale_return', 'custody_reinforce', 'payroll', 'loan']);
+      assert.equal(
+        isCashMovementIncluded(
+          { kind: 'expense', status: 'posted', date: '2026-01-01', source: 'personal', pay_method: 'cash', total: 100 },
+          { mode: 'all', showIn: true, showOut: true },
+          inKinds,
+          outKinds,
+        ),
+        false,
+        'Personal expense must be excluded from cash movement',
+      );
+      assert.equal(
+        isCashMovementIncluded(
+          { kind: 'expense', status: 'posted', date: '2026-01-01', source: 'bank', pay_method: 'cash', total: 120 },
+          { mode: 'cash', showIn: true, showOut: true },
+          inKinds,
+          outKinds,
+        ),
+        false,
+        'Bank-funded expense must not appear under cash-only mode',
+      );
+      assert.equal(
+        isCashMovementIncluded(
+          { kind: 'expense', status: 'posted', date: '2026-01-01', source: 'bank', pay_method: 'cash', total: 120 },
+          { mode: 'bank', showIn: true, showOut: true },
+          inKinds,
+          outKinds,
+        ),
+        true,
+        'Bank-funded expense must appear under bank mode',
+      );
+      const partialSale = { kind: 'sale', status: 'posted', date: '2026-01-01', pay_method: 'partial', total: 500, paid: 200 };
+      assert.equal(isCashMovementIncluded(partialSale, { mode: 'cash', showIn: true, showOut: true }, inKinds, outKinds), true);
+      assert.equal(computeDocCashAmount(partialSale), 200, 'Partial sale cash movement must count paid=200, not total=500');
+      const unpaidSale = { kind: 'sale', status: 'posted', date: '2026-01-01', pay_method: 'cash', total: 300, paid: 0 };
+      assert.equal(computeDocCashAmount(unpaidSale), 0, 'Unpaid sale must not fall back to total');
+      assert.equal(isCashMovementIncluded(unpaidSale, { mode: 'all', showIn: true, showOut: true }, inKinds, outKinds), false);
+
+      // 5) Party opening balance as of dateFrom (customer & supplier)
+      const custDocs = [
+        { kind: 'sale', status: 'posted', date: '2026-01-05', party_id: 'c1', total: 1000, paid: 200 }, // +800 before range
+        { kind: 'receipt', status: 'posted', date: '2026-01-10', party_id: 'c1', total: 300 }, // -300 before range
+        { kind: 'sale_return', status: 'posted', date: '2026-02-01', party_id: 'c1', total: 115, paid: 0 }, // -115 in range
+      ];
+      const custOpen = computePartyOpeningAsOf(100, 'c1', custDocs, '2026-02-01', false);
+      assert.equal(custOpen, 600, 'Customer opening on 2026-02-01 must be 100 + 800 - 300 = 600');
+      assert.equal(custOpen + computePartyDocDelta(custDocs[2], false), 485, 'Running balance after return must be 485');
+
+      // 6) Settings hidden non-working controls stay out of UI, DB keys stay in server/db.ts & server.ts
+      const settingsUiSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/SettingsCenterView.tsx'), 'utf8');
+      const dbSrc = fs.readFileSync(path.join(process.cwd(), 'server/db.ts'), 'utf8');
+      const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+      const inquiriesUiSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/InquiriesView.tsx'), 'utf8');
+
+      for (const hiddenKey of [
+        'showHelpMessages',
+        'showCurrencyConverterOnPay',
+        'itemImageThumbSize',
+        'productGridColumns',
+        'showStockInSearch',
+        'onlyInStockInSearch',
+        'fastSaleEnabled',
+        'openStockVouchers',
+        'autoUpdateSmallerUnitsBuy',
+        'autoUpdateSmallerUnitsSale',
+        'showItemImageOnSale',
+      ]) {
+        assert.ok(!settingsUiSrc.includes(hiddenKey), `Non-working setting UI ${hiddenKey} must be hidden from SettingsCenterView`);
+        assert.ok(dbSrc.includes(hiddenKey) && serverSrc.includes(hiddenKey), `DB/server key ${hiddenKey} must be preserved (not deleted)`);
+      }
+      assert.ok(settingsUiSrc.includes("ctx.go('ORV-113')"), 'Currencies shortcut (ORV-113) must stay accessible');
+      assert.ok(inquiriesUiSrc.includes('computeCashAndBankBalance('), 'InquiriesView must use real cash/bank balance helper');
+      assert.ok(inquiriesUiSrc.includes('if (report.rows.length === 0)'), 'InquiriesView PDF/Excel exports must guard empty reports');
+
+      // 7) Live API check: omitting hidden keys in PUT /api/settings preserves their existing values
+      const sEmail = `b5-set-${Date.now()}@orvex.test`;
+      const sReg = await api('/api/auth/register', {
+        method: 'POST',
+        body: { name: 'مالك إعدادات', companyName: 'متجر إعدادات', email: sEmail, password: 'Password123!', country: 'SA', activityTemplate: 'distribution', operationMode: 'solo' },
+      });
+      assert.equal(sReg.status, 201);
+      const sTok = String(sReg.data.token);
+      assert.equal((await api('/api/settings', { method: 'PUT', token: sTok, body: { fastSaleEnabled: true, itemImageThumbSize: 48 } })).status, 200);
+      assert.equal((await api('/api/settings', { method: 'PUT', token: sTok, body: { name: 'متجر محدث', warnLowStock: false } })).status, 200);
+      const meAfter = await api('/api/auth/me', { token: sTok });
+      assert.equal(meAfter.data.settings.name, 'متجر محدث');
+      assert.equal(meAfter.data.settings.warnLowStock, false);
+      assert.equal(meAfter.data.settings.fastSaleEnabled, true, 'Omitted hidden setting must remain preserved in DB');
+      assert.equal(meAfter.data.settings.itemImageThumbSize, 48, 'Omitted hidden setting must remain preserved in DB');
     });
 
     console.log(`\nALL TESTS PASSED (${passed}/${passed})`);

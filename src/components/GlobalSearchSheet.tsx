@@ -14,6 +14,7 @@ import type { AppCtx } from '../lib/appTypes';
 import { formatDateAr, formatMoney, formatNum, labelKind } from '../lib/i18n';
 import { getModuleForScreen } from '../lib/navContext';
 import { SCREENS } from '../shared/catalog';
+import { DOC_KIND_VIEW_SCREENS } from '../shared/workerJobs';
 import { BarcodeScannerSheet } from './BarcodeScannerSheet';
 import { BottomSheet, EmptyState, btnSecondary, inputCls } from './UiPrimitives';
 
@@ -101,17 +102,27 @@ export function GlobalSearchSheet({
       .slice(0, 12);
   }, [ctx.items, ctx.user.roleKey, canItems, q]);
 
+  const canAnyDocs = useMemo(
+    () =>
+      Object.values(DOC_KIND_VIEW_SCREENS).some((screens) =>
+        screens.some((sc) => ctx.can(sc, 'view')),
+      ),
+    [ctx],
+  );
+
   const docMatches = useMemo(() => {
     if (ctx.user.roleKey === 'platform') return [];
     const allowed = ctx.docs.filter((d) => {
-      const isPurch = d.kind === 'purchase' || d.kind === 'purchase_return' || d.kind === 'order';
-      return isPurch ? canPurchDocs : canSalesDocs;
+      if (ctx.user.roleKey === 'owner') return true;
+      const screens = DOC_KIND_VIEW_SCREENS[String(d.kind || '')];
+      if (!screens || screens.length === 0) return false;
+      return screens.some((sc) => ctx.can(sc, 'view'));
     });
     if (!q) return allowed.slice(0, 6);
     return allowed
       .filter((d) => `${d.code} ${d.supplier_invoice_no || ''} ${d.party_name || ''} ${d.memo || ''}`.toLowerCase().includes(q))
       .slice(0, 12);
-  }, [ctx.docs, ctx.user.roleKey, canPurchDocs, canSalesDocs, q]);
+  }, [ctx, q]);
 
   const currency = ctx.settings.currency || 'SAR';
 
@@ -132,13 +143,13 @@ export function GlobalSearchSheet({
       ? [{ id: 'parties' as const, label: 'العملاء والموردون', count: partyMatches.length }]
       : []),
     ...(canItems ? [{ id: 'items' as const, label: 'الأصناف', count: itemMatches.length }] : []),
-    ...(canSalesDocs || canPurchDocs ? [{ id: 'docs' as const, label: 'الفواتير', count: docMatches.length }] : []),
+    ...(canAnyDocs || canSalesDocs || canPurchDocs ? [{ id: 'docs' as const, label: 'الفواتير', count: docMatches.length }] : []),
   ];
 
   const showScreens = tab === 'all' || tab === 'screens';
   const showParties = (tab === 'all' || tab === 'parties') && (canCustomers || canSuppliers);
   const showItems = (tab === 'all' || tab === 'items') && canItems;
-  const showDocs = (tab === 'all' || tab === 'docs') && (canSalesDocs || canPurchDocs);
+  const showDocs = (tab === 'all' || tab === 'docs') && (canAnyDocs || canSalesDocs || canPurchDocs);
 
   return (
     <>

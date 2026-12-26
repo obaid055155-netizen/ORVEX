@@ -1,160 +1,202 @@
 import React, { useMemo, useState } from 'react';
-import { Eye, EyeOff, Plus, Trash2, UserPlus, Users } from 'lucide-react';
+import { Check, Eye, EyeOff, Pencil, Plus, ShieldAlert, Trash2, UserPlus, Users, Warehouse } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import type { AppCtx } from '../lib/appTypes';
-import type { PermissionAction, PermissionMap } from '../shared/types';
-import { ConfirmSheet, ToggleSwitch, btnPrimary, btnSecondary, cardCls, inputCls, listGroupCls } from './UiPrimitives';
+import type { AppCtx, OperationsBundle } from '../lib/appTypes';
+import {
+  buildEmptyModuleMatrix,
+  countGrantedModuleActions,
+  isWorkerJobPresetKey,
+  moduleMatrixToPerms,
+  permsToModuleMatrix,
+  WORKER_JOB_PRESET_MAP,
+  WORKER_JOB_PRESETS,
+  WORKER_PERM_MODULES,
+  WORKER_SIMPLE_ACTIONS,
+  type WorkerJobPresetKey,
+  type WorkerModuleKey,
+  type WorkerModuleMatrix,
+  type WorkerSimpleAction,
+} from '../shared/workerJobs';
+import { BottomSheet, ConfirmSheet, ToggleSwitch, btnPrimary, btnSecondary, cardCls, inputCls, listGroupCls } from './UiPrimitives';
 
-interface WorkerFlags {
-  sales: boolean;
-  inventory: boolean;
-  expenses: boolean;
-  custody: boolean;
-}
+type WorkerUserRow = OperationsBundle['users'][number];
 
-const WORKER_PERM_GROUPS: Array<{
-  key: keyof WorkerFlags;
-  label: string;
-  desc: string;
-  checkScreen: string;
-  screens: Record<string, PermissionAction[]>;
-}> = [
-  {
-    key: 'sales',
-    label: 'المبيعات',
-    desc: 'إصدار وعرض فواتير المبيعات والعملاء وسندات القبض',
-    checkScreen: 'ORV-013',
-    screens: {
-      'ORV-012': ['view', 'export'],
-      'ORV-013': ['view', 'add', 'edit', 'post'],
-      'ORV-014': ['view', 'add'],
-      'ORV-015': ['view', 'add', 'post'],
-      'ORV-016': ['view'],
-      'ORV-017': ['view', 'export'],
-      'ORV-019': ['view', 'add', 'edit'],
-      'ORV-020': ['view', 'add', 'post'],
-      'ORV-021': ['view', 'add', 'post'],
-      'ORV-022': ['view'],
-      'ORV-023': ['view', 'add', 'edit'],
-      'ORV-024': ['view'],
-      'ORV-026': ['view', 'add', 'post'],
-      'ORV-027': ['view'],
-      'ORV-109': ['view'],
-      'ORV-142': ['view'],
-    },
-  },
-  {
-    key: 'inventory',
-    label: 'المخزون',
-    desc: 'الأصناف، الكميات، الجرد، والتحويلات المخزنية',
-    checkScreen: 'ORV-042',
-    screens: {
-      'ORV-042': ['view', 'export'],
-      'ORV-043': ['view', 'add', 'edit'],
-      'ORV-044': ['view'],
-      'ORV-045': ['view', 'edit'],
-      'ORV-046': ['view'],
-      'ORV-048': ['view', 'add', 'post'],
-      'ORV-049': ['view'],
-      'ORV-050': ['view', 'add', 'post'],
-      'ORV-051': ['view'],
-      'ORV-052': ['view', 'export'],
-      'ORV-053': ['view', 'add'],
-      'ORV-054': ['view', 'add'],
-      'ORV-055': ['view', 'add'],
-      'ORV-057': ['view', 'export'],
-    },
-  },
-  {
-    key: 'expenses',
-    label: 'المصروفات',
-    desc: 'تسجيل ومراجعة سندات المصروفات اليومية',
-    checkScreen: 'ORV-068',
-    screens: {
-      'ORV-067': ['view', 'export'],
-      'ORV-068': ['view', 'add', 'post'],
-      'ORV-069': ['view', 'edit'],
-      'ORV-070': ['view', 'export'],
-    },
-  },
-  {
-    key: 'custody',
-    label: 'العهدة',
-    desc: 'إدارة العهدة النقدية والبضاعية والتسليمات',
-    checkScreen: 'ORV-058',
-    screens: {
-      'ORV-058': ['view'],
-      'ORV-059': ['view', 'add', 'post'],
-      'ORV-060': ['view', 'add'],
-      'ORV-061': ['view', 'add', 'post'],
-      'ORV-062': ['view', 'add', 'post'],
-      'ORV-065': ['view'],
-      'ORV-066': ['view'],
-      'ORV-109': ['view'],
-    },
-  },
-];
-
-function buildWorkerPerms(flags: WorkerFlags): PermissionMap {
-  const perms: PermissionMap = {
-    'ORV-007': ['view'],
-  };
-  for (const grp of WORKER_PERM_GROUPS) {
-    if (!flags[grp.key]) continue;
-    for (const [code, acts] of Object.entries(grp.screens)) {
-      const existing = (perms[code] || []) as PermissionAction[];
-      perms[code] = Array.from(new Set<PermissionAction>([...existing, ...acts]));
-    }
-  }
-  return perms;
-}
-
-function readWorkerFlags(permsJson?: string | null): WorkerFlags {
-  let parsed: PermissionMap = {};
+function parseWhList(raw?: string | null): string[] {
+  if (!raw) return [];
   try {
-    parsed = permsJson ? (JSON.parse(permsJson) as PermissionMap) : {};
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.map((x) => String(x)).filter(Boolean) : [];
   } catch {
-    parsed = {};
+    return [];
   }
-  const hasView = (code: string) => {
-    const arr = parsed[code] as string[] | undefined;
-    return Boolean(arr?.includes('view') || arr?.includes('*'));
-  };
-  return {
-    sales: hasView('ORV-013') || hasView('ORV-012'),
-    inventory: hasView('ORV-042'),
-    expenses: hasView('ORV-068') || hasView('ORV-067'),
-    custody: hasView('ORV-058'),
-  };
 }
 
-function SimpleToggle({
-  checked,
-  disabled,
+function inferPresetFromWorker(w: WorkerUserRow): WorkerJobPresetKey {
+  if (isWorkerJobPresetKey(w.job_preset)) return w.job_preset;
+  if (w.role_key === 'stock') return 'stock';
+  if (w.role_key === 'accountant') return 'accountant';
+  if (w.role_key === 'supervisor') return 'supervisor';
+  if (w.role_key === 'sales' && w.rep_id) return 'rep';
+  return 'custom';
+}
+
+function PermissionsMatrixEditor({
+  matrix,
   onChange,
-  label,
 }: {
-  checked: boolean;
-  disabled?: boolean;
-  onChange: (next: boolean) => void;
-  label: string;
+  matrix: WorkerModuleMatrix;
+  onChange: (next: WorkerModuleMatrix) => void;
 }) {
-  return <ToggleSwitch checked={checked} disabled={disabled} onChange={onChange} ariaLabel={label} />;
+  const toggleAction = (modKey: WorkerModuleKey, action: WorkerSimpleAction) => {
+    const cur = matrix[modKey];
+    const nextVal = !cur[action];
+    const updated = { ...cur, [action]: nextVal };
+    // Enabling any write/approve action also implies view so the worker can open the screen
+    if (nextVal && action !== 'view') {
+      updated.view = true;
+    }
+    // Disabling view clears dependent actions for clarity
+    if (!nextVal && action === 'view') {
+      updated.add = false;
+      updated.edit = false;
+      updated.delete = false;
+      updated.approve = false;
+    }
+    onChange({ ...matrix, [modKey]: updated });
+  };
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[13px] font-bold text-[var(--text)]">الصلاحيات القابلة للتعديل</span>
+        <span className="text-[12px] font-semibold text-[var(--text-muted)] tabular-nums">
+          {countGrantedModuleActions(matrix)} صلاحية مفعّلة
+        </span>
+      </div>
+
+      <div className="space-y-2">
+        {WORKER_PERM_MODULES.map((mod) => {
+          const flags = matrix[mod.key];
+          const anyOn = flags.view || flags.add || flags.edit || flags.delete || flags.approve;
+          return (
+            <div
+              key={mod.key}
+              className={`rounded-[var(--r-sm)] border px-3 py-2.5 space-y-2 transition ${
+                anyOn
+                  ? 'border-[var(--brand)]/40 bg-[var(--primary-soft)]/35'
+                  : 'border-[var(--border)] bg-[var(--surface-2)]/50'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="text-[13.5px] font-bold text-[var(--text)]">{mod.label}</div>
+                <div className="text-[11.5px] font-medium text-[var(--text-muted)] leading-snug">{mod.desc}</div>
+              </div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {WORKER_SIMPLE_ACTIONS.map((act) => {
+                  const checked = Boolean(flags[act.key]);
+                  const disabled = act.key !== 'view' && mod[`${act.key}Screens`].length === 0;
+                  return (
+                    <button
+                      key={act.key}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => toggleAction(mod.key, act.key)}
+                      aria-pressed={checked}
+                      className={`min-h-[36px] rounded-[8px] border text-[11.5px] font-bold inline-flex items-center justify-center gap-0.5 transition cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
+                        checked
+                          ? 'bg-[var(--brand)] text-white border-[var(--brand)]'
+                          : 'bg-[var(--card)] text-[var(--text-muted)] border-[var(--border)]'
+                      }`}
+                    >
+                      {checked && <Check className="w-3 h-3 shrink-0" />}
+                      <span>{act.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function WarehouseScopePicker({
+  warehouses,
+  selected,
+  onChange,
+}: {
+  warehouses: AppCtx['warehouses'];
+  selected: string[];
+  onChange: (ids: string[]) => void;
+}) {
+  if (warehouses.length === 0) return null;
+  const toggleWh = (id: string) => {
+    if (selected.includes(id)) {
+      onChange(selected.filter((x) => x !== id));
+    } else {
+      onChange([...selected, id]);
+    }
+  };
+  return (
+    <div className="space-y-1.5 rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface-2)]/50 p-2.5">
+      <div className="flex items-center gap-1.5 text-[12.5px] font-bold text-[var(--text)]">
+        <Warehouse className="w-4 h-4 text-[var(--brand)]" />
+        <span>المستودعات المسموح للعامل العمل بها</span>
+      </div>
+      <div className="text-[11.5px] text-[var(--text-muted)]">
+        {selected.length === 0 ? 'إذا لم تحدد مستودعاً سيعمل على جميع مستودعات فرعه.' : `محدد: ${selected.length} مستودع`}
+      </div>
+      <div className="flex flex-wrap gap-1.5 pt-0.5">
+        {warehouses.map((wh) => {
+          const active = selected.includes(wh.id);
+          return (
+            <button
+              key={wh.id}
+              type="button"
+              onClick={() => toggleWh(wh.id)}
+              className={`min-h-[36px] px-3 rounded-[9px] border text-[12px] font-bold cursor-pointer transition ${
+                active
+                  ? 'bg-[var(--brand)] text-white border-[var(--brand)]'
+                  : 'bg-[var(--card)] text-[var(--text)] border-[var(--border)]'
+              }`}
+            >
+              {wh.name}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
   const isOwner = ctx.user.roleKey === 'owner';
   const [formOpen, setFormOpen] = useState(false);
+
+  // Add Worker form state
   const [name, setName] = useState('');
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
-  const [flags, setFlags] = useState<WorkerFlags>({
-    sales: true,
-    inventory: false,
-    expenses: false,
-    custody: false,
-  });
+  const [jobPreset, setJobPreset] = useState<WorkerJobPresetKey>('rep');
+  const [jobTitle, setJobTitle] = useState(WORKER_JOB_PRESET_MAP.rep.defaultTitle);
+  const [jobDesc, setJobDesc] = useState(WORKER_JOB_PRESET_MAP.rep.defaultDescription);
+  const [allowedWh, setAllowedWh] = useState<string[]>([]);
+  const [matrix, setMatrix] = useState<WorkerModuleMatrix>(() => WORKER_JOB_PRESET_MAP.rep.defaultMatrix());
+
+  // Edit Worker sheet state
+  const [editingWorker, setEditingWorker] = useState<WorkerUserRow | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editNewPass, setEditNewPass] = useState('');
+  const [editPreset, setEditPreset] = useState<WorkerJobPresetKey>('custom');
+  const [editJobTitle, setEditJobTitle] = useState('');
+  const [editJobDesc, setEditJobDesc] = useState('');
+  const [editAllowedWh, setEditAllowedWh] = useState<string[]>([]);
+  const [editMatrix, setEditMatrix] = useState<WorkerModuleMatrix>(() => buildEmptyModuleMatrix());
+
   const [busyId, setBusyId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(null);
 
@@ -163,7 +205,46 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
     [ctx.ops?.users],
   );
 
+  const whNameMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const w of ctx.warehouses) m.set(w.id, w.name);
+    return m;
+  }, [ctx.warehouses]);
+
   if (!isOwner) return null;
+
+  const applyPresetToAdd = (key: WorkerJobPresetKey) => {
+    const meta = WORKER_JOB_PRESET_MAP[key];
+    setJobPreset(key);
+    setJobTitle(meta.defaultTitle);
+    setJobDesc(meta.defaultDescription);
+    setMatrix(meta.defaultMatrix());
+    if (key !== 'stock') {
+      setAllowedWh([]);
+    }
+  };
+
+  const openEditWorker = (w: WorkerUserRow) => {
+    const preset = inferPresetFromWorker(w);
+    const meta = WORKER_JOB_PRESET_MAP[preset];
+    setEditingWorker(w);
+    setEditName(w.name || '');
+    setEditPhone(w.phone || '');
+    setEditNewPass('');
+    setEditPreset(preset);
+    setEditJobTitle(w.job_title || meta.defaultTitle || '');
+    setEditJobDesc(w.job_description || meta.defaultDescription || '');
+    setEditAllowedWh(parseWhList(w.allowed_warehouses_json));
+    setEditMatrix(permsToModuleMatrix(w.perms_json));
+  };
+
+  const applyPresetToEdit = (key: WorkerJobPresetKey) => {
+    const meta = WORKER_JOB_PRESET_MAP[key];
+    setEditPreset(key);
+    setEditJobTitle(meta.defaultTitle);
+    setEditJobDesc(meta.defaultDescription);
+    setEditMatrix(meta.defaultMatrix());
+  };
 
   async function handleAddWorker(e: React.FormEvent) {
     e.preventDefault();
@@ -171,14 +252,16 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
       ctx.notify('أدخل اسم العامل ورقم الدخول وكلمة مرور من 6 أحرف على الأقل.', 'warn');
       return;
     }
-    if (!flags.sales && !flags.inventory && !flags.expenses && !flags.custody) {
-      ctx.notify('فعّل صلاحية واحدة على الأقل للعامل.', 'warn');
+    if (!jobTitle.trim()) {
+      ctx.notify('اختر وظيفة جاهزة أو اكتب المسمى الوظيفي للعامل.', 'warn');
       return;
     }
+    const presetMeta = WORKER_JOB_PRESET_MAP[jobPreset];
     setBusyId('new');
     try {
       const trimmedLogin = loginId.trim();
       const isEmail = trimmedLogin.includes('@');
+      const perms = moduleMatrixToPerms(matrix, jobPreset);
       await apiFetch('/api/hr/users', {
         method: 'POST',
         body: JSON.stringify({
@@ -187,19 +270,23 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
           email: isEmail ? trimmedLogin : '',
           phone: isEmail ? '' : trimmedLogin,
           password,
-          roleKey: 'sales',
-          isRep: flags.custody,
-          perms: buildWorkerPerms(flags),
+          roleKey: presetMeta.baseRoleKey,
+          jobPreset,
+          jobTitle: jobTitle.trim(),
+          jobDescription: jobDesc.trim(),
+          isRep: presetMeta.isRep,
+          allowedWarehouses: allowedWh.length > 0 ? allowedWh : undefined,
+          perms,
           autoEnableTeamMode: true,
         }),
       });
       setName('');
       setLoginId('');
       setPassword('');
-      setFlags({ sales: true, inventory: false, expenses: false, custody: false });
+      applyPresetToAdd('rep');
       setFormOpen(false);
       await ctx.refreshAll();
-      ctx.notify('تمت إضافة العامل وحفظ صلاحياته بنجاح', 'ok');
+      ctx.notify('تمت إضافة العامل وحفظ وظيفته وصلاحياته بنجاح', 'ok');
     } catch (err) {
       ctx.notify(err instanceof Error ? err.message : 'تعذر إضافة العامل', 'err');
     } finally {
@@ -207,22 +294,39 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
     }
   }
 
-  async function handleUpdateWorkerFlag(worker: (typeof workers)[number], key: keyof WorkerFlags, next: boolean) {
-    const current = readWorkerFlags(worker.perms_json);
-    const updated: WorkerFlags = { ...current, [key]: next };
-    setBusyId(worker.id);
+  async function handleSaveEditWorker(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingWorker) return;
+    if (!editName.trim() || !editJobTitle.trim()) {
+      ctx.notify('اسم العامل والمسمى الوظيفي مطلوبان.', 'warn');
+      return;
+    }
+    if (editNewPass.trim() && editNewPass.trim().length < 6) {
+      ctx.notify('كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.', 'warn');
+      return;
+    }
+    const presetMeta = WORKER_JOB_PRESET_MAP[editPreset];
+    setBusyId(editingWorker.id);
     try {
-      await apiFetch(`/api/hr/users/${worker.id}/permissions`, {
+      await apiFetch(`/api/hr/users/${editingWorker.id}`, {
         method: 'PUT',
         body: JSON.stringify({
-          perms: buildWorkerPerms(updated),
-          isRep: updated.custody,
+          name: editName.trim(),
+          phone: editPhone.trim(),
+          newPassword: editNewPass.trim() || undefined,
+          jobPreset: editPreset,
+          jobTitle: editJobTitle.trim(),
+          jobDescription: editJobDesc.trim(),
+          isRep: presetMeta.isRep,
+          allowedWarehouses: editAllowedWh,
+          perms: moduleMatrixToPerms(editMatrix, editPreset),
         }),
       });
+      setEditingWorker(null);
       await ctx.refreshAll();
-      ctx.notify('تم تحديث صلاحيات العامل', 'ok');
+      ctx.notify('تم تحديث بيانات ووظيفة وصلاحيات العامل', 'ok');
     } catch (err) {
-      ctx.notify(err instanceof Error ? err.message : 'تعذر تحديث الصلاحيات', 'err');
+      ctx.notify(err instanceof Error ? err.message : 'تعذر تحديث بيانات العامل', 'err');
     } finally {
       setBusyId(null);
     }
@@ -243,6 +347,9 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
       setBusyId(null);
     }
   }
+
+  const activeAddPresetMeta = WORKER_JOB_PRESET_MAP[jobPreset];
+  const activeEditPresetMeta = WORKER_JOB_PRESET_MAP[editPreset];
 
   return (
     <div className={`${cardCls} p-4 space-y-3`}>
@@ -270,12 +377,12 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
         <form onSubmit={handleAddWorker} className="space-y-3 rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/60 p-3">
           <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--brand)]">
             <UserPlus className="w-4 h-4" />
-            <span>بيانات العامل الجديد</span>
+            <span>حساب مستقل للعامل الجديد</span>
           </div>
 
           <div className="grid grid-cols-1 gap-2.5">
             <label className="block space-y-1 text-xs">
-              <span className="font-semibold text-[var(--text)]">اسم العامل</span>
+              <span className="font-semibold text-[var(--text)]">اسم العامل *</span>
               <input
                 className={inputCls}
                 value={name}
@@ -286,7 +393,7 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
             </label>
 
             <label className="block space-y-1 text-xs">
-              <span className="font-semibold text-[var(--text)]">رقم الدخول أو الجوال أو البريد</span>
+              <span className="font-semibold text-[var(--text)]">رقم الدخول أو الجوال أو البريد *</span>
               <input
                 dir="ltr"
                 className={`${inputCls} font-mono-num text-start`}
@@ -298,7 +405,7 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
             </label>
 
             <label className="block space-y-1 text-xs">
-              <span className="font-semibold text-[var(--text)]">كلمة المرور (6 أحرف فأكثر)</span>
+              <span className="font-semibold text-[var(--text)]">كلمة المرور (6 أحرف فأكثر) *</span>
               <div className="relative">
                 <input
                   type={showPass ? 'text' : 'password'}
@@ -322,24 +429,68 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
             </label>
           </div>
 
-          <div className="pt-1 space-y-2">
-            <div className="text-[13.5px] font-bold text-[var(--text)]">صلاحيات العامل</div>
-            <div className={listGroupCls}>
-              {WORKER_PERM_GROUPS.map((grp) => (
-                <div key={grp.key} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                  <div className="min-w-0">
-                    <div className="text-[14px] font-bold text-[var(--text)]">{grp.label}</div>
-                    <div className="text-[12.5px] font-medium text-[var(--text-muted)] leading-snug">{grp.desc}</div>
-                  </div>
-                  <SimpleToggle
-                    label={grp.label}
-                    checked={flags[grp.key]}
-                    onChange={(next) => setFlags((prev) => ({ ...prev, [grp.key]: next }))}
-                  />
-                </div>
-              ))}
+          {/* Preset Job Picker */}
+          <div className="space-y-2 pt-1">
+            <div className="text-[13px] font-bold text-[var(--text)]">اختر وظيفة جاهزة أو اكتب وظيفة جديدة</div>
+            <div className="flex flex-wrap gap-1.5">
+              {WORKER_JOB_PRESETS.map((p) => {
+                const active = jobPreset === p.key;
+                return (
+                  <button
+                    key={p.key}
+                    type="button"
+                    onClick={() => applyPresetToAdd(p.key)}
+                    className={`min-h-[38px] px-3 rounded-[10px] border text-[12.5px] font-bold cursor-pointer transition ${
+                      active
+                        ? 'bg-[var(--brand)] text-white border-[var(--brand)]'
+                        : 'bg-[var(--card)] text-[var(--text)] border-[var(--border)]'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
             </div>
+
+            <div className="flex items-start gap-2 rounded-[var(--r-sm)] bg-[var(--warning-soft)]/60 border border-[var(--warning)]/30 px-3 py-2 text-[12px] text-[var(--text)]">
+              <ShieldAlert className="w-4 h-4 text-[var(--warning)] shrink-0 mt-0.5" />
+              <span>{activeAddPresetMeta.boundaryNote}</span>
+            </div>
+
+            <label className="block space-y-1 text-xs">
+              <span className="font-semibold text-[var(--text)]">المسمى الوظيفي المكتوب *</span>
+              <input
+                className={inputCls}
+                value={jobTitle}
+                onChange={(e) => setJobTitle(e.target.value)}
+                placeholder="مثال: مندوب المنطقة الشرقية / كاتب فواتير"
+                maxLength={80}
+                required
+              />
+            </label>
+
+            <label className="block space-y-1 text-xs">
+              <span className="font-semibold text-[var(--text)]">وصف عمل العامل</span>
+              <textarea
+                rows={2}
+                className={`${inputCls} min-h-[60px] py-2`}
+                value={jobDesc}
+                onChange={(e) => setJobDesc(e.target.value)}
+                placeholder="اشرح مهام العامل وحدود عمله اليومية..."
+                maxLength={400}
+              />
+            </label>
           </div>
+
+          {(jobPreset === 'stock' || matrix.inventory.view || matrix.receiving.view) && (
+            <WarehouseScopePicker
+              warehouses={ctx.warehouses}
+              selected={allowedWh}
+              onChange={setAllowedWh}
+            />
+          )}
+
+          <PermissionsMatrixEditor matrix={matrix} onChange={setMatrix} />
 
           <button type="submit" disabled={busyId === 'new'} className={`${btnPrimary} w-full`}>
             <UserPlus className="w-4 h-4" />
@@ -351,28 +502,50 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
       {workers.length > 0 && (
         <div className={listGroupCls}>
           {workers.map((w) => {
-            const wf = readWorkerFlags(w.perms_json);
             const isActive = Boolean(w.active);
             const loginDisplay = w.phone || w.email;
+            const wPreset = inferPresetFromWorker(w);
+            const titleDisplay = (w.job_title || '').trim() || WORKER_JOB_PRESET_MAP[wPreset].label;
+            const descDisplay = (w.job_description || '').trim();
+            const whIds = parseWhList(w.allowed_warehouses_json);
+            const permCount = countGrantedModuleActions(permsToModuleMatrix(w.perms_json));
             return (
-              <div key={w.id} className="px-3.5 py-3 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[15px] font-extrabold text-[var(--text)] truncate">{w.name}</div>
-                    <div dir="ltr" className="text-[12.5px] font-medium font-mono-num text-[var(--text-muted)] truncate text-start">
+              <div key={w.id} className="px-3.5 py-3 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[15px] font-extrabold text-[var(--text)] truncate">{w.name}</span>
+                      <span className="text-[11.5px] font-bold px-2 py-0.5 rounded-[6px] bg-[var(--primary-soft)] text-[var(--brand)]">
+                        {titleDisplay}
+                      </span>
+                    </div>
+                    <div dir="ltr" className="text-[12px] font-medium font-mono-num text-[var(--text-muted)] truncate text-start">
                       {loginDisplay}
                     </div>
+                    {descDisplay && (
+                      <div className="text-[12px] text-[var(--text-muted)] leading-snug">{descDisplay}</div>
+                    )}
+                    <div className="text-[11.5px] font-semibold text-[var(--text-muted)] tabular-nums">
+                      {permCount} صلاحية مفعّلة
+                      {whIds.length > 0 ? ` · المستودعات: ${whIds.map((id) => whNameMap.get(id) || id).join('، ')}` : ''}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className={`text-[12.5px] font-bold ${isActive ? 'text-[var(--income)]' : 'text-[var(--text-muted)]'}`}>
-                      {isActive ? 'مفعل' : 'موقوف'}
-                    </span>
-                    <SimpleToggle
-                      label={`تفعيل ${w.name}`}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <ToggleSwitch
+                      ariaLabel={`تفعيل ${w.name}`}
                       checked={isActive}
                       disabled={busyId === w.id}
                       onChange={(next) => handleToggleActive(w.id, next)}
                     />
+                    <button
+                      type="button"
+                      aria-label={`تعديل ${w.name}`}
+                      disabled={busyId === w.id}
+                      onClick={() => openEditWorker(w)}
+                      className="w-10 h-10 min-w-[40px] min-h-[40px] rounded-[10px] inline-flex items-center justify-center text-[var(--brand)] active:bg-[var(--primary-soft)] cursor-pointer"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
                     <button
                       type="button"
                       aria-label={`حذف ${w.name}`}
@@ -384,25 +557,85 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
                     </button>
                   </div>
                 </div>
-
-                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[var(--border)]/70">
-                  {WORKER_PERM_GROUPS.map((grp) => (
-                    <div key={grp.key} className="flex items-center justify-between gap-2 rounded-[var(--r-sm)] bg-[var(--surface-2)]/60 border border-[var(--border)] px-2.5 py-2">
-                      <span className="text-[12.5px] font-semibold text-[var(--text)]">{grp.label}</span>
-                      <SimpleToggle
-                        label={`${grp.label} - ${w.name}`}
-                        checked={wf[grp.key]}
-                        disabled={busyId === w.id}
-                        onChange={(next) => handleUpdateWorkerFlag(w, grp.key, next)}
-                      />
-                    </div>
-                  ))}
-                </div>
               </div>
             );
           })}
         </div>
       )}
+
+      <BottomSheet
+        open={Boolean(editingWorker)}
+        onClose={() => setEditingWorker(null)}
+        title={`تعديل العامل: ${editingWorker?.name || ''}`}
+        subtitle="تحديث الوظيفة ووصف العمل والمستودعات والصلاحيات"
+      >
+        {editingWorker && (
+          <form onSubmit={handleSaveEditWorker} className="space-y-3">
+            <label className="block space-y-1 text-xs">
+              <span className="font-semibold text-[var(--text)]">الاسم *</span>
+              <input className={inputCls} value={editName} onChange={(e) => setEditName(e.target.value)} required />
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block space-y-1 text-xs">
+                <span className="font-semibold text-[var(--text)]">رقم الدخول / الجوال</span>
+                <input dir="ltr" className={`${inputCls} font-mono-num text-start`} value={editPhone} onChange={(e) => setEditPhone(e.target.value)} />
+              </label>
+              <label className="block space-y-1 text-xs">
+                <span className="font-semibold text-[var(--text)]">كلمة مرور جديدة (اختياري)</span>
+                <input type="password" dir="ltr" className={`${inputCls} text-start`} value={editNewPass} onChange={(e) => setEditNewPass(e.target.value)} placeholder="اتركها فارغة" />
+              </label>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-[12.5px] font-bold text-[var(--text)]">تطبيق قالب وظيفة جاهزة (اختياري)</div>
+              <div className="flex flex-wrap gap-1.5">
+                {WORKER_JOB_PRESETS.map((p) => (
+                  <button
+                    key={p.key}
+                    type="button"
+                    onClick={() => applyPresetToEdit(p.key)}
+                    className={`min-h-[36px] px-2.5 rounded-[9px] border text-[12px] font-bold cursor-pointer ${
+                      editPreset === p.key
+                        ? 'bg-[var(--brand)] text-white border-[var(--brand)]'
+                        : 'bg-[var(--card)] text-[var(--text)] border-[var(--border)]'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-start gap-2 rounded-[var(--r-sm)] bg-[var(--warning-soft)]/60 border border-[var(--warning)]/30 px-3 py-2 text-[11.5px] text-[var(--text)]">
+                <ShieldAlert className="w-4 h-4 text-[var(--warning)] shrink-0 mt-0.5" />
+                <span>{activeEditPresetMeta.boundaryNote}</span>
+              </div>
+            </div>
+
+            <label className="block space-y-1 text-xs">
+              <span className="font-semibold text-[var(--text)]">المسمى الوظيفي المكتوب *</span>
+              <input className={inputCls} value={editJobTitle} onChange={(e) => setEditJobTitle(e.target.value)} maxLength={80} required />
+            </label>
+
+            <label className="block space-y-1 text-xs">
+              <span className="font-semibold text-[var(--text)]">وصف عمل العامل</span>
+              <textarea rows={2} className={`${inputCls} min-h-[60px] py-2`} value={editJobDesc} onChange={(e) => setEditJobDesc(e.target.value)} maxLength={400} />
+            </label>
+
+            {(editPreset === 'stock' || editMatrix.inventory.view || editMatrix.receiving.view) && (
+              <WarehouseScopePicker
+                warehouses={ctx.warehouses}
+                selected={editAllowedWh}
+                onChange={setEditAllowedWh}
+              />
+            )}
+
+            <PermissionsMatrixEditor matrix={editMatrix} onChange={setEditMatrix} />
+
+            <button type="submit" disabled={busyId === editingWorker.id} className={`${btnPrimary} w-full`}>
+              <span>{busyId === editingWorker.id ? 'جاري الحفظ...' : 'حفظ التعديلات'}</span>
+            </button>
+          </form>
+        )}
+      </BottomSheet>
 
       <ConfirmSheet
         open={Boolean(pendingDelete)}

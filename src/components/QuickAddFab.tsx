@@ -227,6 +227,11 @@ export function QuickAddSheet({
         </div>
       }
     >
+      {displayList.length === 0 ? (
+        <div className="p-4 text-center text-[13px] font-medium text-[var(--mu)]">
+          لا توجد اختصارات إضافة مفعّلة لصلاحيات حسابك حالياً.
+        </div>
+      ) : (
       <div className="grid grid-cols-2 gap-3">
         {displayList.map((item, idx) => {
           const Icon = item.icon;
@@ -286,6 +291,7 @@ export function QuickAddSheet({
           );
         })}
       </div>
+      )}
     </BottomSheet>
   );
 }

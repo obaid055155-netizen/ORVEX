@@ -738,6 +738,31 @@ async function computeZatcaQrDataUrl(doc: DocRow, settings: TenantSettings, fiel
   return QRCode.toDataURL(tlv, { width: 170, margin: 1 }).catch(() => '');
 }
 
+export function paginateInvoiceLines<T extends { note?: string }>(
+  lines: T[],
+  options: {
+    firstPageYStart: number;
+    continuationPageYStart: number;
+    footerReservedY: number;
+  },
+): Array<Array<{ item: T; rowH: number; index: number }>> {
+  const pages: Array<Array<{ item: T; rowH: number; index: number }>> = [[]];
+  let y = options.firstPageYStart;
+
+  lines.forEach((item, index) => {
+    const noteText = (item.note || '').trim();
+    const rowH = noteText ? 62 : 42;
+    if (pages[pages.length - 1].length > 0 && y + rowH > options.footerReservedY) {
+      pages.push([]);
+      y = options.continuationPageYStart;
+    }
+    pages[pages.length - 1].push({ item, rowH, index });
+    y += rowH;
+  });
+
+  return pages;
+}
+
 async function buildInvoicePDFDoc(options: {
   doc: DocRow;
   settings: TenantSettings;
@@ -750,6 +775,7 @@ async function buildInvoicePDFDoc(options: {
   const curr = doc.currency || settings.currency || 'SAR';
   const marginX = 68;
   const contentW = 1240 - marginX * 2;
+  const footerReservedY = 1650;
   const fields = buildInvoiceFieldLines({ doc, settings, party, lang });
   const lines = parseDocLines(doc);
   const voucherMode = isVoucherDocument(doc) && lines.length === 0;
@@ -762,104 +788,133 @@ async function buildInvoicePDFDoc(options: {
     settings.stampDataUrl ? loadImageElement(settings.stampDataUrl) : Promise.resolve(null),
   ]);
 
-  const page = createA4PageCanvas(palette);
-  const { ctx, W } = page;
+  const pages: HTMLCanvasElement[] = [];
+  let page = createA4PageCanvas(palette);
   let y = 56;
 
-  // Top Header Strip
-  ctx.fillStyle = palette.brand;
-  ctx.fillRect(marginX, y, contentW, 10);
-  y += 26;
-
-  if (logoImg) {
-    ctx.drawImage(logoImg, W - marginX - 82, y, 82, 82);
-  }
-
-  const textRightOffset = logoImg ? W - marginX - 98 : W - marginX;
-  ctx.textAlign = 'right';
-  let orgY = y + 4;
-  if (fields.orgName) {
-    ctx.fillStyle = palette.ink;
-    ctx.font = 'bold 30px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText(fields.orgName, textRightOffset, orgY);
-    orgY += 38;
-  }
-
-  ctx.fillStyle = palette.muted;
-  ctx.font = '400 18px "IBM Plex Sans Arabic", sans-serif';
-  if (fields.orgMeta) {
-    ctx.fillText(fields.orgMeta, textRightOffset, orgY);
-    orgY += 26;
-  }
-  if (fields.orgTaxLine) {
-    ctx.fillText(fields.orgTaxLine, textRightOffset, orgY);
-    orgY += 24;
-  }
-  if (fields.orgCrLine) {
-    ctx.fillText(fields.orgCrLine, textRightOffset, orgY);
-    orgY += 24;
-  }
-
-  // Document Badge Left
-  ctx.textAlign = 'left';
-  ctx.fillStyle = palette.brand;
-  ctx.font = 'bold 28px "IBM Plex Sans Arabic", sans-serif';
-  ctx.fillText(labelKind(doc.kind, lang), marginX, y + 4);
-  ctx.fillStyle = palette.ink;
-  ctx.font = 'bold 22px "IBM Plex Sans Arabic", sans-serif';
-  ctx.fillText(`#${doc.code}`, marginX, y + 42);
-  ctx.fillStyle = palette.muted;
-  ctx.font = '400 17px "IBM Plex Sans Arabic", sans-serif';
-  ctx.fillText(`التاريخ: ${formatDateAr(doc.date, lang)}`, marginX, y + 72);
-
-  y = Math.max(orgY + 18, y + (logoImg ? 104 : 108));
-
-  // Party & Payment Info Card (dynamically sized — zero empty lines, omits customer if unnamed)
-  const hasPartyName = Boolean(fields.partyName);
-  const hasPartyMeta = Boolean(fields.partyMeta);
-  const hasExtraRef = Boolean(fields.extraRefLine);
-  const cardH = hasPartyName ? (hasPartyMeta || hasExtraRef ? 116 : 90) : hasExtraRef ? 96 : 74;
-
-  ctx.fillStyle = palette.soft;
-  ctx.fillRect(marginX, y, contentW, cardH);
-  ctx.strokeStyle = palette.border;
-  ctx.lineWidth = 1.5;
-  ctx.strokeRect(marginX, y, contentW, cardH);
-
-  if (hasPartyName) {
+  const pushNewPage = () => {
+    pages.push(page.canvas);
+    page = createA4PageCanvas(palette);
+    y = 56;
+    const { ctx, W } = page;
+    ctx.direction = 'rtl';
+    ctx.fillStyle = palette.brand;
+    ctx.fillRect(marginX, y, contentW, 8);
+    y += 22;
     ctx.textAlign = 'right';
+    ctx.fillStyle = palette.ink;
+    ctx.font = 'bold 22px "IBM Plex Sans Arabic", sans-serif';
+    ctx.fillText(`${labelKind(doc.kind, lang)} #${doc.code} (تابع)`, W - marginX, y);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = palette.muted;
+    ctx.font = '500 17px "IBM Plex Sans Arabic", sans-serif';
+    ctx.fillText(fields.orgName || '', marginX, y + 4);
+    y += 42;
+  };
+
+  const ensureSpace = (neededH: number) => {
+    if (y + neededH > footerReservedY) {
+      pushNewPage();
+    }
+  };
+
+  // Top Header Strip (Page 1)
+  {
+    const { ctx, W } = page;
+    ctx.fillStyle = palette.brand;
+    ctx.fillRect(marginX, y, contentW, 10);
+    y += 26;
+
+    if (logoImg) {
+      ctx.drawImage(logoImg, W - marginX - 82, y, 82, 82);
+    }
+
+    const textRightOffset = logoImg ? W - marginX - 98 : W - marginX;
+    ctx.textAlign = 'right';
+    let orgY = y + 4;
+    if (fields.orgName) {
+      ctx.fillStyle = palette.ink;
+      ctx.font = 'bold 30px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText(fields.orgName, textRightOffset, orgY);
+      orgY += 38;
+    }
+
+    ctx.fillStyle = palette.muted;
+    ctx.font = '400 18px "IBM Plex Sans Arabic", sans-serif';
+    if (fields.orgMeta) {
+      ctx.fillText(fields.orgMeta, textRightOffset, orgY);
+      orgY += 26;
+    }
+    if (fields.orgTaxLine) {
+      ctx.fillText(fields.orgTaxLine, textRightOffset, orgY);
+      orgY += 24;
+    }
+    if (fields.orgCrLine) {
+      ctx.fillText(fields.orgCrLine, textRightOffset, orgY);
+      orgY += 24;
+    }
+
+    // Document Badge Left
+    ctx.textAlign = 'left';
+    ctx.fillStyle = palette.brand;
+    ctx.font = 'bold 28px "IBM Plex Sans Arabic", sans-serif';
+    ctx.fillText(labelKind(doc.kind, lang), marginX, y + 4);
+    ctx.fillStyle = palette.ink;
+    ctx.font = 'bold 22px "IBM Plex Sans Arabic", sans-serif';
+    ctx.fillText(`#${doc.code}`, marginX, y + 42);
+    ctx.fillStyle = palette.muted;
+    ctx.font = '400 17px "IBM Plex Sans Arabic", sans-serif';
+    ctx.fillText(`التاريخ: ${formatDateAr(doc.date, lang)}`, marginX, y + 72);
+
+    y = Math.max(orgY + 18, y + (logoImg ? 104 : 108));
+
+    // Party & Payment Info Card
+    const hasPartyName = Boolean(fields.partyName);
+    const hasPartyMeta = Boolean(fields.partyMeta);
+    const hasExtraRef = Boolean(fields.extraRefLine);
+    const cardH = hasPartyName ? (hasPartyMeta || hasExtraRef ? 116 : 90) : hasExtraRef ? 96 : 74;
+
+    ctx.fillStyle = palette.soft;
+    ctx.fillRect(marginX, y, contentW, cardH);
+    ctx.strokeStyle = palette.border;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(marginX, y, contentW, cardH);
+
+    if (hasPartyName) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = palette.muted;
+      ctx.font = '600 16px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText(fields.partySectionLabel, W - marginX - 18, y + 14);
+      ctx.fillStyle = palette.ink;
+      ctx.font = 'bold 21px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText(fields.partyName, W - marginX - 18, y + 44);
+      if (hasPartyMeta) {
+        ctx.fillStyle = palette.muted;
+        ctx.font = '400 16px "IBM Plex Sans Arabic", sans-serif';
+        ctx.fillText(fields.partyMeta, W - marginX - 18, y + 78);
+      }
+    }
+
+    ctx.textAlign = hasPartyName ? 'left' : 'right';
+    const payX = hasPartyName ? marginX + 18 : W - marginX - 18;
     ctx.fillStyle = palette.muted;
     ctx.font = '600 16px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText(fields.partySectionLabel, W - marginX - 18, y + 14);
-    ctx.fillStyle = palette.ink;
-    ctx.font = 'bold 21px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText(fields.partyName, W - marginX - 18, y + 44);
-    if (hasPartyMeta) {
-      ctx.fillStyle = palette.muted;
-      ctx.font = '400 16px "IBM Plex Sans Arabic", sans-serif';
-      ctx.fillText(fields.partyMeta, W - marginX - 18, y + 78);
+    let metaLineY = y + 16;
+    if (fields.payMethodLine) {
+      ctx.fillText(fields.payMethodLine, payX, metaLineY);
+      metaLineY += 28;
     }
-  }
-
-  ctx.textAlign = hasPartyName ? 'left' : 'right';
-  const payX = hasPartyName ? marginX + 18 : W - marginX - 18;
-  ctx.fillStyle = palette.muted;
-  ctx.font = '600 16px "IBM Plex Sans Arabic", sans-serif';
-  let metaLineY = y + 16;
-  if (fields.payMethodLine) {
-    ctx.fillText(fields.payMethodLine, payX, metaLineY);
+    ctx.fillText(fields.statusLine, payX, metaLineY);
     metaLineY += 28;
-  }
-  ctx.fillText(fields.statusLine, payX, metaLineY);
-  metaLineY += 28;
-  if (hasExtraRef) {
-    ctx.fillText(fields.extraRefLine, payX, metaLineY);
-  }
+    if (hasExtraRef) {
+      ctx.fillText(fields.extraRefLine, payX, metaLineY);
+    }
 
-  y += cardH + 22;
+    y += cardH + 22;
+  }
 
   if (voucherMode) {
-    // Dedicated Voucher Card (Receipt / Payment / Expense / Transfer / Custody)
+    const { ctx, W } = page;
     const vBoxH = 220;
     ctx.fillStyle = palette.bg;
     ctx.fillRect(marginX, y, contentW, vBoxH);
@@ -913,7 +968,6 @@ async function buildInvoicePDFDoc(options: {
     });
 
     y += 40;
-    // Signature boxes for vouchers
     const sigW = (contentW - 60) / 2;
     ctx.strokeStyle = palette.border;
     ctx.lineWidth = 1.5;
@@ -926,7 +980,7 @@ async function buildInvoicePDFDoc(options: {
     ctx.fillText('توقيع المحاسب / المعتمد', W - marginX - sigW / 2, y + 16);
     y += 130;
   } else {
-    // Items Table
+    // Items Table — FULL multi-page pagination (never truncates at 18 items!)
     const cols = [
       { label: 'الصنف', w: 470 },
       { label: 'الكمية', w: 140 },
@@ -934,78 +988,81 @@ async function buildInvoicePDFDoc(options: {
       { label: 'الإجمالي', w: contentW - 470 - 140 - 220 },
     ];
 
-    ctx.fillStyle = palette.brand;
-    ctx.fillRect(marginX, y, contentW, 44);
-    ctx.fillStyle = palette.bg;
-    ctx.font = 'bold 17px "IBM Plex Sans Arabic", sans-serif';
-    ctx.textAlign = 'right';
-    let cx = W - marginX;
-    cols.forEach((col) => {
-      ctx.fillText(col.label, cx - 12, y + 11);
-      cx -= col.w;
-    });
-    y += 44;
-
-    const displayLines = lines.slice(0, 18);
-    displayLines.forEach((line, idx) => {
-      const noteText = (line.note || '').trim();
-      const rowH = noteText ? 62 : 42;
-      ctx.fillStyle = idx % 2 === 0 ? palette.bg : palette.soft;
-      ctx.fillRect(marginX, y, contentW, rowH);
-      ctx.strokeStyle = palette.border;
-      ctx.beginPath();
-      ctx.moveTo(marginX, y + rowH);
-      ctx.lineTo(W - marginX, y + rowH);
-      ctx.stroke();
-
-      const lineTotal = line.total ?? line.qty * line.price;
-      const lineName = (line.name || line.itemName || line.itemId || '').trim() || 'صنف';
-      const vals = [
-        lineName,
-        formatNum(line.qty, 0),
-        formatMoney(line.price, curr, lang),
-        formatMoney(lineTotal, curr, lang),
-      ];
-      ctx.fillStyle = palette.ink;
-      ctx.font = '500 16px "IBM Plex Sans Arabic", sans-serif';
-      let rx = W - marginX;
-      cols.forEach((col, cIdx) => {
-        ctx.fillText(vals[cIdx], rx - 12, y + 11, col.w - 22);
-        rx -= col.w;
+    const drawTableHeader = () => {
+      const { ctx, W } = page;
+      ctx.direction = 'rtl';
+      ctx.fillStyle = palette.brand;
+      ctx.fillRect(marginX, y, contentW, 44);
+      ctx.fillStyle = palette.bg;
+      ctx.font = 'bold 17px "IBM Plex Sans Arabic", sans-serif';
+      ctx.textAlign = 'right';
+      let cx = W - marginX;
+      cols.forEach((col) => {
+        ctx.fillText(col.label, cx - 12, y + 11);
+        cx -= col.w;
       });
-      if (noteText) {
-        ctx.fillStyle = palette.brand;
-        ctx.font = '400 13.5px "IBM Plex Sans Arabic", sans-serif';
-        ctx.fillText(noteText, W - marginX - 12, y + 36, cols[0].w - 22);
-      }
-      y += rowH;
+      y += 44;
+    };
+
+    const paginatedLines = paginateInvoiceLines(lines, {
+      firstPageYStart: y + 44,
+      continuationPageYStart: 56 + 22 + 42 + 44,
+      footerReservedY,
     });
 
     if (lines.length === 0) {
+      drawTableHeader();
+      const { ctx, W } = page;
       ctx.fillStyle = palette.muted;
       ctx.font = '400 17px "IBM Plex Sans Arabic", sans-serif';
+      ctx.textAlign = 'right';
       ctx.fillText(doc.memo || '—', W - marginX - 12, y + 14);
       y += 46;
-    } else if (lines.length > displayLines.length) {
-      ctx.fillStyle = palette.muted;
-      ctx.font = '500 15px "IBM Plex Sans Arabic", sans-serif';
-      ctx.fillText(`... بالإضافة إلى ${lines.length - displayLines.length} أصناف أخرى`, W - marginX - 12, y + 10);
-      y += 34;
+    } else {
+      paginatedLines.forEach((pageRows, pageIdx) => {
+        if (pageIdx > 0) pushNewPage();
+        drawTableHeader();
+        const { ctx, W } = page;
+        ctx.direction = 'rtl';
+        pageRows.forEach(({ item: line, rowH, index: idx }) => {
+          const noteText = (line.note || '').trim();
+          ctx.fillStyle = idx % 2 === 0 ? palette.bg : palette.soft;
+          ctx.fillRect(marginX, y, contentW, rowH);
+          ctx.strokeStyle = palette.border;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(marginX, y + rowH);
+          ctx.lineTo(W - marginX, y + rowH);
+          ctx.stroke();
+
+          const lineTotal = line.total ?? line.qty * line.price;
+          const lineName = (line.name || line.itemName || line.itemId || '').trim() || 'صنف';
+          const vals = [
+            lineName,
+            formatNum(line.qty, 0),
+            formatMoney(line.price, curr, lang),
+            formatMoney(lineTotal, curr, lang),
+          ];
+          ctx.fillStyle = palette.ink;
+          ctx.font = '500 16px "IBM Plex Sans Arabic", sans-serif';
+          ctx.textAlign = 'right';
+          let rx = W - marginX;
+          cols.forEach((col, cIdx) => {
+            ctx.fillText(vals[cIdx], rx - 12, y + 11, col.w - 22);
+            rx -= col.w;
+          });
+          if (noteText) {
+            ctx.fillStyle = palette.brand;
+            ctx.font = '400 13.5px "IBM Plex Sans Arabic", sans-serif';
+            ctx.fillText(noteText, W - marginX - 12, y + 36, cols[0].w - 22);
+          }
+          y += rowH;
+        });
+      });
     }
 
     y += 26;
 
-    // Totals Box + QR Code
-    if (qrImg) {
-      ctx.drawImage(qrImg, marginX, y, 165, 165);
-      ctx.textAlign = 'center';
-      ctx.fillStyle = palette.muted;
-      ctx.font = '500 13px "IBM Plex Sans Arabic", sans-serif';
-      ctx.fillText('رمز الفاتورة الإلكترونية (QR)', marginX + 82, y + 172);
-    }
-
-    const totW = 540;
-    const totX = W - marginX - totW;
     const invDiscount = Number(doc.discount_amount || 0);
     const discLabel =
       doc.discount_type === 'percent' && Number(doc.discount_value || 0) > 0
@@ -1030,37 +1087,59 @@ async function buildInvoicePDFDoc(options: {
             { label: 'المتبقي', val: formatMoney(doc.remaining, curr, lang), bold: true },
           ];
 
-    summaryRows.forEach((r, idx) => {
-      const ry = y + idx * 38;
-      ctx.fillStyle = r.bold ? palette.soft : palette.bg;
-      ctx.fillRect(totX, ry, totW, 38);
-      ctx.strokeStyle = palette.border;
-      ctx.strokeRect(totX, ry, totW, 38);
+    const summaryBlockH = Math.max(210, summaryRows.length * 38 + 20) + 70;
+    ensureSpace(summaryBlockH);
+
+    // Totals Box + QR Code
+    {
+      const { ctx, W } = page;
+      ctx.direction = 'rtl';
+      if (qrImg) {
+        ctx.drawImage(qrImg, marginX, y, 165, 165);
+        ctx.textAlign = 'center';
+        ctx.fillStyle = palette.muted;
+        ctx.font = '500 13px "IBM Plex Sans Arabic", sans-serif';
+        ctx.fillText('رمز الفاتورة الإلكترونية (QR)', marginX + 82, y + 172);
+      }
+
+      const totW = 540;
+      const totX = W - marginX - totW;
+      summaryRows.forEach((r, idx) => {
+        const ry = y + idx * 38;
+        ctx.fillStyle = r.bold ? palette.soft : palette.bg;
+        ctx.fillRect(totX, ry, totW, 38);
+        ctx.strokeStyle = palette.border;
+        ctx.strokeRect(totX, ry, totW, 38);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = r.bold ? palette.ink : palette.muted;
+        ctx.font = r.bold ? 'bold 18px "IBM Plex Sans Arabic", sans-serif' : '500 16px "IBM Plex Sans Arabic", sans-serif';
+        ctx.fillText(r.label, totX + totW - 14, ry + 9);
+        ctx.textAlign = 'left';
+        ctx.fillStyle = r.bold ? palette.brand : palette.ink;
+        ctx.fillText(r.val, totX + 14, ry + 9);
+      });
+
+      y += Math.max(210, summaryRows.length * 38 + 20);
+
+      // Tafqeet
       ctx.textAlign = 'right';
-      ctx.fillStyle = r.bold ? palette.ink : palette.muted;
-      ctx.font = r.bold ? 'bold 18px "IBM Plex Sans Arabic", sans-serif' : '500 16px "IBM Plex Sans Arabic", sans-serif';
-      ctx.fillText(r.label, totX + totW - 14, ry + 9);
-      ctx.textAlign = 'left';
-      ctx.fillStyle = r.bold ? palette.brand : palette.ink;
-      ctx.fillText(r.val, totX + 14, ry + 9);
-    });
-
-    y += Math.max(210, summaryRows.length * 38 + 20);
-
-    // Tafqeet
-    ctx.textAlign = 'right';
-    ctx.fillStyle = palette.ink;
-    ctx.font = 'bold 17px "IBM Plex Sans Arabic", sans-serif';
-    const tafqeetLines = wrapTextLines(ctx, `المبلغ كتابةً: ${tafqeetArabic(Number(doc.total || 0), curr)}`, contentW);
-    tafqeetLines.forEach((tl) => {
-      ctx.fillText(tl, W - marginX, y);
-      y += 28;
-    });
+      ctx.fillStyle = palette.ink;
+      ctx.font = 'bold 17px "IBM Plex Sans Arabic", sans-serif';
+      const tafqeetLines = wrapTextLines(ctx, `المبلغ كتابةً: ${tafqeetArabic(Number(doc.total || 0), curr)}`, contentW);
+      tafqeetLines.forEach((tl) => {
+        ensureSpace(28);
+        page.ctx.direction = 'rtl';
+        page.ctx.textAlign = 'right';
+        page.ctx.fillStyle = palette.ink;
+        page.ctx.font = 'bold 17px "IBM Plex Sans Arabic", sans-serif';
+        page.ctx.fillText(tl, page.W - marginX, y);
+        y += 28;
+      });
+    }
   }
 
   const hasBankInfo = Boolean(settings.bankName || settings.bankAccountName || settings.bankAccountNo || settings.bankIban);
   if (hasBankInfo && !voucherMode) {
-    y += 16;
     const bankLines: string[] = [];
     if (settings.bankName || settings.bankAccountName) {
       bankLines.push(
@@ -1075,6 +1154,10 @@ async function buildInvoicePDFDoc(options: {
     if (settings.bankAccountNo) bankLines.push(`رقم الحساب: ${settings.bankAccountNo}`);
     if (settings.bankIban) bankLines.push(`الآيبان (IBAN): ${settings.bankIban}`);
     const boxH = 42 + bankLines.length * 26 + 10;
+    ensureSpace(boxH + 24);
+    const { ctx, W } = page;
+    y += 16;
+    ctx.direction = 'rtl';
     ctx.fillStyle = palette.soft;
     ctx.fillRect(marginX, y, contentW, boxH);
     ctx.strokeStyle = palette.border;
@@ -1094,25 +1177,55 @@ async function buildInvoicePDFDoc(options: {
 
   const footerText = settings.printNotes || settings.footer || '';
   if ((!voucherMode && doc.memo) || footerText) {
+    const noteLines = wrapTextLines(page.ctx, (!voucherMode && doc.memo) ? doc.memo : footerText, contentW).slice(0, 3);
+    ensureSpace(noteLines.length * 24 + 14);
+    const { ctx, W } = page;
     y += 10;
+    ctx.direction = 'rtl';
     ctx.fillStyle = palette.muted;
     ctx.font = '400 16px "IBM Plex Sans Arabic", sans-serif';
-    const noteLines = wrapTextLines(ctx, (!voucherMode && doc.memo) ? doc.memo : footerText, contentW);
-    noteLines.slice(0, 3).forEach((nl) => {
+    ctx.textAlign = 'right';
+    noteLines.forEach((nl) => {
       ctx.fillText(nl, W - marginX, y);
       y += 24;
     });
   }
 
-  // Stamp
-  const signY = Math.min(1480, Math.max(y + 24, 1340));
-  if (stampImg) ctx.drawImage(stampImg, W - marginX - 150, signY, 130, 130);
+  if (stampImg) {
+    ensureSpace(158);
+    const signY = Math.min(footerReservedY - 130, Math.max(y + 24, 1340));
+    page.ctx.drawImage(stampImg, page.W - marginX - 150, signY, 130, 130);
+  }
+
+  pages.push(page.canvas);
+
+  // Page footers across all generated pages
+  pages.forEach((canvasEl, idx) => {
+    const fctx = canvasEl.getContext('2d');
+    if (!fctx) return;
+    fctx.direction = 'rtl';
+    fctx.strokeStyle = palette.border;
+    fctx.lineWidth = 1;
+    fctx.beginPath();
+    fctx.moveTo(marginX, 1680);
+    fctx.lineTo(1240 - marginX, 1680);
+    fctx.stroke();
+    fctx.fillStyle = palette.muted;
+    fctx.font = '400 15px "IBM Plex Sans Arabic", sans-serif';
+    fctx.textAlign = 'right';
+    fctx.fillText(`${fields.orgName || 'ORVEX'} · #${doc.code}`, 1240 - marginX, 1694);
+    fctx.textAlign = 'left';
+    fctx.fillText(`صفحة ${idx + 1} من ${pages.length}`, marginX, 1694);
+  });
 
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageW = pdf.internal.pageSize.getWidth();
   const pageH = pdf.internal.pageSize.getHeight();
-  const imgData = page.canvas.toDataURL('image/png');
-  pdf.addImage(imgData, 'PNG', 0, 0, pageW, pageH, undefined, 'FAST');
+  pages.forEach((canvasEl, idx) => {
+    if (idx > 0) pdf.addPage();
+    const imgData = canvasEl.toDataURL('image/png');
+    pdf.addImage(imgData, 'PNG', 0, 0, pageW, pageH, undefined, 'FAST');
+  });
   const filename = sanitizePdfFilename(`ORVEX_${doc.code}.pdf`);
   return { pdf, filename, fields };
 }

@@ -962,6 +962,15 @@ export function runMigrations(): void {
         `);
       },
     },
+    {
+      version: 18,
+      name: 'add_users_job_title_and_description',
+      run: () => {
+        ensureColumn('users', 'job_title', "TEXT DEFAULT ''");
+        ensureColumn('users', 'job_description', "TEXT DEFAULT ''");
+        ensureColumn('users', 'job_preset', "TEXT DEFAULT ''");
+      },
+    },
   ];
 
   for (const m of migrations) {
@@ -1192,7 +1201,7 @@ export function defaultSettings(name: string, template: TenantSettings['activity
     requireOrderReceiving: false,
     autoUpdateCostOnPurchase: true,
     defaultMinStock: 5,
-    trackExpiryDates: false,
+    trackExpiryDates: true,
     valuationMethod: 'weighted_avg',
     customerCodePrefix: 'CUS',
     supplierCodePrefix: 'SUP',
@@ -1221,7 +1230,7 @@ export function defaultSettings(name: string, template: TenantSettings['activity
     hidePriceOnSale: false,
     showCostOnSale: false,
     preventBelowCost: false,
-    showDateOnSale: true,
+    showDateOnSale: false,
     showInvoiceNoOnSale: true,
     autoFillPaidAmount: true,
     allowCreditTopUpFromInvoice: false,
@@ -1237,7 +1246,7 @@ export function defaultSettings(name: string, template: TenantSettings['activity
     itemImageThumbSize: 32,
     productGridColumns: 3,
     showCurrencyConverterOnPay: false,
-    allowDuplicateLines: true,
+    allowDuplicateLines: false,
     warnLowStock: true,
     blockOutOfStock: false,
     expiryAlertMonths: 3,

@@ -71,6 +71,7 @@ export const UNIFIED_SCREEN_TITLES: Record<string, { ar: string; en: string }> =
   'ORV-058': { ar: 'العهد والمصروفات', en: 'Custody & Expenses' },
   'ORV-079': { ar: 'الموظفون', en: 'Employees' },
   'ORV-080': { ar: 'المستخدمون والصلاحيات', en: 'Users & Permissions' },
+  'ORV-081': { ar: 'الأدوار القياسية', en: 'Core Roles' },
   'ORV-082': { ar: 'المستخدمون والصلاحيات', en: 'Users & Permissions' },
   'ORV-087': { ar: 'المحاسبة', en: 'Accounting' },
   'ORV-089': { ar: 'قيد يدوي', en: 'Manual Entry' },
@@ -437,11 +438,65 @@ export function getModuleForScreen(code: string): MainMenuModuleDef {
   return ORVEX_MENU_MODULES.find((m) => m.screenCodes.includes(code)) || ORVEX_MENU_MODULES[0];
 }
 
+export const ADD_OR_VIEW_SCREENS = new Set<string>([
+  'ORV-013',
+  'ORV-023',
+  'ORV-026',
+  'ORV-034',
+  'ORV-037',
+  'ORV-043',
+  'ORV-068',
+  'ORV-089',
+]);
+
+export function canOpenScreen(
+  code: string,
+  canFn: (screenCode: string, action?: 'view' | 'add' | 'edit' | 'delete' | 'approve' | 'post' | 'void' | 'export') => boolean,
+): boolean {
+  if (ADD_OR_VIEW_SCREENS.has(code)) {
+    return canFn(code, 'add') || canFn(code, 'view');
+  }
+  return canFn(code, 'view');
+}
+
 export function getParentScreen(code: string): string {
   if (code === 'ORV-007') return 'ORV-007';
   const mod = getModuleForScreen(code);
   if (mod.defaultScreen !== code) return mod.defaultScreen;
   return 'ORV-007';
+}
+
+export function getPermittedParentScreen(
+  code: string,
+  canFn: (screenCode: string, action?: 'view' | 'add' | 'edit' | 'delete' | 'approve' | 'post' | 'void' | 'export') => boolean,
+): string | null {
+  if (code !== 'ORV-007') {
+    const mod = getModuleForScreen(code);
+    if (mod.defaultScreen !== code && canOpenScreen(mod.defaultScreen, canFn)) {
+      return mod.defaultScreen;
+    }
+    const sibling = mod.screenCodes.find((c) => c !== code && canOpenScreen(c, canFn));
+    if (sibling) return sibling;
+  }
+  if (code !== 'ORV-007' && canOpenScreen('ORV-007', canFn)) {
+    return 'ORV-007';
+  }
+  return getFirstPermittedScreen(canFn, code);
+}
+
+export function getFirstPermittedScreen(
+  canFn: (screenCode: string, action?: 'view' | 'add' | 'edit' | 'delete' | 'approve' | 'post' | 'void' | 'export') => boolean,
+  excludeCode?: string,
+): string | null {
+  for (const mod of ORVEX_MENU_MODULES) {
+    if (mod.defaultScreen !== excludeCode && canOpenScreen(mod.defaultScreen, canFn)) {
+      return mod.defaultScreen;
+    }
+    for (const c of mod.screenCodes) {
+      if (c !== excludeCode && canOpenScreen(c, canFn)) return c;
+    }
+  }
+  return null;
 }
 
 export function getScreenDisplayName(code: string, lang: 'ar' | 'en'): string {

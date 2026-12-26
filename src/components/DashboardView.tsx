@@ -30,6 +30,7 @@ import {
   PackagePlus,
   ReceiptText,
   RotateCcw,
+  Settings,
   ShieldAlert,
   ShieldCheck,
   ShoppingBag,
@@ -44,7 +45,7 @@ import {
 import { apiFetch } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
 import { currencySymbol, formatDateAr, formatInt, formatMoney, formatNotificationText, formatNum, labelKind } from '../lib/i18n';
-import { MENU_SECTIONS, ORVEX_MENU_MODULES, type MainMenuModuleDef } from '../lib/navContext';
+import { canOpenScreen, MENU_SECTIONS, ORVEX_MENU_MODULES, type MainMenuModuleDef } from '../lib/navContext';
 import { ROLE_CATALOG } from '../shared/catalog';
 import type { DashboardRoleLayout, DashboardSectionId, RoleKey } from '../shared/types';
 import {
@@ -80,6 +81,7 @@ const HOME_MODULE_IDS = [
   'company_activity',
   'employees',
   'targets',
+  'settings',
 ];
 
 const DEFAULT_ORDER: DashboardSectionId[] = [
@@ -136,6 +138,7 @@ const HOME_CARD_COPY: Record<string, { titleAr: string; descAr: string; titleEn:
   company_activity: { titleAr: 'حركة الشركة', descAr: 'سجل العمليات اليومية وسجل التدقيق', titleEn: 'Company Activity', descEn: 'Daily log & audit trail' },
   employees: { titleAr: 'الموظفون', descAr: 'قائمة الموظفين والمستخدمين والأهداف', titleEn: 'Employees', descEn: 'Employees, users & targets' },
   targets: { titleAr: 'الأهداف', descAr: 'أهداف المندوبين والعمولات', titleEn: 'Targets', descEn: 'Rep targets & commissions' },
+  settings: { titleAr: 'الإعدادات', descAr: 'المنشأة والضرائب والطباعة والمزامنة', titleEn: 'Settings', descEn: 'Org, tax, printing & sync' },
 };
 
 const MODULE_UNIQUE_ICON: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -153,6 +156,7 @@ const MODULE_UNIQUE_ICON: Record<string, React.ComponentType<{ className?: strin
   employees: Users,
   users_roles: ShieldCheck,
   company_activity: Activity,
+  settings: Settings,
 };
 
 function readJsonStorage<T>(key: string, fallback: T): T {
@@ -407,20 +411,18 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
     setAdminLayoutDraft((prev) => ({ ...prev, sectionOrder: next }));
   };
 
-  // Permitted Canonical Main Sections
+  // Permitted Canonical Main Sections (14 Balanced 2-Column Sections)
   const homeModules = useMemo(() => {
-    const isSolo = ctx.settings.operationMode === 'solo';
     const targetIds = rk === 'platform' ? ['settings'] : HOME_MODULE_IDS;
     return targetIds
-      .filter((id) => !(isSolo && id === 'users_roles'))
       .map((id) => ORVEX_MENU_MODULES.find((mod) => mod.id === id))
       .filter((mod): mod is MainMenuModuleDef => Boolean(mod))
-      .filter((mod) => mod.screenCodes.some((code) => ctx.can(code, 'view')))
+      .filter((mod) => mod.screenCodes.some((code) => canOpenScreen(code, ctx.can)))
       .map((mod) => {
-        const permittedSubItems = mod.subItems.filter((s) => ctx.can(s.code, 'view'));
-        const entryScreen = ctx.can(mod.defaultScreen, 'view')
+        const permittedSubItems = mod.subItems.filter((s) => canOpenScreen(s.code, ctx.can));
+        const entryScreen = canOpenScreen(mod.defaultScreen, ctx.can)
           ? mod.defaultScreen
-          : permittedSubItems[0]?.code || mod.screenCodes.find((c) => ctx.can(c, 'view')) || mod.defaultScreen;
+          : permittedSubItems[0]?.code || mod.screenCodes.find((c) => canOpenScreen(c, ctx.can)) || mod.defaultScreen;
         return { mod, entryScreen, permittedSubItems };
       });
   }, [rk, ctx]);
@@ -2150,13 +2152,15 @@ export function NotificationsCenterView({ ctx }: { ctx: AppCtx }) {
                   </div>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => ctx.go(n.screen || 'ORV-007')}
-                className={`${btnSecondary} min-h-[42px] px-3.5 text-[13px] shrink-0`}
-              >
-                عرض
-              </button>
+              {canOpenScreen(n.screen || 'ORV-007', ctx.can) && (
+                <button
+                  type="button"
+                  onClick={() => ctx.go(n.screen || 'ORV-007')}
+                  className={`${btnSecondary} min-h-[42px] px-3.5 text-[13px] shrink-0`}
+                >
+                  عرض
+                </button>
+              )}
             </div>
           );
         })}

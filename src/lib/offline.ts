@@ -54,6 +54,25 @@ export async function cacheGet<T = unknown>(key: string): Promise<T | null> {
   }
 }
 
+export function sortOutboxOldestFirst(items: OutboxItem[]): OutboxItem[] {
+  return [...items].sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+}
+
+export function extractOutboxCreatedRefs(item: OutboxItem): string[] {
+  const refs: string[] = [];
+  if (item.id) refs.push(item.id);
+  const p = (item.payload || {}) as Record<string, unknown>;
+  if (typeof p.id === 'string' && p.id.trim()) refs.push(p.id.trim());
+  if (typeof p.clientId === 'string' && p.clientId.trim()) refs.push(p.clientId.trim());
+  return refs;
+}
+
+export function extractOutboxDepRefs(item: OutboxItem): string[] {
+  const p = (item.payload || {}) as Record<string, unknown>;
+  const raw = [p.dependsOnOpId, p.id, p.partyId, p.origDocId, p.docId];
+  return raw.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim());
+}
+
 export async function listOutbox(tenantId?: string, userId?: string): Promise<OutboxItem[]> {
   try {
     const db = await openDB();
@@ -63,9 +82,10 @@ export async function listOutbox(tenantId?: string, userId?: string): Promise<Ou
       req.onsuccess = () => res((req.result as OutboxItem[]) || []);
       req.onerror = () => rej(req.error);
     });
-    const sorted = all.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const sorted = all.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
     return sorted.filter((x) => {
-      if (tenantId && x.tenantId !== tenantId) return false;
+      // Legacy queued items before multi-tenant stamping may lack tenantId/userId; preserve them instead of dropping.
+      if (tenantId && x.tenantId && x.tenantId !== tenantId) return false;
       if (userId && x.userId && x.userId !== userId) return false;
       return true;
     });
