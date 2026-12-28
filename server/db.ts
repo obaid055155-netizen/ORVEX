@@ -92,6 +92,8 @@ export function initSchema(): void {
       last_login_at TEXT,
       is_independent INTEGER NOT NULL DEFAULT 0,
       must_change_password INTEGER NOT NULL DEFAULT 0,
+      two_factor_secret TEXT DEFAULT '',
+      two_factor_enabled INTEGER NOT NULL DEFAULT 0,
       active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL
     );
@@ -971,6 +973,14 @@ export function runMigrations(): void {
         ensureColumn('users', 'job_preset', "TEXT DEFAULT ''");
       },
     },
+    {
+      version: 19,
+      name: 'add_users_2fa_columns',
+      run: () => {
+        ensureColumn('users', 'two_factor_secret', "TEXT DEFAULT ''");
+        ensureColumn('users', 'two_factor_enabled', 'INTEGER NOT NULL DEFAULT 0');
+      },
+    },
   ];
 
   for (const m of migrations) {
@@ -1387,18 +1397,6 @@ export function nextDocCode(tenantId: string, prefix: string): string {
   const next = current + 1;
   db.prepare('INSERT OR REPLACE INTO kv (id, tenant_id, val_json) VALUES (?, ?, ?)').run(key, tenantId, JSON.stringify({ n: next }));
   return `${prefix}-${String(next).padStart(4, '0')}`;
-}
-
-export function nextPartyCode(tenantId: string, prefix: string): string {
-  const clean = (prefix || 'CUS').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 8) || 'CUS';
-  const key = `party_seq:${tenantId}:${clean}`;
-  const row = db.prepare('SELECT val_json FROM kv WHERE id = ?').get(key) as { val_json: string } | undefined;
-  let next = (row ? Number(JSON.parse(row.val_json).n || 0) : 0) + 1;
-  while (db.prepare('SELECT id FROM parties WHERE tenant_id = ? AND code = ?').get(tenantId, `${clean}-${String(next).padStart(4, '0')}`)) {
-    next += 1;
-  }
-  db.prepare('INSERT OR REPLACE INTO kv (id, tenant_id, val_json) VALUES (?, ?, ?)').run(key, tenantId, JSON.stringify({ n: next }));
-  return `${clean}-${String(next).padStart(4, '0')}`;
 }
 
 export function writeAudit(

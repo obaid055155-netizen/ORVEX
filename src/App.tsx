@@ -27,6 +27,10 @@ import {
   syncPendingOutbox,
 } from './lib/api';
 import type { AccountingOverview, AppCtx, CustodySummaryRow, DashboardData, DocRow, ItemRow, OperationsBundle, PartyRow, TargetsBundle } from './lib/appTypes';
+import { getCustomersHubConfig } from './lib/customersHub';
+import { getCustodyHubConfig } from './lib/custodyHub';
+import { getEmployeesHubConfig } from './lib/employeesHub';
+import { getInventoryHubConfig } from './lib/inventoryHub';
 import { setDisplayPrefs, type Lang } from './lib/i18n';
 import {
   canOpenScreen,
@@ -258,7 +262,105 @@ export default function App() {
     [screen, screenParam],
   );
 
+  const topHistoryEntry = historyStack.length > 0 ? historyStack[historyStack.length - 1] : null;
+
+  const customersCfg = useMemo(() => getCustomersHubConfig(can), [can]);
+  const isCustomersHub = screen === customersCfg.hubEntryScreen && screenParam?.customersHub === '1' && customersCfg.hasHub;
+  const topIsCustomersHub =
+    topHistoryEntry?.screen === customersCfg.hubEntryScreen && topHistoryEntry?.param?.customersHub === '1';
+
+  const isReturnsHub = screen === 'ORV-021' && screenParam?.returnsHub === '1';
+  const hasBothReturnTypes = canOpenScreen('ORV-021', can) && canOpenScreen('ORV-039', can);
+  const isReturnsTypeScreen = (screen === 'ORV-021' && !isReturnsHub) || screen === 'ORV-039';
+  const shouldBackToReturnsHub = isReturnsTypeScreen && hasBothReturnTypes;
+
+  const isCustomersDirectEntry =
+    ['ORV-022', 'ORV-027', 'ORV-028', 'ORV-029'].includes(screen) &&
+    !isCustomersHub &&
+    (!topHistoryEntry || topHistoryEntry.screen === 'ORV-007');
+  const shouldBackToCustomersHub = customersCfg.hasHub && isCustomersDirectEntry;
+
+  const isSuppliersHub = screen === 'ORV-030' && screenParam?.suppliersHub === '1';
+  const hasBothSupplierTypes = canOpenScreen('ORV-030', can) && canOpenScreen('ORV-035', can);
+  const isSuppliersTypeScreen = (screen === 'ORV-030' && !isSuppliersHub) || screen === 'ORV-035';
+  const shouldBackToSuppliersHub = isSuppliersTypeScreen && hasBothSupplierTypes;
+
+  const custodyCfg = useMemo(
+    () => getCustodyHubConfig(can, settings, custodyList, user?.repId),
+    [can, settings, custodyList, user?.repId],
+  );
+  const isCustodyHub = screen === custodyCfg.hubEntryScreen && screenParam?.custodyHub === '1' && custodyCfg.hasHub;
+
+  const inventoryCfg = useMemo(
+    () => getInventoryHubConfig(can, settings, warehouses.length),
+    [can, settings, warehouses.length],
+  );
+  const isInventoryHub = screen === inventoryCfg.hubEntryScreen && screenParam?.inventoryHub === '1' && inventoryCfg.hasHub;
+
+  const employeesCfg = useMemo(() => getEmployeesHubConfig(can), [can]);
+  const isEmployeesHub = screen === employeesCfg.hubEntryScreen && screenParam?.employeesHub === '1' && employeesCfg.hasHub;
+
+  const isCustodyDirectEntry =
+    custodyCfg.allCodes.includes(screen) &&
+    !isCustodyHub &&
+    !topIsCustomersHub &&
+    (!topHistoryEntry || topHistoryEntry.screen === 'ORV-007');
+  const shouldBackToCustodyHub = custodyCfg.hasHub && isCustodyDirectEntry;
+
+  const isInventoryDirectEntry =
+    inventoryCfg.allCodes.includes(screen) &&
+    !isInventoryHub &&
+    (!topHistoryEntry || topHistoryEntry.screen === 'ORV-007');
+  const shouldBackToInventoryHub = inventoryCfg.hasHub && isInventoryDirectEntry;
+
+  const isEmployeesDirectEntry =
+    employeesCfg.allCodes.includes(screen) &&
+    !isEmployeesHub &&
+    (!topHistoryEntry || topHistoryEntry.screen === 'ORV-007');
+  const shouldBackToEmployeesHub = employeesCfg.hasHub && isEmployeesDirectEntry;
+
+  const topIsReturnsHub =
+    topHistoryEntry?.screen === 'ORV-021' && topHistoryEntry?.param?.returnsHub === '1';
+  const topIsSuppliersHub =
+    topHistoryEntry?.screen === 'ORV-030' && topHistoryEntry?.param?.suppliersHub === '1';
+  const topIsCustodyHub =
+    topHistoryEntry?.screen === custodyCfg.hubEntryScreen && topHistoryEntry?.param?.custodyHub === '1';
+  const topIsInventoryHub =
+    topHistoryEntry?.screen === inventoryCfg.hubEntryScreen && topHistoryEntry?.param?.inventoryHub === '1';
+  const topIsEmployeesHub =
+    topHistoryEntry?.screen === employeesCfg.hubEntryScreen && topHistoryEntry?.param?.employeesHub === '1';
+
+  const pendingModuleHub: { code: string; param: Record<string, string> } | null =
+    shouldBackToReturnsHub && !topIsReturnsHub
+      ? { code: 'ORV-021', param: { returnsHub: '1' } }
+      : shouldBackToCustomersHub && !topIsCustomersHub
+        ? { code: customersCfg.hubEntryScreen, param: { customersHub: '1' } }
+        : shouldBackToSuppliersHub && !topIsSuppliersHub
+          ? { code: 'ORV-030', param: { suppliersHub: '1' } }
+          : shouldBackToCustodyHub && !topIsCustodyHub
+            ? { code: custodyCfg.hubEntryScreen, param: { custodyHub: '1' } }
+            : shouldBackToInventoryHub && !topIsInventoryHub
+              ? { code: inventoryCfg.hubEntryScreen, param: { inventoryHub: '1' } }
+              : shouldBackToEmployeesHub && !topIsEmployeesHub
+                ? { code: employeesCfg.hubEntryScreen, param: { employeesHub: '1' } }
+                : null;
+
   const goBack = useCallback(() => {
+    if (pendingModuleHub) {
+      setScreen(pendingModuleHub.code);
+      setScreenParam(pendingModuleHub.param);
+      try {
+        window.history.replaceState(
+          { orvexScreen: pendingModuleHub.code, orvexParam: pendingModuleHub.param },
+          '',
+          `#${pendingModuleHub.code}`,
+        );
+      } catch {
+        // Ignore history restrictions in sandboxed environments
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
     if (historyStack.length > 0) {
       const prev = historyStack[historyStack.length - 1];
       setHistoryStack((s) => s.slice(0, -1));
@@ -283,12 +385,27 @@ export default function App() {
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
-  }, [historyStack, screen, can]);
+  }, [historyStack, screen, can, pendingModuleHub]);
 
   // Keep browser & Android hardware back button (WebView & Capacitor) synced inside the app
   useEffect(() => {
     if (!user) return;
     const handlePopState = () => {
+      if (pendingModuleHub) {
+        setScreen(pendingModuleHub.code);
+        setScreenParam(pendingModuleHub.param);
+        try {
+          window.history.pushState(
+            { orvexScreen: pendingModuleHub.code, orvexParam: pendingModuleHub.param },
+            '',
+            `#${pendingModuleHub.code}`,
+          );
+        } catch {
+          // Ignore history restrictions in sandboxed environments
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
       const nextHash = readScreenFromUrl();
       if (nextHash && nextHash !== screen) {
         const lastIdx = (() => {
@@ -318,7 +435,16 @@ export default function App() {
       }
     };
     const handleAndroidBack = (ev: Event) => {
-      if (historyStack.length > 0 || screen !== 'ORV-007') {
+      if (
+        shouldBackToReturnsHub ||
+        shouldBackToCustomersHub ||
+        shouldBackToSuppliersHub ||
+        shouldBackToCustodyHub ||
+        shouldBackToInventoryHub ||
+        shouldBackToEmployeesHub ||
+        historyStack.length > 0 ||
+        screen !== 'ORV-007'
+      ) {
         ev.preventDefault();
         goBack();
       }
@@ -346,7 +472,16 @@ export default function App() {
     let capBackHandle: { remove: () => void } | null = null;
     if (capApp?.addListener) {
       const maybe = capApp.addListener('backButton', () => {
-        if (historyStack.length > 0 || screen !== 'ORV-007') {
+        if (
+          shouldBackToReturnsHub ||
+          shouldBackToCustomersHub ||
+          shouldBackToSuppliersHub ||
+          shouldBackToCustodyHub ||
+          shouldBackToInventoryHub ||
+          shouldBackToEmployeesHub ||
+          historyStack.length > 0 ||
+          screen !== 'ORV-007'
+        ) {
           goBack();
         } else {
           capApp.exitApp?.();
@@ -367,7 +502,19 @@ export default function App() {
       document.removeEventListener('backbutton', handleAndroidBack);
       capBackHandle?.remove();
     };
-  }, [user, screen, historyStack, goBack]);
+  }, [
+    user,
+    screen,
+    historyStack,
+    goBack,
+    shouldBackToReturnsHub,
+    shouldBackToCustomersHub,
+    shouldBackToSuppliersHub,
+    shouldBackToCustodyHub,
+    shouldBackToInventoryHub,
+    shouldBackToEmployeesHub,
+    pendingModuleHub,
+  ]);
 
   const refreshInFlightRef = useRef<Promise<void> | null>(null);
   const lastAuthCheckRef = useRef<number>(0);
@@ -775,16 +922,61 @@ export default function App() {
     setAuthScreen('ORV-002');
   }, [user]);
 
-  const previousCode =
-    historyStack.length > 0
-      ? historyStack[historyStack.length - 1].screen
-      : getPermittedParentScreen(screen, can);
-  const canGoBack = historyStack.length > 0 || Boolean(previousCode && previousCode !== screen);
+  const previousCode = shouldBackToReturnsHub
+    ? 'ORV-021'
+    : shouldBackToCustomersHub
+      ? customersCfg.hubEntryScreen
+      : shouldBackToSuppliersHub
+        ? 'ORV-030'
+        : shouldBackToCustodyHub
+          ? custodyCfg.hubEntryScreen
+          : shouldBackToInventoryHub
+            ? inventoryCfg.hubEntryScreen
+            : shouldBackToEmployeesHub
+              ? employeesCfg.hubEntryScreen
+              : historyStack.length > 0
+                ? historyStack[historyStack.length - 1].screen
+                : getPermittedParentScreen(screen, can);
+  const canGoBack =
+    shouldBackToReturnsHub ||
+    shouldBackToCustomersHub ||
+    shouldBackToSuppliersHub ||
+    shouldBackToCustodyHub ||
+    shouldBackToInventoryHub ||
+    shouldBackToEmployeesHub ||
+    historyStack.length > 0 ||
+    Boolean(previousCode && previousCode !== screen);
 
   const navCtxValue = useMemo(() => {
     const activeModule = getModuleForScreen(screen);
     const prevCode = previousCode;
-    const prevTitle = prevCode ? getScreenDisplayName(prevCode, lang) : '';
+    const prevTitle = shouldBackToReturnsHub
+      ? lang === 'ar'
+        ? 'المرتجعات'
+        : 'Returns'
+      : shouldBackToCustomersHub
+          ? lang === 'ar'
+            ? 'العملاء'
+            : 'Customers'
+          : shouldBackToSuppliersHub
+            ? lang === 'ar'
+              ? 'الموردون'
+              : 'Suppliers'
+            : shouldBackToCustodyHub
+              ? lang === 'ar'
+                ? 'العهد والمصروفات'
+                : 'Custody & Expenses'
+              : shouldBackToInventoryHub
+                ? lang === 'ar'
+                  ? 'المخزون'
+                  : 'Inventory'
+                : shouldBackToEmployeesHub
+                  ? lang === 'ar'
+                    ? 'الموظفون'
+                    : 'Employees'
+                  : prevCode
+                    ? getScreenDisplayName(prevCode, lang)
+                    : '';
     return {
       screen,
       canGoBack,
@@ -795,7 +987,20 @@ export default function App() {
       goBack,
       go: navigateTo,
     };
-  }, [screen, canGoBack, previousCode, lang, goBack, navigateTo]);
+  }, [
+    screen,
+    canGoBack,
+    previousCode,
+    shouldBackToReturnsHub,
+    shouldBackToCustomersHub,
+    shouldBackToSuppliersHub,
+    shouldBackToCustodyHub,
+    shouldBackToInventoryHub,
+    shouldBackToEmployeesHub,
+    lang,
+    goBack,
+    navigateTo,
+  ]);
 
   if (booting) {
     return (
@@ -1012,7 +1217,7 @@ export default function App() {
       return <TargetsPerformanceViews ctx={ctx} />;
     }
 
-    if (['ORV-130', 'ORV-131', 'ORV-132', 'ORV-121', 'ORV-122', 'ORV-123', 'ORV-124', 'ORV-125'].includes(screen)) {
+    if (['ORV-130', 'ORV-131', 'ORV-132'].includes(screen)) {
       return <SalesPurchasesViews ctx={{ ...ctx, screen: 'ORV-012' }} />;
     }
     const num = Number(screen.replace('ORV-', ''));

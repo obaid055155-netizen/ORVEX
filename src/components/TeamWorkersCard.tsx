@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Eye, EyeOff, Pencil, Plus, ShieldAlert, Trash2, UserPlus, Users, Warehouse } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { AppCtx, OperationsBundle } from '../lib/appTypes';
@@ -173,7 +173,12 @@ function WarehouseScopePicker({
 
 export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
   const isOwner = ctx.user.roleKey === 'owner';
-  const [formOpen, setFormOpen] = useState(false);
+  const [formOpen, setFormOpen] = useState(() => ctx.screenParam?.action === 'add');
+  useEffect(() => {
+    if (ctx.screenParam?.action === 'add') {
+      setFormOpen(true);
+    }
+  }, [ctx.screenParam?.action]);
 
   // Add Worker form state
   const [name, setName] = useState('');

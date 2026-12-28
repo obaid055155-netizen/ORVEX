@@ -101,42 +101,6 @@
   transition: filter 0.18s ease;
 }
 
-/* Official Petrol-Turquoise Hero Card */
-.orvex-hero {
-  background: var(--hero);
-  color: var(--herotx);
-  border-radius: 20px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: var(--shadow-hero);
-  position: relative;
-  overflow: hidden;
-}
-
-.orvex-hero::before {
-  content: '';
-  position: absolute;
-  bottom: -52px;
-  right: -24px;
-  width: 210px;
-  height: 165px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(22, 140, 135, 0.30) 0%, rgba(18, 63, 67, 0.08) 62%, transparent 76%);
-  pointer-events: none;
-}
-
-.orvex-hero::after {
-  content: '';
-  position: absolute;
-  top: -58px;
-  left: -38px;
-  width: 185px;
-  height: 185px;
-  border-radius: 9999px;
-  background: var(--hero-glow);
-  filter: blur(2px);
-  pointer-events: none;
-}
-
 /* Interactive Turquoise / Petrol Gradient (Buttons & Active Tabs) */
 .orvex-pri-grad {
   background: var(--pri-grad);
@@ -156,15 +120,6 @@
   border: 1px solid var(--alert-bd);
   color: var(--alert-tx);
   border-radius: 14px;
-}
-
-/* Soft Banner Card */
-.orvex-banner-card {
-  background: var(--banner-bg);
-  border: 1px solid var(--banner-bd);
-  color: var(--banner-tx);
-  border-radius: 20px;
-  box-shadow: var(--sh);
 }
 
 /* Official Category Icon Tint */

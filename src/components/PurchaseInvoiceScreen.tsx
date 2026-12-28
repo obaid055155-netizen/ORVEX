@@ -33,7 +33,7 @@ import { useViewport } from '../lib/useViewport';
 import { buildInvoiceWhatsAppText } from '../lib/whatsapp';
 import { BarcodeScannerSheet } from './BarcodeScannerSheet';
 import { EntryScreenLayout } from './EntryScreenLayout';
-import { BottomSheet, EmptyState, btnEmerald, btnPrimary, btnSecondary, inputCls } from './UiPrimitives';
+import { BottomSheet, ConfirmSheet, EmptyState, btnEmerald, btnPrimary, btnSecondary, inputCls } from './UiPrimitives';
 import type { SalesDraftLine } from './SalesInvoiceScreen';
 
 interface PurchaseInvoiceScreenProps {
@@ -185,6 +185,7 @@ export function PurchaseInvoiceScreen({
   const [savingItem, setSavingItem] = useState(false);
   const [savedDoc, setSavedDoc] = useState<DocRow | null>(null);
   const [deletingDraftId, setDeletingDraftId] = useState<string | null>(null);
+  const [pendingDeleteDraft, setPendingDeleteDraft] = useState<{ id: string; code: string } | null>(null);
 
   // Ensure fresh new invoice starts on local device date (Saudi/device timezone)
   useEffect(() => {
@@ -1578,9 +1579,10 @@ export function PurchaseInvoiceScreen({
                   <button
                     type="button"
                     disabled={deletingDraftId === d.id}
-                    onClick={() => handleDeleteDraft(d.id)}
-                    className="w-8 h-8 rounded-[var(--r-sm)] border border-[var(--expense)]/40 bg-[var(--expense)]/10 text-[var(--expense)] flex items-center justify-center"
+                    onClick={() => setPendingDeleteDraft({ id: d.id, code: d.code })}
+                    className="w-8 h-8 rounded-[var(--r-sm)] border border-[var(--expense)]/40 bg-[var(--expense)]/10 text-[var(--expense)] flex items-center justify-center cursor-pointer"
                     aria-label="حذف"
+                    title="حذف المسودة"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -1589,6 +1591,22 @@ export function PurchaseInvoiceScreen({
             ))}
           </div>
         )}
+        <ConfirmSheet
+          open={Boolean(pendingDeleteDraft)}
+          title="تأكيد حذف مسودة الشراء"
+          message={`هل أنت متأكد من حذف مسودة فاتورة الشراء (${pendingDeleteDraft?.code || ''})؟ لن يؤثر الحذف على الأرصدة المحاسبية لأنها غير مرحلة.`}
+          confirmLabel="حذف المسودة"
+          cancelLabel="تراجع"
+          tone="danger"
+          busy={Boolean(pendingDeleteDraft && deletingDraftId === pendingDeleteDraft.id)}
+          onCancel={() => setPendingDeleteDraft(null)}
+          onConfirm={async () => {
+            if (!pendingDeleteDraft) return;
+            const id = pendingDeleteDraft.id;
+            setPendingDeleteDraft(null);
+            await handleDeleteDraft(id);
+          }}
+        />
       </BottomSheet>
 
       {/* ==================== REPRINT SHEET ==================== */}

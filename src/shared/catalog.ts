@@ -1,5 +1,4 @@
 import type {
-  GroupMeta,
   LegacyRoleKey,
   PermissionAction,
   PermissionCapabilityId,
@@ -73,13 +72,6 @@ export const ARAB_COUNTRIES: ArabCountryMeta[] = [
   { code: 'KM', nameAr: 'الاتحاد القمري', nameEn: 'Comoros', currency: 'KMF', defaultTaxEnabled: true, defaultTaxRate: 10, tz: 'Indian/Comoro' },
 ];
 
-export const ACTIVITY_RECOMMENDED_GROUPS: Record<'retail' | 'distribution' | 'services' | 'enterprise', string[]> = {
-  retail: ['g2', 'g3', 'g4', 'g5', 'g6', 'g7', 'g8', 'g10', 'g11', 'g14', 'g15', 'g17', 'g20', 'g22'],
-  distribution: ['g2', 'g3', 'g4', 'g5', 'g6', 'g7', 'g8', 'g9', 'g10', 'g11', 'g13', 'g14', 'g15', 'g16', 'g17', 'g22'],
-  services: ['g2', 'g3', 'g4', 'g10', 'g11', 'g13', 'g14', 'g15', 'g16', 'g17', 'g21', 'g22'],
-  enterprise: ['g2', 'g3', 'g4', 'g5', 'g6', 'g7', 'g8', 'g9', 'g10', 'g11', 'g12', 'g13', 'g14', 'g15', 'g16', 'g17', 'g19', 'g20', 'g21', 'g22'],
-};
-
 export const STANDARD_ACCOUNTS: Array<{ code: string; nameAr: string; nameEn: string; type: string }> = [
   { code: '1000', nameAr: 'الصندوق الرئيسي', nameEn: 'Main Cash', type: 'asset' },
   { code: '1005', nameAr: 'عهدة نقدية للمندوبين', nameEn: 'Rep Cash Custody', type: 'asset' },
@@ -103,30 +95,6 @@ export const STANDARD_ACCOUNTS: Array<{ code: string; nameAr: string; nameEn: st
   { code: '6100', nameAr: 'فروقات الجرد والتسويات والتلف', nameEn: 'Inventory Variance & Adjustments', type: 'expense' },
   { code: '6200', nameAr: 'مصروف الإهلاك', nameEn: 'Depreciation Expense', type: 'expense' },
   { code: '6300', nameAr: 'مصروف الرواتب والعمولات', nameEn: 'Payroll & Commissions', type: 'expense' },
-];
-
-export const SCREEN_GROUPS: GroupMeta[] = [
-  { id: 'g1', letter: 'أ', nameAr: 'الدخول والتأسيس', nameEn: 'Auth & Onboarding', descAr: 'تسجيل، تحقق، نوع حساب، إعداد' },
-  { id: 'g2', letter: 'ب', nameAr: 'الرئيسية والتنقل', nameEn: 'Home & Navigation', descAr: 'لوحات حسب الدور، قوائم، إشعارات، تقويم' },
-  { id: 'g3', letter: 'ج', nameAr: 'المبيعات', nameEn: 'Sales', descAr: 'فواتير، سداد، عروض أسعار، مرتجعات' },
-  { id: 'g4', letter: 'د', nameAr: 'العملاء', nameEn: 'Customers', descAr: 'ملفات، كشوف، تحصيل، حدود ائتمان' },
-  { id: 'g5', letter: 'هـ', nameAr: 'الموردون', nameEn: 'Suppliers', descAr: 'ملفات، كشوف، سداد، أعمار مستحقات' },
-  { id: 'g6', letter: 'و', nameAr: 'المشتريات', nameEn: 'Purchases', descAr: 'شراء، استلام، متوسط تكلفة، طلبات' },
-  { id: 'g7', letter: 'ز', nameAr: 'المخزون', nameEn: 'Inventory', descAr: 'أصناف، حركات، مخازن، باركود، تنبيهات' },
-  { id: 'g8', letter: 'ح', nameAr: 'الجرد', nameEn: 'Stocktake', descAr: 'محاضر، عد فعلي، فروقات، تسويات' },
-  { id: 'g9', letter: 'ط', nameAr: 'العهدة', nameEn: 'Custody', descAr: 'رصيد، تعزيز، مصروفات، تسليم، إقفال يومي' },
-  { id: 'g10', letter: 'ي', nameAr: 'المصروفات', nameEn: 'Expenses', descAr: 'سجل، بنود، مصادر إلزامية، تقارير' },
-  { id: 'g11', letter: 'ك', nameAr: 'الصندوق والبنوك', nameEn: 'Cash & Banks', descAr: 'حسابات، قبض/صرف، تحويل، تسوية بنكية' },
-  { id: 'g12', letter: 'ل', nameAr: 'حركة الشركة والتدقيق', nameEn: 'Audit & Activity', descAr: 'سجل العمليات الشامل وسجل التدقيق' },
-  { id: 'g13', letter: 'م', nameAr: 'الموظفون', nameEn: 'HR & Payroll', descAr: 'موظفون، مستخدمون، أدوار، حضور، رواتب' },
-  { id: 'g14', letter: 'ن', nameAr: 'المحاسبة العامة', nameEn: 'General Ledger', descAr: 'دليل حسابات، قيود، أستاذ، ميزان، قوائم' },
-  { id: 'g15', letter: 'س', nameAr: 'التقارير', nameEn: 'Reports', descAr: 'مركز التقارير التحليلية والتصدير' },
-  { id: 'g16', letter: 'ع', nameAr: 'الزيارات والأهداف', nameEn: 'Visits & Targets', descAr: 'خطط السير، اتجاهات، أهداف وعمولات' },
-  { id: 'g17', letter: 'ف', nameAr: 'الإعدادات والإدارة', nameEn: 'Settings & Admin', descAr: 'ضرائب، عملات، ترقيم، اشتراك، نسخ، مزامنة' },
-  { id: 'g19', letter: 'ق', nameAr: 'الأصول الثابتة', nameEn: 'Fixed Assets', descAr: 'أصول، إهلاك دوري، تخارج' },
-  { id: 'g20', letter: 'ر', nameAr: 'نقطة البيع POS', nameEn: 'POS & Shifts', descAr: 'بيع سريع، وردية صندوق، تقارير الورديات' },
-  { id: 'g21', letter: 'ش', nameAr: 'التكاملات والقنوات', nameEn: 'Integrations', descAr: 'مفاتيح API، مشاركة واتساب وبريد' },
-  { id: 'g22', letter: 'ت', nameAr: 'التنبيهات والنشر والاختبار', nameEn: 'Alerts, Deploy & QA', descAr: 'قواعد تنبيه، Android، مختبر اختبارات، حسابات' },
 ];
 
 const RAW_120 = `1|ORV-001|التأسيس — شاشة الترحيب|auth|نقطة الدخول الأولى: هوية أورفكس وزر البدء وتسجيل الدخول|شعار أورفكس؛ اسم المنصة؛ سطر تعريفي؛ رقم الإصدار؛ روابط الشروط والخصوصية|ابدأ؛ تسجيل الدخول|الجميع قبل الدخول
@@ -555,7 +523,6 @@ export const PERMISSION_MODULES: PermissionModuleGroup[] = [
 ];
 
 export const CORE_ROLE_KEYS: RoleKey[] = ['owner', 'supervisor', 'accountant', 'sales', 'stock', 'platform'];
-export const ASSIGNABLE_COMPANY_ROLE_KEYS: RoleKey[] = ['owner', 'supervisor', 'accountant', 'sales', 'stock'];
 
 export const OWNER_ONLY_SCREENS: string[] = [
   'ORV-079', 'ORV-080', 'ORV-081', 'ORV-082',

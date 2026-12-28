@@ -3,6 +3,7 @@ import {
   Activity,
   BarChart2,
   Briefcase,
+  ClipboardCheck,
   FileSearch,
   LayoutDashboard,
   Package,
@@ -54,6 +55,7 @@ export const UNIFIED_SCREEN_TITLES: Record<string, { ar: string; en: string }> =
   'ORV-012': { ar: 'فواتير البيع', en: 'Sales Invoices' },
   'ORV-013': { ar: 'فاتورة بيع جديدة', en: 'New Sale Invoice' },
   'ORV-019': { ar: 'عروض الأسعار', en: 'Quotations' },
+  'ORV-020': { ar: 'عروض الأسعار', en: 'Quotations' },
   'ORV-021': { ar: 'مرتجع المبيعات', en: 'Sales Returns' },
   'ORV-027': { ar: 'ديون العملاء', en: 'Customer Debts' },
   'ORV-035': { ar: 'ديون الموردين', en: 'Supplier Debts' },
@@ -195,8 +197,8 @@ export const ORVEX_MENU_MODULES: MainMenuModuleDef[] = [
     section: 'commercial',
     nameAr: 'العملاء',
     nameEn: 'Customers',
-    shortDescAr: 'العملاء وسندات القبض',
-    shortDescEn: 'Customers & Receipts',
+    shortDescAr: 'العملاء والديون',
+    shortDescEn: 'Customers & Debts',
     accentTone: 'teal',
     defaultScreen: 'ORV-022',
     screenCodes: ['ORV-022', 'ORV-023', 'ORV-024', 'ORV-025', 'ORV-026', 'ORV-027', 'ORV-028', 'ORV-029', 'ORV-012'],
@@ -217,8 +219,8 @@ export const ORVEX_MENU_MODULES: MainMenuModuleDef[] = [
     section: 'commercial',
     nameAr: 'الموردون',
     nameEn: 'Suppliers',
-    shortDescAr: 'الموردون وسندات الدفع',
-    shortDescEn: 'Suppliers & Payments',
+    shortDescAr: 'الموردون والديون',
+    shortDescEn: 'Suppliers & Debts',
     accentTone: 'gold',
     defaultScreen: 'ORV-030',
     screenCodes: ['ORV-030', 'ORV-031', 'ORV-032', 'ORV-033', 'ORV-034', 'ORV-035'],
@@ -238,19 +240,17 @@ export const ORVEX_MENU_MODULES: MainMenuModuleDef[] = [
     section: 'stock',
     nameAr: 'المخزون',
     nameEn: 'Inventory',
-    shortDescAr: 'المنتجات والجرد ونواقص المخزون',
-    shortDescEn: 'Products, Stocktake & Low Stock',
+    shortDescAr: 'المنتجات ونواقص المخزون والمستودعات',
+    shortDescEn: 'Products, Low Stock & Warehouses',
     accentTone: 'teal',
     defaultScreen: 'ORV-042',
     screenCodes: [
       'ORV-042', 'ORV-043', 'ORV-044', 'ORV-045', 'ORV-046', 'ORV-047',
       'ORV-048', 'ORV-049', 'ORV-050', 'ORV-051',
-      'ORV-052', 'ORV-053', 'ORV-054', 'ORV-055', 'ORV-056',
     ],
     subItems: [
       { code: 'ORV-042', labelAr: 'المنتجات', labelEn: 'Products', descAr: 'عرض المنتجات والكميات والأسعار' },
       { code: 'ORV-046', labelAr: 'المخازن والمستودعات', labelEn: 'Warehouses', descAr: 'المخازن الرئيسية والفرعية وأرصدتها' },
-      { code: 'ORV-052', labelAr: 'الجرد', labelEn: 'Stocktake', descAr: 'مطابقة كمية البرنامج مع الفعلية' },
       { code: 'ORV-048', labelAr: 'صرف وتحويل المخزون', labelEn: 'Stock Issue & Transfer', descAr: 'نقل وصرف وعزل الأصناف بين المستودعات' },
       { code: 'ORV-049', labelAr: 'نواقص المخزون', labelEn: 'Low Stock', descAr: 'الأصناف التي بلغت الحد الأدنى' },
       { code: 'ORV-047', labelAr: 'الباركود والملصقات', labelEn: 'Barcodes & Labels', descAr: 'مسح وتوليد وطباعة ملصقات الباركود' },
@@ -260,6 +260,26 @@ export const ORVEX_MENU_MODULES: MainMenuModuleDef[] = [
       { code: 'ORV-051', labelAr: 'تقييم المخزون', labelEn: 'Inventory Valuation', descAr: 'قيمة المخزون بالتكلفة المرجحة' },
     ],
     icon: Package,
+  },
+  {
+    id: 'stocktake',
+    order: 5.5,
+    section: 'stock',
+    nameAr: 'الجرد',
+    nameEn: 'Stocktake',
+    shortDescAr: 'مطابقة كمية البرنامج مع الفعلية',
+    shortDescEn: 'Physical count & variance review',
+    accentTone: 'teal',
+    defaultScreen: 'ORV-052',
+    screenCodes: ['ORV-052', 'ORV-053', 'ORV-054', 'ORV-055', 'ORV-056'],
+    subItems: [
+      { code: 'ORV-052', labelAr: 'الجرد', labelEn: 'Stocktake', descAr: 'مطابقة كمية البرنامج مع الفعلية' },
+      { code: 'ORV-053', labelAr: 'بدء جرد جديد', labelEn: 'Start Stocktake', descAr: 'إنشاء جرد فعلي وتحديد نطاقه' },
+      { code: 'ORV-054', labelAr: 'العد الفعلي', labelEn: 'Physical Count', descAr: 'إدخال الكمية الفعلية ومقارنتها برصيد النظام' },
+      { code: 'ORV-055', labelAr: 'الفروقات والأسباب', labelEn: 'Variances & Reasons', descAr: 'توثيق سبب كل فرق قبل رفع الاعتماد' },
+      { code: 'ORV-056', labelAr: 'اعتماد تسوية الجرد', labelEn: 'Approve Stocktake', descAr: 'اعتماد المحضر وتطبيق التسوية' },
+    ],
+    icon: ClipboardCheck,
   },
 
   // 3) المالية والرقابة
@@ -457,13 +477,6 @@ export function canOpenScreen(
     return canFn(code, 'add') || canFn(code, 'view');
   }
   return canFn(code, 'view');
-}
-
-export function getParentScreen(code: string): string {
-  if (code === 'ORV-007') return 'ORV-007';
-  const mod = getModuleForScreen(code);
-  if (mod.defaultScreen !== code) return mod.defaultScreen;
-  return 'ORV-007';
 }
 
 export function getPermittedParentScreen(

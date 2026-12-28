@@ -44,7 +44,6 @@ export function AuthViews({
   const [regEmail, setRegEmail] = useState('');
   const [regPhone, setRegPhone] = useState('');
   const [regPass, setRegPass] = useState('');
-  const [regAccountType, setRegAccountType] = useState<'independent' | 'company'>('independent');
   const [regTemplate, setRegTemplate] = useState<'retail' | 'distribution' | 'services' | 'enterprise'>('distribution');
   const [regCountry, setRegCountry] = useState('SA');
   const [regCurrency, setRegCurrency] = useState('SAR');
@@ -107,7 +106,6 @@ export function AuthViews({
           email: regEmail,
           phone: regPhone,
           password: regPass,
-          accountType: regAccountType,
           activityTemplate: regTemplate,
           country: regCountry,
           currency: regCurrency,
@@ -414,47 +412,16 @@ export function AuthViews({
               {authScreen === 'ORV-003' && (
                 <div className={`${cardCls} p-4`}>
                   <h2 className="text-[17px] font-extrabold mb-0.5">إنشاء حساب جديد</h2>
-                  <p className="text-[13px] font-medium text-[var(--mu)] mb-4">اختر طريقة عملك وعرّف اسم نشاطك وبيانات التواصل الأساسية.</p>
+                  <p className="text-[13px] font-medium text-[var(--mu)] mb-4">عرّف اسم نشاطك وبيانات التواصل الأساسية للبدء فوراً.</p>
                   {error && <div className="mb-3 p-2.5 rounded-[var(--r-control)] bg-[var(--error-soft)] border border-[var(--er)]/40 text-[var(--er)] text-[13px] font-semibold">{error}</div>}
                   <div className="space-y-3">
                     <div>
-                      <label className="block text-[12.5px] font-semibold mb-1.5">طبيعة النشاط</label>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setRegAccountType('independent')}
-                          className={`p-3 rounded-[var(--r-tile)] border text-start cursor-pointer transition-colors ${
-                            regAccountType === 'independent'
-                              ? 'border-[var(--pri)] bg-[var(--pri)]/10 text-[var(--tx)]'
-                              : 'border-[var(--bd)] bg-[var(--surface-2)]/60 text-[var(--mu)]'
-                          }`}
-                        >
-                          <div className="text-[13.5px] font-bold">أعمل بمفردي</div>
-                          <div className="text-[12px] font-medium opacity-85 mt-0.5 leading-snug">تاجر أو محل مستقل، بدون تعقيد فريق</div>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setRegAccountType('company')}
-                          className={`p-3 rounded-[var(--r-tile)] border text-start cursor-pointer transition-colors ${
-                            regAccountType === 'company'
-                              ? 'border-[var(--pri)] bg-[var(--pri)]/10 text-[var(--tx)]'
-                              : 'border-[var(--bd)] bg-[var(--surface-2)]/60 text-[var(--mu)]'
-                          }`}
-                        >
-                          <div className="text-[13.5px] font-bold">منشأة مع عمال</div>
-                          <div className="text-[12px] font-medium opacity-85 mt-0.5 leading-snug">تعدد مستخدمين وصلاحيات ومستودعات</div>
-                        </button>
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block text-[12.5px] font-semibold mb-1">
-                        {regAccountType === 'independent' ? 'اسم النشاط أو المتجر' : 'اسم المنشأة أو الشركة'}
-                      </label>
+                      <label className="block text-[12.5px] font-semibold mb-1">اسم النشاط أو المتجر</label>
                       <input
                         className={inputCls}
                         value={regName}
                         onChange={(e) => setRegName(e.target.value)}
-                        placeholder={regAccountType === 'independent' ? 'مثال: متجر النور' : 'مثال: شركة الآفاق التجارية'}
+                        placeholder="مثال: متجر النور"
                       />
                     </div>
                     <div className="grid grid-cols-1 gap-3">

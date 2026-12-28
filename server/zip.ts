@@ -138,7 +138,6 @@ export function buildOrvexProjectZip(rootDir: string): Buffer {
   const rootFiles = [
     'package.json',
     'package-lock.json',
-    'bun.lock',
     '.env.example',
     'tsconfig.json',
     'vite.config.ts',

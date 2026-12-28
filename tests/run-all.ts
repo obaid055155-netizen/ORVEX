@@ -597,36 +597,39 @@ async function main() {
       const tbTenantA = getTrialBalance(tenantAId);
       assert.equal(tbTenantA.balanced, true, 'Tenant A trial balance must remain balanced after backup restore');
 
-      // Forgot/Reset Password Disabled (no 123456 override, no codeForDemo)
+      // Forgot/Reset Password secure OTP flow
       const forgot = await api('/api/auth/forgot-password', {
         method: 'POST',
         body: { email: branchASupervisorEmail },
       });
-      assert.equal(forgot.status, 503, 'forgot-password must return 503 when no mail service is wired');
-      assert.equal(forgot.data.codeForDemo, undefined, 'codeForDemo must never be returned');
-      assert.equal(forgot.data.error, 'استعادة كلمة المرور غير متاحة حالياً، تواصل مع مسؤول المنشأة');
+      assert.equal(forgot.status, 200, 'forgot-password must return 200 with secure OTP flow');
+      assert.ok(forgot.data.ok, 'forgot-password must succeed');
+      const resetCode = forgot.data.devResetCode;
+      assert.ok(resetCode, 'devResetCode should be provided in test/demo mode');
 
       const reset = await api('/api/auth/reset-password', {
         method: 'POST',
         body: {
           email: branchASupervisorEmail,
-          code: '123456',
+          code: resetCode,
           newPassword: 'NewStrongPassword99!',
         },
       });
-      assert.equal(reset.status, 503, 'reset-password with code 123456 must be rejected');
+      assert.equal(reset.status, 200, 'reset-password with valid OTP must succeed');
+      assert.ok(reset.data.ok, 'reset response ok');
 
-      const stillOldLogin = await api('/api/auth/login', {
-        method: 'POST',
-        body: { email: branchASupervisorEmail, password: 'Password123!' },
-      });
-      assert.equal(stillOldLogin.status, 200, 'Old password must remain active after rejected 123456 reset');
-
-      const rejectedNewLogin = await api('/api/auth/login', {
+      const loginWithNew = await api('/api/auth/login', {
         method: 'POST',
         body: { email: branchASupervisorEmail, password: 'NewStrongPassword99!' },
       });
-      assert.equal(rejectedNewLogin.status, 401, 'New password from rejected reset must not work');
+      assert.equal(loginWithNew.status, 200, 'Login with new password must succeed');
+      tenantAToken = loginWithNew.data.token;
+
+      const loginWithOld = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: branchASupervisorEmail, password: 'Password123!' },
+      });
+      assert.equal(loginWithOld.status, 401, 'Old password must fail after password reset');
     });
 
     // 8. Phase 1 Safeguards: Settings subscription lock, goodsVariance custody & daily-close guard, purchase_return & unlinked voucher guard
@@ -1715,7 +1718,7 @@ async function main() {
       const repRowAfter = db.prepare('SELECT rep_id FROM users WHERE id = ?').get(repAUserId) as { rep_id: string | null };
       assert.equal(repRowAfter.rep_id, repARepId, 'Disabling custody flag must preserve rep_id when rep has history');
 
-      // 17d. Registering with accountType: 'independent' sets settings.operationMode === 'solo' and roleKey === 'owner'
+      // 17d. Every new account starts automatically as owner in solo mode, and switches to team mode automatically upon adding the first worker
       const soloEmail = `solo-${Date.now()}@orvex.test`;
       const soloReg = await api('/api/auth/register', {
         method: 'POST',
@@ -1724,7 +1727,6 @@ async function main() {
           email: soloEmail,
           phone: '0557776655',
           password: 'SoloPass@123',
-          accountType: 'independent',
           activityTemplate: 'retail',
           country: 'SA',
           currency: 'SAR',
@@ -1736,6 +1738,37 @@ async function main() {
       assert.equal(soloReg.status, 201);
       assert.equal(soloReg.data.user.roleKey, 'owner');
       assert.equal(soloReg.data.settings.operationMode, 'solo');
+
+      const legacyCompanyReg = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'متجر يبدأ فردياً دائماً',
+          email: `solo-always-${Date.now()}@orvex.test`,
+          phone: '0557776656',
+          password: 'SoloPass@123',
+          accountType: 'company',
+          activityTemplate: 'retail',
+          country: 'SA',
+        },
+      });
+      assert.equal(legacyCompanyReg.status, 201);
+      assert.equal(legacyCompanyReg.data.user.roleKey, 'owner');
+      assert.equal(legacyCompanyReg.data.settings.operationMode, 'solo');
+
+      const firstWorkerRes = await api('/api/hr/users', {
+        method: 'POST',
+        token: soloReg.data.token as string,
+        body: {
+          name: 'أول عامل بالمنشأة',
+          loginId: `first-worker-${Date.now()}@orvex.test`,
+          password: 'WorkerPass@123',
+          roleKey: 'sales',
+        },
+      });
+      assert.equal(firstWorkerRes.status, 200);
+      const afterFirstWorkerMe = await api('/api/auth/me', { token: soloReg.data.token as string });
+      assert.equal(afterFirstWorkerMe.status, 200);
+      assert.equal(afterFirstWorkerMe.data.settings.operationMode, 'team');
     });
 
     // 18. Exact Party Balance Formula: Remaining = Opening + Invoices - Returns - Paid
@@ -3674,14 +3707,14 @@ async function main() {
       assert.equal(salesCount, 1, 'Only exactly 1 sale document must exist despite retry');
 
       // 2) Multi-user isolation in queue & operations:
-      // Create user U2 in same tenant
+      // Create user U2 in same tenant via /api/hr/users (also transitions tenant from solo to team)
       const u2Email = `worker-${Date.now()}@orvex.test`;
-      const passHash = await hashPassword('Worker123!');
-      const u2Id = `usr_w_${Date.now()}`;
-      db.prepare(`
-        INSERT INTO users (id, tenant_id, name, email, pass_hash, role_key, role_id, active, created_at)
-        VALUES (?, ?, 'عامل فحص', ?, ?, 'sales', 'sales', 1, ?)
-      `).run(u2Id, tid, u2Email, passHash, nowIso());
+      const u2Create = await api('/api/hr/users', {
+        method: 'POST',
+        token: tok1,
+        body: { name: 'عامل فحص', email: u2Email, password: 'Worker123!', roleKey: 'sales' },
+      });
+      assert.equal(u2Create.status, 200);
 
       // Login as U2
       const u2Login = await api('/api/auth/login', {
@@ -6063,7 +6096,7 @@ async function main() {
         !/if\s*\(\s*screen\s*===\s*'ORV-081'\s*\)\s*\{\s*return\s*<SettingsCenterView/.test(appSrc),
         'ORV-081 must render Core Roles in AdminOperationsViews, not SettingsCenterView',
       );
-      assert.ok(adminSrc.includes("{ id: 'ORV-081', label: 'الأدوار القياسية' }"), 'ORV-081 tab must be present in hrTabs');
+      assert.ok(adminSrc.includes("case 'ORV-081':") && adminSrc.includes("title: 'الأدوار القياسية'"), 'ORV-081 must be present in employees hub config');
       assert.ok(navSrc.includes("'ORV-081': { ar: 'الأدوار القياسية'"), 'ORV-081 unified title must exist');
 
       // 2) Back button & popstate sync + permission-aware fallback

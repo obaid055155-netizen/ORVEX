@@ -5,6 +5,8 @@ import {
   CalendarClock,
   Camera,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   CreditCard,
   Edit3,
@@ -53,7 +55,6 @@ import {
   inputCls,
   listGroupCls,
 } from './UiPrimitives';
-import { ModuleInternalNav } from './ModuleInternalNav';
 
 import { SalesInvoiceScreen, type SalesDraftLine } from './SalesInvoiceScreen';
 import { PurchaseInvoiceScreen } from './PurchaseInvoiceScreen';
@@ -107,9 +108,7 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
   const [origDocId, setOrigDocId] = useDraftState(ctx, 'return_orig_doc_id', '');
   const [returnReason, setReturnReason] = useDraftState(ctx, 'return_reason', '');
   const [returnCreateOpen, setReturnCreateOpen] = useState(false);
-  const [returnCreatorKind, setReturnCreatorKind] = useState<'sale_return' | 'purchase_return'>('sale_return');
   const [retSearch, setRetSearch] = useDraftState(ctx, 'returns_search', '');
-  const [retTypeFilter, setRetTypeFilter] = useDraftState<'all' | 'sale_return' | 'purchase_return'>(ctx, 'returns_type_filter', 'all');
   const [quoteExpiresAt, setQuoteExpiresAt] = useDraftState(
     ctx,
     'quote_expires_at',
@@ -196,11 +195,18 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
     }
   }, [sc, ctx.screenParam?.quoteId, ctx.docs, setOrigDocId, setEditingDraftId, setPartyId, setMemo, setLines, ctx]);
 
+  const retHubFlag = ctx.screenParam?.returnsHub === '1' ? 'hub' : '';
+  useEffect(() => {
+    if (sc === 'ORV-021' || sc === 'ORV-039') {
+      setRetSearch('');
+    }
+  }, [sc, retHubFlag, setRetSearch]);
+
   // Prefill return modal in ORV-021 / ORV-039 via screenParam.returnDocId
   useEffect(() => {
     const retId = ctx.screenParam?.returnDocId;
     if ((sc === 'ORV-021' || sc === 'ORV-039') && retId) {
-      const isPurRet = sc === 'ORV-039';
+      const isPurRet = sc === 'ORV-039' || (!ctx.can('ORV-021', 'view') && ctx.can('ORV-039', 'view'));
       const inv = ctx.docs.find((d) =>
         d.id === retId &&
         d.status === 'posted' &&
@@ -212,7 +218,6 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
           const invDisc = Number(inv.discount_amount || 0);
           const grossBeforeDisc = Number(inv.sub_total || 0) + invDisc;
           const netFactor = invDisc > 0 && grossBeforeDisc > 0 ? Number(inv.sub_total || 0) / grossBeforeDisc : 1;
-          setReturnCreatorKind(isPurRet ? 'purchase_return' : 'sale_return');
           setOrigDocId(inv.id);
           setPartyId(inv.party_id || '');
           setLines(
@@ -1804,7 +1809,6 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                 type="button"
                 onClick={() => {
                   setDocMoreOpen(false);
-                  setReturnCreatorKind('sale_return');
                   setOrigDocId(doc.id);
                   setPartyId(doc.party_id || '');
                   setLines(docLines.map((l) => ({ ...l, discount: l.discount || 0, condition: 'good' })));
@@ -2009,9 +2013,25 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">إضافة صنف</label>
+                <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">بحث وإضافة صنف</label>
+                <input
+                  type="text"
+                  placeholder="ابحث بالاسم أو الباركود..."
+                  onChange={(e) => {
+                    const q = e.target.value.trim().toLowerCase();
+                    if (!q) return;
+                    const found = ctx.items.find(
+                      (it) => (it.name || '').toLowerCase().includes(q) || (it.barcode || '').toLowerCase().includes(q)
+                    );
+                    if (found) {
+                      addItemToLines(found.id, isOrder);
+                      e.target.value = '';
+                    }
+                  }}
+                  className={`${inputCls} mb-1.5`}
+                />
                 <select value="" onChange={(e) => e.target.value && addItemToLines(e.target.value, isOrder)} className={inputCls}>
-                  <option value="">+ اختر صنفاً</option>
+                  <option value="">+ اختر صنفاً من القائمة</option>
                   {ctx.items.map((it) => (
                     <option key={it.id} value={it.id}>{it.name}</option>
                   ))}
@@ -2056,18 +2076,78 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
     );
   }
 
-  // ==================== ORV-021 / ORV-039 INTEGRATED RETURNS HUB ====================
+  // ==================== ORV-021 / ORV-039 RETURNS HUB & TYPE PAGES ====================
   if (sc === 'ORV-021' || sc === 'ORV-039') {
-    const isPurRetScreen = sc === 'ORV-039';
+    const canSalesRet = ctx.can('ORV-021', 'view');
+    const canPurRet = ctx.can('ORV-039', 'view');
+    const isReturnsHub = ctx.screenParam?.returnsHub === '1' && canSalesRet && canPurRet;
+
     const allReturns = ctx.docs.filter((d) => d.kind === 'sale_return' || d.kind === 'purchase_return');
     const saleReturns = allReturns.filter((d) => d.kind === 'sale_return');
     const purReturns = allReturns.filter((d) => d.kind === 'purchase_return');
     const saleRetTotal = saleReturns.filter((d) => d.status === 'posted').reduce((s, d) => s + Number(d.total || 0), 0);
     const purRetTotal = purReturns.filter((d) => d.status === 'posted').reduce((s, d) => s + Number(d.total || 0), 0);
 
-    const activeFilter = isPurRetScreen ? 'purchase_return' : retTypeFilter;
-    const filteredReturns = allReturns
-      .filter((d) => (activeFilter === 'all' ? true : d.kind === activeFilter))
+    const DirChevron = ctx.lang === 'ar' ? ChevronLeft : ChevronRight;
+
+    if (isReturnsHub) {
+      return (
+        <div className="flex flex-col gap-3 pt-1" data-testid="returns-hub-view">
+          <button
+            type="button"
+            data-testid="returns-hub-sales-btn"
+            onClick={() => ctx.go('ORV-021')}
+            className={`${cardCls} w-full px-4 py-5 flex items-center justify-between gap-3.5 text-start cursor-pointer select-none active:scale-[0.99] active:border-[var(--pri)] hover:border-[var(--pri)]/45 transition-all`}
+          >
+            <div className="flex items-center gap-3.5 min-w-0 flex-1">
+              <span className="w-12 h-12 rounded-2xl bg-[var(--error-soft)] border border-[var(--error-bd)] text-[var(--er)] inline-flex items-center justify-center shrink-0">
+                <RotateCcw className="w-6 h-6" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="text-[16.5px] font-extrabold text-[var(--tx)] leading-snug truncate">
+                  مرتجع المبيعات
+                </div>
+                <div className="text-[13px] font-bold text-[var(--mu)] tabular-nums amt mt-0.5 truncate">
+                  {saleReturns.length} مرتجع · {formatMoney(saleRetTotal, curr, ctx.lang)}
+                </div>
+              </div>
+            </div>
+            <DirChevron className="w-5 h-5 text-[var(--mu)] shrink-0" />
+          </button>
+
+          <button
+            type="button"
+            data-testid="returns-hub-purchases-btn"
+            onClick={() => ctx.go('ORV-039')}
+            className={`${cardCls} w-full px-4 py-5 flex items-center justify-between gap-3.5 text-start cursor-pointer select-none active:scale-[0.99] active:border-[var(--pri)] hover:border-[var(--pri)]/45 transition-all`}
+          >
+            <div className="flex items-center gap-3.5 min-w-0 flex-1">
+              <span className="w-12 h-12 rounded-2xl bg-[var(--warning-soft)] border border-[var(--wa)]/30 text-[var(--wa)] inline-flex items-center justify-center shrink-0">
+                <RotateCcw className="w-6 h-6" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="text-[16.5px] font-extrabold text-[var(--tx)] leading-snug truncate">
+                  مرتجع المشتريات
+                </div>
+                <div className="text-[13px] font-bold text-[var(--mu)] tabular-nums amt mt-0.5 truncate">
+                  {purReturns.length} مرتجع · {formatMoney(purRetTotal, curr, ctx.lang)}
+                </div>
+              </div>
+            </div>
+            <DirChevron className="w-5 h-5 text-[var(--mu)] shrink-0" />
+          </button>
+        </div>
+      );
+    }
+
+    const isPurRetScreen = sc === 'ORV-039' || (!canSalesRet && canPurRet);
+    const pageReturnKind: 'sale_return' | 'purchase_return' = isPurRetScreen ? 'purchase_return' : 'sale_return';
+    const typeScreenCode = isPurRetScreen ? 'ORV-039' : 'ORV-021';
+    const typeTitle = isPurRetScreen ? 'مرتجع المشتريات' : 'مرتجع المبيعات';
+    const typeReturns = isPurRetScreen ? purReturns : saleReturns;
+    const typeRetTotal = isPurRetScreen ? purRetTotal : saleRetTotal;
+
+    const filteredReturns = typeReturns
       .filter((d) => {
         const q = retSearch.trim().toLowerCase();
         if (!q) return true;
@@ -2079,14 +2159,11 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
       })
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
-    const activeCreatorKind = returnCreatorKind;
-    const creatorIsPur = activeCreatorKind === 'purchase_return';
     const eligDocs = ctx.docs.filter(
-      (d) => (creatorIsPur ? d.kind === 'purchase' : d.kind === 'sale' || d.kind === 'pos') && d.status === 'posted',
+      (d) => (isPurRetScreen ? d.kind === 'purchase' : d.kind === 'sale' || d.kind === 'pos') && d.status === 'posted',
     );
 
-    const openReturnCreator = (kind: 'sale_return' | 'purchase_return') => {
-      setReturnCreatorKind(kind);
+    const openReturnCreator = () => {
       setOrigDocId('');
       setLines([]);
       setReturnReason('');
@@ -2095,73 +2172,25 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
     };
 
     return (
-      <div className="space-y-3" data-testid="returns-module-view">
-        <ScreenHeader
-          code={sc}
-          lang={ctx.lang}
-          title={isPurRetScreen ? 'مرتجعات المشتريات' : 'المرتجعات'}
-          subtitle={
-            isPurRetScreen
-              ? `${purReturns.length} مرتجع مشتريات · ${formatMoney(purRetTotal, curr, ctx.lang)}`
-              : `${allReturns.length} مرتجع · مبيعات: ${formatMoney(saleRetTotal, curr, ctx.lang)}`
-          }
-          actions={
-            <div className="flex items-center gap-1.5">
-              {ctx.can(isPurRetScreen ? 'ORV-039' : 'ORV-021', 'add') && (
-                <button
-                  type="button"
-                  data-testid="new-return-btn"
-                  onClick={() => openReturnCreator(isPurRetScreen ? 'purchase_return' : 'sale_return')}
-                  className={btnPrimary}
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>تسجيل مرتجع</span>
-                </button>
-              )}
-            </div>
-          }
-        />
-
-        <ModuleInternalNav
-          ctx={ctx}
-          moduleId="returns"
-          activeScreen={sc}
-          mode="inline"
-          metaByCode={{
-            'ORV-021': `${saleReturns.length} مرتجع`,
-            'ORV-039': `${purReturns.length} مرتجع`,
-          }}
-        />
-
-        {/* Quick Summary KPI Strip */}
-        <div className={`${cardCls} px-3.5 py-3 grid grid-cols-3 gap-2 text-center`}>
-          <div className="min-w-0">
-            <div className="text-[12.5px] font-semibold text-[var(--mu)]">إجمالي المرتجعات</div>
-            <div className="text-[16px] font-extrabold tabular-nums text-[var(--tx)] mt-0.5">{allReturns.length}</div>
+      <div className="flex-1 min-h-0 flex flex-col gap-2.5" data-testid="returns-module-view">
+        {/* Top Fixed Header: Type Title, Single-Line Count & Total, and Type Search */}
+        <div className="shrink-0 space-y-2.5">
+          <div className="px-0.5">
+            <h1 className="text-[18px] font-extrabold text-[var(--tx)] leading-tight truncate">
+              {typeTitle}
+            </h1>
+            <p className="text-[13px] font-semibold text-[var(--mu)] tabular-nums amt mt-0.5 truncate">
+              {typeReturns.length} مرتجع · {formatMoney(typeRetTotal, curr, ctx.lang)}
+            </p>
           </div>
-          <div className="min-w-0 border-x border-[var(--bd)] px-1">
-            <div className="text-[12.5px] font-semibold text-[var(--mu)]">مرتجع المبيعات</div>
-            <div className="text-[14.5px] font-extrabold tabular-nums text-[var(--er)] mt-0.5 truncate amt">
-              {formatMoney(saleRetTotal, curr, ctx.lang)}
-            </div>
-          </div>
-          <div className="min-w-0">
-            <div className="text-[12.5px] font-semibold text-[var(--mu)]">مرتجع المشتريات</div>
-            <div className="text-[14.5px] font-extrabold tabular-nums text-[var(--wa)] mt-0.5 truncate amt">
-              {formatMoney(purRetTotal, curr, ctx.lang)}
-            </div>
-          </div>
-        </div>
 
-        {/* Search & Filter Toolbar */}
-        <div className={`${cardCls} p-2.5 flex flex-col gap-2`}>
-          <div className="relative flex-1 min-w-0">
+          <div className="relative">
             <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
             <input
               value={retSearch}
               onChange={(e) => setRetSearch(e.target.value)}
-              placeholder="بحث برقم المرتجع أو العميل أو المورد..."
-              className={`${inputCls} min-h-[40px] py-1.5 ps-9 pe-9 text-[13px]`}
+              placeholder={isPurRetScreen ? 'بحث برقم المرتجع أو اسم المورد...' : 'بحث برقم المرتجع أو اسم العميل...'}
+              className={`${inputCls} min-h-[42px] py-2 ps-9 pe-9 text-[13.5px] bg-[var(--card)]`}
             />
             {retSearch && (
               <button
@@ -2174,58 +2203,29 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
               </button>
             )}
           </div>
-
-          {!isPurRetScreen && (
-            <div className="grid grid-cols-3 gap-1.5">
-              {[
-                { k: 'all' as const, l: `الكل (${allReturns.length})` },
-                { k: 'sale_return' as const, l: `مبيعات (${saleReturns.length})` },
-                { k: 'purchase_return' as const, l: `مشتريات (${purReturns.length})` },
-              ].map((st) => (
-                <button
-                  key={st.k}
-                  type="button"
-                  onClick={() => setRetTypeFilter(st.k)}
-                  className={`min-h-[36px] px-1.5 rounded-xl text-[12px] font-bold cursor-pointer transition-colors whitespace-nowrap truncate ${
-                    retTypeFilter === st.k
-                      ? 'orvex-pri-grad text-[var(--onpri)] font-extrabold shadow-[var(--shadow-sm)]'
-                      : 'bg-[var(--surface-2)] text-[var(--text-muted)] hover:text-[var(--text)] border border-[var(--bd)]/60'
-                  }`}
-                >
-                  {st.l}
-                </button>
-              ))}
-            </div>
-          )}
         </div>
 
-        {/* Returns List */}
-        {filteredReturns.length === 0 ? (
-          <EmptyState
-            text={
-              isPurRetScreen
-                ? 'لا توجد مرتجعات مشتريات مسجلة بعد.'
-                : 'لا توجد مرتجعات مسجلة بعد. اضغط «تسجيل مرتجع» لإضافة مرتجع مرتبط بفاتورة.'
-            }
-          />
-        ) : (
-          <div className={listGroupCls}>
-            {filteredReturns.map((d) => {
-              const isPur = d.kind === 'purchase_return';
-              return (
+        {/* Independent Scrollable Returns List */}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain pe-0.5">
+          {filteredReturns.length === 0 ? (
+            <EmptyState
+              text={
+                isPurRetScreen
+                  ? 'لا توجد مرتجعات مشتريات مسجلة بعد.'
+                  : 'لا توجد مرتجعات مبيعات مسجلة بعد.'
+              }
+            />
+          ) : (
+            <div className={listGroupCls}>
+              {filteredReturns.map((d) => (
                 <div
                   key={d.id}
                   onClick={() => ctx.go('ORV-016', { docId: d.id })}
                   className="px-3.5 py-3 flex items-center justify-between gap-2.5 cursor-pointer hover:bg-[var(--surface-2)]/35 active:bg-[var(--surface-2)]/70 transition-colors"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="font-bold text-[15px] text-[var(--tx)] leading-snug truncate">
-                        {d.party_name || (isPur ? 'مورد نقدي' : 'بدون عميل')}
-                      </span>
-                      <span className={`text-[12px] font-bold shrink-0 ${isPur ? 'text-[var(--wa)]' : 'text-[var(--er)]'}`}>
-                        · {isPur ? 'مرتجع شراء' : 'مرتجع بيع'}
-                      </span>
+                    <div className="font-bold text-[15px] text-[var(--tx)] leading-snug truncate">
+                      {d.party_name || (isPurRetScreen ? 'مورد نقدي' : 'بدون عميل')}
                     </div>
                     <div className="text-[12.5px] font-medium text-[var(--mu)] tabular-nums mt-0.5 truncate">
                       {d.code} · {formatDateAr(d.date, ctx.lang)}
@@ -2270,16 +2270,31 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                     </button>
                   </div>
                 </div>
-              );
-            })}
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Fixed Create Return Button Right Above Bottom Bar */}
+        {ctx.can(typeScreenCode, 'add') && (
+          <div className="shrink-0 pt-1">
+            <button
+              type="button"
+              data-testid="new-return-btn"
+              onClick={openReturnCreator}
+              className={`${btnPrimary} w-full min-h-[48px] text-[14.5px] font-extrabold shadow-[var(--shadow-md)]`}
+            >
+              <Plus className="w-4 h-4" />
+              <span>تسجيل مرتجع</span>
+            </button>
           </div>
         )}
 
-        {/* Integrated Return Creator BottomSheet */}
+        {/* Integrated Return Creator BottomSheet (Locked to Current Page Type) */}
         <BottomSheet
           open={returnCreateOpen}
           onClose={() => setReturnCreateOpen(false)}
-          title="تسجيل مرتجع جديد"
+          title={isPurRetScreen ? 'تسجيل مرتجع مشتريات' : 'تسجيل مرتجع مبيعات'}
           subtitle="مرتبط بالفاتورة الأصلية مع تسوية المخزون والحسابات"
           wide
           footer={
@@ -2290,7 +2305,7 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
               <button
                 type="button"
                 disabled={submitting}
-                onClick={() => submitDoc(activeCreatorKind)}
+                onClick={() => submitDoc(pageReturnKind)}
                 className={`${btnPrimary} flex-1`}
               >
                 اعتماد المرتجع ({formatMoney(totals.total, curr, ctx.lang)})
@@ -2299,39 +2314,9 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
           }
         >
           <div className="space-y-3">
-            {/* Switch between Sales Return and Purchase Return */}
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[var(--surface-2)] border border-[var(--bd)]">
-              <button
-                type="button"
-                onClick={() => {
-                  setReturnCreatorKind('sale_return');
-                  setOrigDocId('');
-                  setLines([]);
-                }}
-                className={`min-h-[38px] rounded-lg text-[12.5px] font-bold cursor-pointer transition-all ${
-                  !creatorIsPur ? 'bg-[var(--pri)] text-white shadow-xs font-extrabold' : 'text-[var(--mu)]'
-                }`}
-              >
-                مرتجع مبيعات
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setReturnCreatorKind('purchase_return');
-                  setOrigDocId('');
-                  setLines([]);
-                }}
-                className={`min-h-[38px] rounded-lg text-[12.5px] font-bold cursor-pointer transition-all ${
-                  creatorIsPur ? 'bg-[var(--pri)] text-white shadow-xs font-extrabold' : 'text-[var(--mu)]'
-                }`}
-              >
-                مرتجع مشتريات
-              </button>
-            </div>
-
             <div>
               <label className="block text-[11.5px] font-semibold text-[var(--mu)] mb-1">
-                {creatorIsPur ? 'فاتورة الشراء الأصلية' : 'فاتورة البيع الأصلية'}
+                {isPurRetScreen ? 'فاتورة الشراء الأصلية' : 'فاتورة البيع الأصلية'}
               </label>
               <select
                 className={inputCls}
@@ -2407,7 +2392,7 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                           </button>
                         </div>
                       </div>
-                      {!creatorIsPur && (
+                      {!isPurRetScreen && (
                         <div>
                           <label className="block text-[10.5px] text-[var(--mu)] mb-1">الحالة</label>
                           <select

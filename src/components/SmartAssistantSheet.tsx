@@ -23,6 +23,7 @@ import {
   MicOff,
   Package,
   Receipt,
+  RefreshCw,
   ScanLine,
   Send,
   Sparkles,
@@ -34,6 +35,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, ASSISTANT_HISTORY_PREFIX } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
+import { ConfirmSheet } from './UiPrimitives';
 
 interface AssistantAction {
   label: string;
@@ -517,7 +519,10 @@ async function applyScanFilter(originalDataUrl: string, filter: ScanFilterMode):
 }
 
 async function readFileAsDataUrl(file: File): Promise<string> {
-  if (!file.type.startsWith('image/')) {
+  const isImage =
+    file.type.startsWith('image/') ||
+    (!file.type && /\.(jpe?g|png|webp|gif|heic|heif)$/i.test(file.name || ''));
+  if (!isImage) {
     throw new Error('يرجى اختيار ملف صورة صالح.');
   }
   return new Promise<string>((resolve, reject) => {
@@ -2255,31 +2260,64 @@ function DraftConfirmationCard({
 function ScansArchiveView({
   ctx,
   refreshKey,
+  onCaptureClick,
+  captureBusy,
 }: {
   ctx: AppCtx;
   refreshKey: number;
+  onCaptureClick: () => void;
+  captureBusy: boolean;
 }) {
   const [scans, setScans] = useState<ScannedDocSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState('');
   const [filterCat, setFilterCat] = useState<string>('all');
   const [preview, setPreview] = useState<ScannedDocFull | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteScan, setConfirmDeleteScan] = useState(false);
+  const loadSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    abortRef.current?.abort();
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    abortRef.current = controller;
+    const timer = controller ? window.setTimeout(() => controller.abort(), 15_000) : undefined;
+
     setLoading(true);
+    setErrorMsg('');
     try {
       const qs = filterCat === 'all' ? '' : `?category=${encodeURIComponent(filterCat)}`;
-      const res = await apiFetch<{ scans: ScannedDocSummary[] }>(`/api/scans${qs}`);
-      setScans(res.scans || []);
+      const res = await apiFetch<{ scans: ScannedDocSummary[] }>(`/api/scans${qs}`, {
+        signal: controller?.signal,
+      });
+      if (seq !== loadSeqRef.current) return;
+      setScans(Array.isArray(res.scans) ? res.scans : []);
     } catch (err) {
-      ctx.notify(err instanceof Error ? err.message : 'تعذر تحميل ملفات السكان.', 'warn');
+      if (seq !== loadSeqRef.current) return;
+      const isAbort = err instanceof Error && (err.name === 'AbortError' || /aborted/i.test(err.message));
+      setErrorMsg(
+        isAbort
+          ? 'انتهت مهلة تحميل ملفات السكان. تحقق من الاتصال ثم أعد المحاولة.'
+          : err instanceof Error
+            ? err.message
+            : 'تعذر تحميل ملفات السكان.',
+      );
     } finally {
-      setLoading(false);
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [ctx, filterCat]);
+  }, [filterCat]);
 
   useEffect(() => {
     void load();
+    return () => {
+      loadSeqRef.current += 1;
+      abortRef.current?.abort();
+    };
   }, [load, refreshKey]);
 
   async function openScan(id: string) {
@@ -2370,13 +2408,27 @@ function ScansArchiveView({
           <button
             type="button"
             disabled={busyId === preview.id}
-            onClick={() => handleDelete(preview.id)}
+            onClick={() => setConfirmDeleteScan(true)}
             className="min-h-[42px] px-2 rounded-[12px] bg-[var(--error-soft)] border border-[var(--error-bd)] text-[var(--er)] text-[12px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
           >
             <Trash2 className="w-4 h-4" />
             <span>حذف</span>
           </button>
         </div>
+        <ConfirmSheet
+          open={confirmDeleteScan}
+          title="تأكيد حذف الفاتورة الممسوحة"
+          message={`هل أنت متأكد من حذف ملف الفاتورة (${preview.title || preview.docCode}) نهائياً؟ لن يمكن استرجاع الملف بعد الحذف.`}
+          confirmLabel="نعم، حذف نهائي"
+          cancelLabel="تراجع"
+          tone="danger"
+          busy={busyId === preview.id}
+          onCancel={() => setConfirmDeleteScan(false)}
+          onConfirm={async () => {
+            setConfirmDeleteScan(false);
+            await handleDelete(preview.id);
+          }}
+        />
       </div>
     );
   }
@@ -2399,15 +2451,29 @@ function ScansArchiveView({
           </button>
         ))}
       </div>
-      <div className="flex-1 overflow-y-auto p-3.5">
+      <div className="flex-1 min-h-0 overflow-y-auto p-3.5">
         {loading ? (
           <div className="text-center text-[14px] font-medium text-[var(--mu)] py-10">جاري تحميل ملفات السكان...</div>
+        ) : errorMsg ? (
+          <div className="rounded-[18px] bg-[var(--card)] border border-[var(--error-bd)] p-6 text-center space-y-3">
+            <AlertTriangle className="w-8 h-8 text-[var(--er)] mx-auto" />
+            <div className="text-[14.5px] font-bold text-[var(--tx)]">{errorMsg}</div>
+            <button
+              type="button"
+              onClick={() => void load()}
+              data-testid="scans-retry-btn"
+              className="min-h-[42px] px-5 rounded-[12px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] text-[13.5px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>إعادة المحاولة</span>
+            </button>
+          </div>
         ) : scans.length === 0 ? (
           <div className="rounded-[18px] bg-[var(--card)] border border-[var(--bd)] p-6 text-center space-y-2">
             <ScanLine className="w-8 h-8 text-[var(--pri)] mx-auto" />
-            <div className="text-[15px] font-bold text-[var(--tx)]">لا توجد ملفات سكان محفوظة بعد</div>
+            <div className="text-[15px] font-bold text-[var(--tx)]">لا توجد ملفات سكان محفوظة</div>
             <div className="text-[13.5px] font-medium text-[var(--mu)]">
-              صوّر أي فاتورة بالكاميرا من المحادثة وسيتم مسحها وحفظها هنا كملف PDF وصورة.
+              اضغط «تصوير فاتورة» بالأسفل وسيتم مسحها وحفظها هنا كملف PDF وصورة.
             </div>
           </div>
         ) : (
@@ -2440,6 +2506,18 @@ function ScansArchiveView({
             ))}
           </div>
         )}
+      </div>
+      <div className="shrink-0 p-3 bg-[var(--card)] border-t border-[var(--bd)] pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <button
+          type="button"
+          disabled={captureBusy}
+          onClick={onCaptureClick}
+          data-testid="scans-capture-invoice-btn"
+          className="w-full min-h-[48px] px-4 rounded-[12px] orvex-pri-grad text-[14.5px] font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-55 active:scale-[0.99] transition-transform"
+        >
+          <Camera className="w-5 h-5" />
+          <span>{captureBusy ? 'جاري معالجة الصورة...' : 'تصوير فاتورة'}</span>
+        </button>
       </div>
     </div>
   );
@@ -3068,8 +3146,22 @@ export function SmartAssistantSheet({
           </div>
         )}
 
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          onChange={handleImagePicked}
+          className="hidden"
+        />
+
         {activeTab === 'scans' ? (
-          <ScansArchiveView ctx={ctx} refreshKey={scanRefreshKey} />
+          <ScansArchiveView
+            ctx={ctx}
+            refreshKey={scanRefreshKey}
+            onCaptureClick={() => fileRef.current?.click()}
+            captureBusy={loading || filtering}
+          />
         ) : activeTab === 'audit' ? (
           <AssistantAuditView ctx={ctx} />
         ) : (
@@ -3394,14 +3486,6 @@ export function SmartAssistantSheet({
               }}
               className="shrink-0 bg-[var(--card)] border-t border-[var(--bd)] px-2.5 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-end gap-1.5"
             >
-              <input
-                ref={fileRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={handleImagePicked}
-                className="hidden"
-              />
               <button
                 type="button"
                 disabled={loading || filtering}

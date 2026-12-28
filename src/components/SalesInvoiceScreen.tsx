@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   Clock,
   Edit3,
   FileText,
@@ -1000,26 +1001,26 @@ export function SalesInvoiceScreen({
     <EntryScreenLayout
       header={
         <div
-          dir="ltr"
+          dir="rtl"
           className={`bg-[var(--card)] border-b border-[var(--bd)] ${keyboardOpen ? 'pt-0.5' : 'pt-[env(safe-area-inset-top)]'} shadow-[var(--shadow-sm)]`}
         >
           <div className={`${keyboardOpen ? 'h-[40px]' : 'h-[50px]'} px-2 flex items-center justify-between gap-2 transition-all duration-150`}>
-            {/* Left: Back (<) */}
+            {/* Right: Back */}
             <button
               type="button"
               aria-label="رجوع"
               onClick={() => ctx.goBack()}
               className={`${keyboardOpen ? 'w-9 h-9' : 'w-10 h-10'} rounded-[var(--r-sm)] inline-flex items-center justify-center text-[var(--pri)] active:bg-[var(--surface-2)] cursor-pointer shrink-0`}
             >
-              <ChevronLeft className={keyboardOpen ? 'w-5 h-5' : 'w-6 h-6'} strokeWidth={2.4} />
+              <ChevronRight className={keyboardOpen ? 'w-5 h-5' : 'w-6 h-6'} strokeWidth={2.4} />
             </button>
 
             {/* Center: Title */}
             <h1 className={`${keyboardOpen ? 'text-[15px]' : 'text-[17.5px]'} font-bold text-[var(--tx)] tracking-tight truncate`}>
-              {isPurchase ? 'المشتريات' : 'المبيعات'}
+              {origDocId && Array.isArray(ctx?.docs) && ctx.docs.find(d => d && d.id === origDocId)?.kind === 'quote' ? 'تحويل عرض سعر لفاتورة' : origDocId ? 'مرتجع مبيعات' : 'فاتورة بيع جديدة'}
             </h1>
 
-            {/* Right: Menu (≡) */}
+            {/* Left: Menu (≡) */}
             <button
               type="button"
               aria-label="القائمة"

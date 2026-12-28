@@ -4,7 +4,7 @@ import { apiFetch } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
 import { exportRowsCSV, formatDateAr, formatInt, formatMoney, formatNum, getLocalToday } from '../lib/i18n';
 import type { CommissionTier, TargetEvaluation, TargetMetric, TargetPeriod, TargetReturnPolicy, TargetScope } from '../shared/types';
-import { Modal, PrintButton, ScreenHeader, SectionTabs, btnDanger, btnEmerald, btnPrimary, btnSecondary, cardCls, inputCls, listGroupCls } from './UiPrimitives';
+import { ConfirmSheet, Modal, PrintButton, ScreenHeader, SectionTabs, btnDanger, btnEmerald, btnPrimary, btnSecondary, cardCls, inputCls, listGroupCls } from './UiPrimitives';
 import { ModuleInternalNav } from './ModuleInternalNav';
 
 const METRIC_LABELS: Record<TargetMetric, string> = {
@@ -48,6 +48,8 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
   const [revValue, setRevValue] = useState(0);
   const [revRate, setRevRate] = useState(2.5);
   const [revReason, setRevReason] = useState('');
+  const [confirmArchiveOpen, setConfirmArchiveOpen] = useState(false);
+  const [archiveBusy, setArchiveBusy] = useState(false);
 
   // Leave form
   const [leaveEmpId, setLeaveEmpId] = useState(employees[0]?.id || ctx.user.repId || '');
@@ -56,6 +58,7 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
   const [leaveKind, setLeaveKind] = useState('annual');
   const [paceFilter, setPaceFilter] = useState<'all' | 'behind' | 'on_track' | 'ahead'>('all');
   const [expandedTargets, setExpandedTargets] = useState<Record<string, boolean>>({});
+  const [showLeaves, setShowLeaves] = useState(false);
   const [showLeaveForm, setShowLeaveForm] = useState(false);
   const [showRevisions, setShowRevisions] = useState(false);
 
@@ -399,11 +402,11 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
 
   // ==================== ORV-109 FULL SALES & COLLECTION TARGETS DASHBOARD ====================
   return (
-    <div className="space-y-3">
+    <div className="space-y-3" data-screen-code="ORV-109">
       <ScreenHeader
         code="ORV-109"
         lang={ctx.lang}
-        subtitle="متابعة الإنجاز والمطلوب يومياً والإجازات والعمولات"
+        subtitle="تحديد الهدف ونسبة العمولة ومتابعة الإنجاز"
         actions={
           canManageTargets && (
             <button type="button" onClick={() => setCreateOpen(true)} className={btnPrimary}>
@@ -423,241 +426,317 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
         }}
       />
 
-      {/* ORV-109 Summary Strip & Pace Filter */}
       {(() => {
         const behindCount = targets.filter((t) => t.paceStatus === 'behind').length;
         const aheadCount = targets.filter((t) => t.paceStatus === 'ahead').length;
         const onTrackCount = targets.filter((t) => t.paceStatus === 'on_track').length;
-        const avgPct = targets.length > 0 ? Math.round((targets.reduce((s, t) => s + t.completionPct, 0) / targets.length) * 10) / 10 : 0;
         const paceRank = { behind: 0, on_track: 1, ahead: 2 };
         const visibleTargets = targets
           .filter((t) => (paceFilter === 'all' ? true : t.paceStatus === paceFilter))
           .slice()
           .sort((a, b) => paceRank[a.paceStatus] - paceRank[b.paceStatus] || a.completionPct - b.completionPct);
 
+        const achievedLabel = (m: TargetMetric) => {
+          if (m === 'sales_amount') return 'المبيعات المحققة';
+          if (m === 'collection_amount') return 'التحصيل المحقق';
+          return `${METRIC_LABELS[m]} المحقق`;
+        };
+
         return (
           <>
-            {targets.length > 0 && (
-              <div className="space-y-2.5">
-                <div className="grid grid-cols-2 gap-2">
-                  <div className={`${cardCls} p-3`}>
-                    <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">الأهداف النشطة</div>
-                    <div className="font-mono-num text-[17.5px] font-extrabold text-[var(--text)] mt-0.5">{formatInt(targets.length)}</div>
-                  </div>
+            {targets.length > 1 && (
+              <div className="grid grid-cols-4 gap-1.5">
+                {[
+                  { id: 'all' as const, label: `الكل (${targets.length})` },
+                  { id: 'behind' as const, label: `متأخر (${behindCount})` },
+                  { id: 'on_track' as const, label: `بالمسار (${onTrackCount})` },
+                  { id: 'ahead' as const, label: `متقدم (${aheadCount})` },
+                ].map((f) => (
                   <button
+                    key={f.id}
                     type="button"
-                    onClick={() => setPaceFilter((prev) => (prev === 'behind' ? 'all' : 'behind'))}
-                    className={`${cardCls} p-3 text-start cursor-pointer transition-colors ${
-                      paceFilter === 'behind' ? 'border-[var(--expense)] bg-[var(--expense-soft)]/50' : ''
+                    onClick={() => setPaceFilter(f.id)}
+                    className={`min-h-[38px] px-1.5 rounded-xl text-[11.5px] font-bold whitespace-nowrap truncate cursor-pointer transition-colors ${
+                      paceFilter === f.id
+                        ? 'orvex-pri-grad font-extrabold shadow-[var(--shadow-sm)]'
+                        : 'bg-[var(--card)] text-[var(--mu)] border border-[var(--bd)]'
                     }`}
                   >
-                    <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">متأخرون عن الهدف</div>
-                    <div className={`font-mono-num text-[17.5px] font-extrabold mt-0.5 ${behindCount > 0 ? 'text-[var(--expense)]' : 'text-[var(--income)]'}`}>
-                      {formatInt(behindCount)}
-                    </div>
+                    {f.label}
                   </button>
-                  <div className={`${cardCls} p-3`}>
-                    <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">على المسار / حققوا</div>
-                    <div className="font-mono-num text-[17.5px] font-extrabold text-[var(--income)] mt-0.5">{formatInt(aheadCount + onTrackCount)}</div>
-                  </div>
-                  <div className={`${cardCls} p-3`}>
-                    <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">متوسط الإنجاز</div>
-                    <div className="font-mono-num text-[17.5px] font-extrabold text-[var(--brand)] mt-0.5">{avgPct}%</div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-4 gap-1.5">
-                  {[
-                    { id: 'all' as const, label: `الكل (${targets.length})` },
-                    { id: 'behind' as const, label: `متأخر (${behindCount})` },
-                    { id: 'on_track' as const, label: `بالمسار (${onTrackCount})` },
-                    { id: 'ahead' as const, label: `متقدم (${aheadCount})` },
-                  ].map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => setPaceFilter(f.id)}
-                      className={`min-h-[38px] px-1.5 rounded-xl text-[11.5px] font-bold whitespace-nowrap truncate cursor-pointer transition-colors ${
-                        paceFilter === f.id
-                          ? 'orvex-pri-grad font-extrabold shadow-[var(--shadow-sm)]'
-                          : 'bg-[var(--card)] text-[var(--text-muted)] border border-[var(--bd)]'
-                      }`}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
-                </div>
+                ))}
               </div>
             )}
 
-            {/* Horizontal Inset Grouped Targets List */}
             {visibleTargets.length > 0 ? (
-              <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
+              <div className="space-y-3">
                 {visibleTargets.map((t) => {
                   const barPct = Math.min(100, Math.round(t.completionPct));
                   const isExpanded = Boolean(expandedTargets[t.id]);
-                  const dailyGapText =
-                    t.remainingValue <= 0
-                      ? `تم الوصول للهدف بنسبة ${t.completionPct}%`
-                      : t.remainingWorkingDays > 0
-                        ? `المطلوب ${fmtMetric(t.requiredDaily, t.metricType)} يومياً (${t.remainingWorkingDays} يوم)`
-                        : `انتهت الفترة وبقي ${fmtMetric(t.remainingValue, t.metricType)}`;
+                  const hasSurplus = t.surplusValue > 0;
+                  const pctColorCls =
+                    t.paceStatus === 'ahead'
+                      ? 'text-[var(--ok)]'
+                      : t.paceStatus === 'behind'
+                        ? 'text-[var(--er)]'
+                        : 'text-[var(--gold)]';
+                  const barColorCls =
+                    t.paceStatus === 'ahead'
+                      ? 'bg-[var(--ok)]'
+                      : t.paceStatus === 'behind'
+                        ? 'bg-[var(--er)]'
+                        : 'bg-[var(--pri)]';
+                  const cardTitle =
+                    targets.length === 1 && (t.scopeType === 'branch' || t.scopeType === 'team')
+                      ? t.metricType === 'sales_amount'
+                        ? 'هدف المبيعات والعمولة'
+                        : `هدف ${METRIC_LABELS[t.metricType]} والعمولة`
+                      : t.repName;
 
                   return (
-                    <div key={t.id} className="px-3.5 py-3 space-y-2 min-w-0">
-                      <div className="flex items-center justify-between gap-2.5">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <h3 className="font-bold text-[15.5px] text-[var(--text)] leading-snug truncate">{t.repName}</h3>
-                            <span className="text-[12px] font-bold text-[var(--brand)] shrink-0">· {PERIOD_LABELS[t.periodType]}</span>
-                          </div>
-                          <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 truncate">
-                            {METRIC_LABELS[t.metricType]} · المحقق {fmtMetric(t.achievedValue, t.metricType)} / {fmtMetric(t.targetValue, t.metricType)}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <div className="text-end">
-                            <div className={`font-mono-num text-[15.5px] font-extrabold ${t.paceStatus === 'ahead' ? 'text-[var(--income)]' : t.paceStatus === 'behind' ? 'text-[var(--expense)]' : 'text-[var(--brand)]'}`}>
-                              {t.completionPct}%
+                    <section key={t.id} className={`${cardCls} p-4 space-y-3.5 min-w-0`}>
+                      {/* Card Header */}
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="min-w-0">
+                          <h2 className="text-[16.5px] font-extrabold text-[var(--tx)] leading-snug truncate">
+                            {cardTitle}
+                          </h2>
+                          {!(targets.length === 1 && (t.scopeType === 'branch' || t.scopeType === 'team')) && (
+                            <div className="text-[12.5px] font-semibold text-[var(--mu)] mt-0.5 truncate">
+                              {METRIC_LABELS[t.metricType]} · {PERIOD_LABELS[t.periodType]}
                             </div>
-                            <div className="text-[12px] font-bold text-[var(--income)] font-mono-num">{formatMoney(t.totalCommission, curr, ctx.lang)}</div>
-                          </div>
-                          {canManageTargets && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingTarget(t);
-                                setRevValue(t.targetValue);
-                                setRevRate(t.commissionRate);
-                                setRevReason('');
-                              }}
-                              title="تعديل الهدف بسبب"
-                              className="w-10 h-10 inline-flex items-center justify-center rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-muted)] active:text-[var(--text)] cursor-pointer"
-                            >
-                              <Edit3 className="w-4 h-4" />
-                            </button>
                           )}
                         </div>
-                      </div>
-
-                      <div className="w-full h-2 rounded-full bg-[var(--surface-2)] overflow-hidden">
-                        <div
-                          style={{ width: `${barPct}%` }}
-                          className={`h-full rounded-full transition-all ${
-                            t.paceStatus === 'ahead' ? 'bg-[var(--income)]' : t.paceStatus === 'behind' ? 'bg-[var(--expense)]' : 'bg-[var(--brand)]'
-                          }`}
-                        />
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2 text-[12.5px]">
-                        <span className={`font-semibold truncate ${t.paceStatus === 'behind' ? 'text-[var(--expense)]' : t.remainingValue <= 0 ? 'text-[var(--income)]' : 'text-[var(--text-muted)]'}`}>
-                          {dailyGapText}
-                        </span>
                         <button
                           type="button"
                           onClick={() => setExpandedTargets((p) => ({ ...p, [t.id]: !p[t.id] }))}
-                          className="inline-flex items-center gap-1 text-[12.5px] font-bold text-[var(--brand)] cursor-pointer shrink-0"
+                          className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-[10px] bg-[var(--surface-2)]/70 border border-[var(--bd)] text-[12px] font-bold text-[var(--mu)] hover:text-[var(--tx)] cursor-pointer shrink-0"
                         >
                           <span>{isExpanded ? 'أقل' : 'تفاصيل'}</span>
-                          <ChevronDown className={`w-4 h-4 transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
+                          <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
                         </button>
                       </div>
 
+                      {/* Clean 2x3 Metric Grid */}
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="rounded-[var(--r-tile)] bg-[var(--surface-2)]/55 border border-[var(--bd)] px-3.5 py-3 min-w-0">
+                          <div className="text-[12px] font-semibold text-[var(--mu)] truncate">
+                            الهدف {PERIOD_LABELS[t.periodType]}
+                          </div>
+                          <div className="font-mono-num text-[16.5px] font-extrabold text-[var(--tx)] mt-1 tabular-nums truncate">
+                            {fmtMetric(t.targetValue, t.metricType)}
+                          </div>
+                        </div>
+
+                        <div className="rounded-[var(--r-tile)] bg-[var(--surface-2)]/55 border border-[var(--bd)] px-3.5 py-3 min-w-0">
+                          <div className="text-[12px] font-semibold text-[var(--mu)] truncate">
+                            {achievedLabel(t.metricType)}
+                          </div>
+                          <div className="font-mono-num text-[16.5px] font-extrabold text-[var(--ok)] mt-1 tabular-nums truncate">
+                            {fmtMetric(t.achievedValue, t.metricType)}
+                          </div>
+                        </div>
+
+                        <div className="rounded-[var(--r-tile)] bg-[var(--surface-2)]/55 border border-[var(--bd)] px-3.5 py-3 min-w-0">
+                          <div className="text-[12px] font-semibold text-[var(--mu)] truncate">نسبة الإنجاز</div>
+                          <div className={`font-mono-num text-[16.5px] font-extrabold mt-1 tabular-nums ${pctColorCls}`}>
+                            {t.completionPct}%
+                          </div>
+                        </div>
+
+                        <div className="rounded-[var(--r-tile)] bg-[var(--surface-2)]/55 border border-[var(--bd)] px-3.5 py-3 min-w-0">
+                          <div className="text-[12px] font-semibold text-[var(--mu)] truncate">
+                            {hasSurplus ? 'فائض الهدف' : 'المتبقي للهدف'}
+                          </div>
+                          <div className={`font-mono-num text-[16.5px] font-extrabold mt-1 tabular-nums truncate ${hasSurplus ? 'text-[var(--ok)]' : 'text-[var(--tx)]'}`}>
+                            {t.remainingValue <= 0 && !hasSurplus
+                              ? 'مكتمل'
+                              : fmtMetric(hasSurplus ? t.surplusValue : t.remainingValue, t.metricType)}
+                          </div>
+                        </div>
+
+                        <div className="rounded-[var(--r-tile)] bg-[var(--surface-2)]/55 border border-[var(--bd)] px-3.5 py-3 min-w-0">
+                          <div className="text-[12px] font-semibold text-[var(--mu)] truncate">
+                            {t.remainingValue <= 0
+                              ? 'حالة الهدف'
+                              : t.remainingWorkingDays > 0
+                                ? `المطلوب يومياً (${t.remainingWorkingDays} ${t.remainingWorkingDays === 1 ? 'يوم' : 'أيام'})`
+                                : 'المطلوب يومياً'}
+                          </div>
+                          <div className={`font-mono-num text-[16.5px] font-extrabold mt-1 tabular-nums truncate ${t.remainingValue <= 0 ? 'text-[var(--ok)]' : 'text-[var(--tx)]'}`}>
+                            {t.remainingValue <= 0
+                              ? 'تم التحقيق'
+                              : t.remainingWorkingDays > 0
+                                ? fmtMetric(t.requiredDaily, t.metricType)
+                                : 'انتهت الفترة'}
+                          </div>
+                        </div>
+
+                        <div className="rounded-[var(--r-tile)] bg-[var(--surface-2)]/55 border border-[var(--bd)] px-3.5 py-3 min-w-0">
+                          <div className="text-[12px] font-semibold text-[var(--mu)] truncate">
+                            العمولة التقديرية ({t.commissionRate}%)
+                          </div>
+                          <div className="font-mono-num text-[16.5px] font-extrabold text-[var(--ok)] mt-1 tabular-nums truncate">
+                            {formatMoney(t.totalCommission, curr, ctx.lang)}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Progress Bar */}
+                      <div className="w-full h-2 rounded-full bg-[var(--surface-2)] overflow-hidden">
+                        <div
+                          style={{ width: `${barPct}%` }}
+                          className={`h-full rounded-full transition-all ${barColorCls}`}
+                        />
+                      </div>
+
+                      {/* Expandable Extra Details */}
                       {isExpanded && (
-                        <div className="grid grid-cols-2 gap-2 text-[12.5px] p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
+                        <div className="grid grid-cols-2 gap-2.5 text-[12.5px] p-3 rounded-[var(--r-tile)] bg-[var(--surface-2)]/45 border border-[var(--bd)]">
                           <div>
-                            <div className="text-[var(--text-muted)] font-medium">المعدل اليومي الحالي</div>
-                            <div className="font-mono-num font-bold text-[var(--text)] mt-0.5">{fmtMetric(t.actualDailyAvg, t.metricType)}</div>
-                          </div>
-                          <div>
-                            <div className="text-[var(--text-muted)] font-medium">التوقع بنهاية الفترة</div>
-                            <div className="font-mono-num font-bold text-[var(--brand)] mt-0.5">{fmtMetric(t.forecastValue, t.metricType)}</div>
-                          </div>
-                          <div>
-                            <div className="text-[var(--text-muted)] font-medium">{t.surplusValue > 0 ? 'فائض الهدف' : 'المتبقي'}</div>
-                            <div className={`font-mono-num font-bold mt-0.5 ${t.surplusValue > 0 ? 'text-[var(--income)]' : 'text-[var(--warning)]'}`}>
-                              {t.remainingValue <= 0 && t.surplusValue === 0 ? 'مكتمل' : fmtMetric(t.surplusValue > 0 ? t.surplusValue : t.remainingValue, t.metricType)}
+                            <div className="text-[var(--mu)] font-medium">المعدل اليومي الحالي</div>
+                            <div className="font-mono-num font-bold text-[var(--tx)] mt-0.5 tabular-nums">
+                              {fmtMetric(t.actualDailyAvg, t.metricType)}
                             </div>
                           </div>
                           <div>
-                            <div className="text-[var(--text-muted)] font-medium">الأيام المتبقية</div>
-                            <div className="font-mono-num font-bold text-[var(--text)] mt-0.5">
+                            <div className="text-[var(--mu)] font-medium">التوقع بنهاية الفترة</div>
+                            <div className="font-mono-num font-bold text-[var(--pri)] mt-0.5 tabular-nums">
+                              {fmtMetric(t.forecastValue, t.metricType)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[var(--mu)] font-medium">الأيام المتبقية</div>
+                            <div className="font-mono-num font-bold text-[var(--tx)] mt-0.5 tabular-nums">
                               {t.remainingWorkingDays} يوم عمل
-                              {t.repLeaveDays > 0 && <span className="text-[var(--warning)] ms-1">(-{t.repLeaveDays})</span>}
+                              {t.repLeaveDays > 0 && <span className="text-[var(--wa)] ms-1">(-{t.repLeaveDays})</span>}
                             </div>
                           </div>
-                          <div className="col-span-2 text-[12px] font-medium text-[var(--text-muted)] pt-1 border-t border-[var(--border)]">
-                            الفترة: <span dir="ltr" className="font-mono-num">{formatDateAr(t.startDate, ctx.lang)} → {formatDateAr(t.endDate, ctx.lang)}</span>
+                          <div>
+                            <div className="text-[var(--mu)] font-medium">الشريحة</div>
+                            <div className="font-bold text-[var(--tx)] mt-0.5 truncate">{t.matchedTierName}</div>
+                          </div>
+                          <div className="col-span-2 text-[12px] font-medium text-[var(--mu)] pt-2 border-t border-[var(--bd)]">
+                            الفترة:{' '}
+                            <span dir="ltr" className="font-mono-num">
+                              {formatDateAr(t.startDate, ctx.lang)} → {formatDateAr(t.endDate, ctx.lang)}
+                            </span>
                             {t.returnsDeducted > 0 ? ` · مرتجع مخصوم: ${fmtMetric(t.returnsDeducted, t.metricType)}` : ''}
                           </div>
                         </div>
                       )}
-                    </div>
+
+                      {/* Full-width Edit Target & Commission Button */}
+                      {canManageTargets && (
+                        <button
+                          type="button"
+                          data-testid={`target-edit-btn-${t.id}`}
+                          onClick={() => {
+                            setEditingTarget(t);
+                            setRevValue(t.targetValue);
+                            setRevRate(t.commissionRate);
+                            setRevReason('');
+                          }}
+                          className="w-full min-h-[46px] px-4 rounded-[var(--r-control)] border border-[var(--gold)]/65 bg-[var(--gold)]/10 text-[var(--gold)] text-[14px] font-extrabold inline-flex items-center justify-center gap-2 hover:bg-[var(--gold)]/15 active:scale-[0.99] transition-all cursor-pointer"
+                        >
+                          <Edit3 className="w-4 h-4" />
+                          <span>تعديل الهدف والعمولة</span>
+                        </button>
+                      )}
+                    </section>
                   );
                 })}
               </div>
             ) : (
-              <div className={`${cardCls} p-6 text-center text-[14px] font-medium text-[var(--text-muted)]`}>
-                {targets.length === 0
-                  ? 'لا توجد أهداف مفعلة بعد. استخدم زر "تعيين هدف" لإضافة أهداف يومية أو شهرية أو سنوية.'
-                  : 'لا توجد أهداف مطابقة للتصفية المختارة.'}
-              </div>
+              <section className={`${cardCls} p-6 text-center space-y-3`}>
+                <div className="text-[15.5px] font-extrabold text-[var(--tx)]">
+                  {targets.length === 0 ? 'هدف المبيعات والعمولة' : 'لا توجد أهداف مطابقة للتصفية'}
+                </div>
+                <p className="text-[13.5px] font-medium text-[var(--mu)]">
+                  {targets.length === 0
+                    ? 'لم يتم تحديد هدف بعد. اضغط بالأسفل لتحديد الهدف الشهري ونسبة العمولة.'
+                    : 'اختر تصفية أخرى لعرض الأهداف النشطة.'}
+                </p>
+                {targets.length === 0 && canManageTargets && (
+                  <button
+                    type="button"
+                    onClick={() => setCreateOpen(true)}
+                    className="w-full min-h-[46px] px-4 rounded-[var(--r-control)] border border-[var(--gold)]/65 bg-[var(--gold)]/10 text-[var(--gold)] text-[14px] font-extrabold inline-flex items-center justify-center gap-2 hover:bg-[var(--gold)]/15 active:scale-[0.99] transition-all cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>تحديد الهدف والعمولة</span>
+                  </button>
+                )}
+              </section>
             )}
           </>
         );
       })()}
 
-      {/* Collapsible Rep Leaves & Revisions Log */}
+      {/* Compact Collapsible Leaves & Revisions Log */}
       <div className="space-y-2.5">
-        <div className={`${cardCls} p-3.5 space-y-2.5 min-w-0`}>
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="font-extrabold text-[15px] flex items-center gap-2 text-[var(--text)]">
-              <CalendarOff className="w-4 h-4 text-[var(--warning)]" />
+        <div className={`${cardCls} p-3.5 min-w-0`}>
+          <button
+            type="button"
+            onClick={() => setShowLeaves((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 cursor-pointer"
+          >
+            <h3 className="font-extrabold text-[14.5px] flex items-center gap-2 text-[var(--tx)]">
+              <CalendarOff className="w-4 h-4 text-[var(--wa)]" />
               <span>إجازات المندوبين ({leaves.length})</span>
             </h3>
-            {canManageTargets && (
-              <button
-                type="button"
-                onClick={() => setShowLeaveForm((v) => !v)}
-                className={`${btnSecondary} min-h-[38px] px-3 py-1 text-[13px]`}
-              >
-                {showLeaveForm ? 'إخفاء' : '+ إجازة'}
-              </button>
-            )}
-          </div>
-          {canManageTargets && showLeaveForm && (
-            <div className="space-y-2 pt-1">
-              <select className={inputCls} value={leaveEmpId} onChange={(e) => setLeaveEmpId(e.target.value)}>
-                {employees.map((emp) => (
-                  <option key={emp.id} value={emp.id}>{emp.name}</option>
-                ))}
-              </select>
-              <div className="grid grid-cols-2 gap-2">
-                <input type="date" className={`${inputCls} font-mono-num text-[13px]`} value={leaveStart} onChange={(e) => setLeaveStart(e.target.value)} />
-                <input type="date" className={`${inputCls} font-mono-num text-[13px]`} value={leaveEnd} onChange={(e) => setLeaveEnd(e.target.value)} />
-              </div>
-              <div className="flex gap-2">
-                <select className={`${inputCls} flex-1`} value={leaveKind} onChange={(e) => setLeaveKind(e.target.value)}>
-                  <option value="annual">إجازة سنوية</option>
-                  <option value="sick">إجازة مرضية</option>
-                  <option value="emergency">إجازة طارئة</option>
-                </select>
-                <button type="button" onClick={handleSaveLeave} className={`${btnEmerald} shrink-0`}>
-                  حفظ الإجازة
-                </button>
-              </div>
-            </div>
-          )}
-          {leaves.length > 0 && (
-            <div className="divide-y divide-[var(--border)]">
-              {leaves.map((lv) => (
-                <div key={lv.id} className="py-2.5 flex items-center justify-between gap-2">
-                  <span className="text-[14px] font-bold leading-snug text-[var(--text)] truncate">{lv.employeeName} ({lv.kind})</span>
-                  <span dir="ltr" className="font-mono-num text-[12.5px] font-semibold text-[var(--text-muted)] shrink-0">
-                    {formatDateAr(lv.startDate, ctx.lang)} → {formatDateAr(lv.endDate, ctx.lang)}
-                  </span>
+            <ChevronDown className={`w-4 h-4 text-[var(--mu)] transition-transform ${showLeaves ? 'rotate-180' : ''}`} />
+          </button>
+          {showLeaves && (
+            <div className="space-y-2.5 mt-3 pt-2.5 border-t border-[var(--bd)]">
+              {canManageTargets && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setShowLeaveForm((v) => !v)}
+                    className={`${btnSecondary} min-h-[38px] px-3 py-1 text-[13px]`}
+                  >
+                    {showLeaveForm ? 'إخفاء النموذج' : '+ تسجيل إجازة'}
+                  </button>
                 </div>
-              ))}
+              )}
+              {canManageTargets && showLeaveForm && (
+                <div className="space-y-2 pt-1">
+                  <select className={inputCls} value={leaveEmpId} onChange={(e) => setLeaveEmpId(e.target.value)}>
+                    {employees.map((emp) => (
+                      <option key={emp.id} value={emp.id}>{emp.name}</option>
+                    ))}
+                  </select>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input type="date" className={`${inputCls} font-mono-num text-[13px]`} value={leaveStart} onChange={(e) => setLeaveStart(e.target.value)} />
+                    <input type="date" className={`${inputCls} font-mono-num text-[13px]`} value={leaveEnd} onChange={(e) => setLeaveEnd(e.target.value)} />
+                  </div>
+                  <div className="flex gap-2">
+                    <select className={`${inputCls} flex-1`} value={leaveKind} onChange={(e) => setLeaveKind(e.target.value)}>
+                      <option value="annual">إجازة سنوية</option>
+                      <option value="sick">إجازة مرضية</option>
+                      <option value="emergency">إجازة طارئة</option>
+                    </select>
+                    <button type="button" onClick={handleSaveLeave} className={`${btnEmerald} shrink-0`}>
+                      حفظ الإجازة
+                    </button>
+                  </div>
+                </div>
+              )}
+              {leaves.length > 0 ? (
+                <div className="divide-y divide-[var(--bd)]">
+                  {leaves.map((lv) => (
+                    <div key={lv.id} className="py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[14px] font-bold leading-snug text-[var(--tx)] truncate">{lv.employeeName} ({lv.kind})</span>
+                      <span dir="ltr" className="font-mono-num text-[12.5px] font-semibold text-[var(--mu)] shrink-0">
+                        {formatDateAr(lv.startDate, ctx.lang)} → {formatDateAr(lv.endDate, ctx.lang)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-[var(--mu)] py-2 text-center text-[13px] font-medium">لا توجد إجازات مسجلة حالياً.</div>
+              )}
             </div>
           )}
         </div>
@@ -668,28 +747,28 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
             onClick={() => setShowRevisions((v) => !v)}
             className="w-full flex items-center justify-between gap-2 cursor-pointer"
           >
-            <h3 className="font-extrabold text-[15px] text-[var(--text)]">سجل تعديلات الأهداف ({revisions.length})</h3>
-            <ChevronDown className={`w-4 h-4 text-[var(--text-muted)] transition-transform ${showRevisions ? 'rotate-180' : ''}`} />
+            <h3 className="font-extrabold text-[14.5px] text-[var(--tx)]">سجل تعديلات الأهداف ({revisions.length})</h3>
+            <ChevronDown className={`w-4 h-4 text-[var(--mu)] transition-transform ${showRevisions ? 'rotate-180' : ''}`} />
           </button>
           {showRevisions && (
-            <div className="divide-y divide-[var(--border)] mt-2.5">
+            <div className="divide-y divide-[var(--bd)] mt-2.5 pt-1 border-t border-[var(--bd)]">
               {revisions.map((r) => (
                 <div key={r.id} className="py-2.5 flex items-center justify-between gap-2.5">
                   <div className="min-w-0">
-                    <div className="text-[14px] font-bold text-[var(--text)] truncate">{r.reason || r.changedBy}</div>
-                    <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5">
+                    <div className="text-[14px] font-bold text-[var(--tx)] truncate">{r.reason || r.changedBy}</div>
+                    <div className="text-[12.5px] font-medium text-[var(--mu)] mt-0.5">
                       {r.changedBy} · <span className="font-mono-num" dir="ltr">{formatDateAr(r.changedAt, ctx.lang)}</span>
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 font-mono-num text-[14px] shrink-0">
-                    <span className="text-[var(--text-muted)] line-through">{formatNum(r.oldValue)}</span>
-                    <span aria-hidden="true" className="text-[var(--text-muted)]">→</span>
-                    <span className="font-extrabold text-[var(--brand)]">{formatNum(r.newValue)}</span>
+                    <span className="text-[var(--mu)] line-through">{formatNum(r.oldValue)}</span>
+                    <span aria-hidden="true" className="text-[var(--mu)]">→</span>
+                    <span className="font-extrabold text-[var(--pri)]">{formatNum(r.newValue)}</span>
                   </div>
                 </div>
               ))}
               {revisions.length === 0 && (
-                <div className="text-[var(--text-muted)] py-3 text-center text-[13.5px] font-medium">لم تُجرَ تعديلات على الأهداف حتى الآن.</div>
+                <div className="text-[var(--mu)] py-3 text-center text-[13px] font-medium">لم تُجرَ تعديلات على الأهداف حتى الآن.</div>
               )}
             </div>
           )}
@@ -787,16 +866,7 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
             <div className="flex flex-wrap justify-between items-center gap-2 pt-2">
               <button
                 type="button"
-                onClick={async () => {
-                  try {
-                    await apiFetch(`/api/targets/${editingTarget.id}`, { method: 'DELETE' });
-                    setEditingTarget(null);
-                    await ctx.refreshAll();
-                    ctx.notify('تمت أرشفة الهدف', 'ok');
-                  } catch (err) {
-                    ctx.notify(err instanceof Error ? err.message : 'تعذر أرشفة الهدف', 'err');
-                  }
-                }}
+                onClick={() => setConfirmArchiveOpen(true)}
                 className={btnDanger}
               >
                 أرشفة الهدف
@@ -809,6 +879,32 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
           </div>
         )}
       </Modal>
+
+      <ConfirmSheet
+        open={confirmArchiveOpen}
+        title="تأكيد أرشفة الهدف البيعي"
+        message="هل أنت متأكد من رغبتك في أرشفة هذا الهدف؟ سيتوقف احتساب الحوافز المرتبطة به مع بقاء السجلات التاريخية محفوظة."
+        confirmLabel="أرشفة الهدف"
+        cancelLabel="تراجع"
+        tone="danger"
+        busy={archiveBusy}
+        onCancel={() => setConfirmArchiveOpen(false)}
+        onConfirm={async () => {
+          if (!editingTarget) return;
+          setArchiveBusy(true);
+          try {
+            await apiFetch(`/api/targets/${editingTarget.id}`, { method: 'DELETE' });
+            setConfirmArchiveOpen(false);
+            setEditingTarget(null);
+            await ctx.refreshAll();
+            ctx.notify('تمت أرشفة الهدف بنجاح', 'ok');
+          } catch (err) {
+            ctx.notify(err instanceof Error ? err.message : 'تعذر أرشفة الهدف', 'err');
+          } finally {
+            setArchiveBusy(false);
+          }
+        }}
+      />
     </div>
   );
 }

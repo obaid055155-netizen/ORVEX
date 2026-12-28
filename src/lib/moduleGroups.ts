@@ -282,11 +282,9 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
       },
       {
         id: 'inv-stocktake',
-        labelAr: 'الجرد والتقييم والتقارير',
-        labelEn: 'Stocktaking & Valuation',
+        labelAr: 'التقييم والتقارير',
+        labelEn: 'Valuation & Reports',
         items: [
-          { code: 'ORV-052', labelAr: 'الجرد', labelEn: 'Stocktake', descAr: 'إدارة الجرد الفعلي', icon: ClipboardList, tone: 'pri' },
-          { code: 'ORV-055', labelAr: 'فروقات الجرد', labelEn: 'Stock Variances', descAr: 'العجز والزيادة وأسبابها', icon: Scale, tone: 'debt' },
           { code: 'ORV-051', labelAr: 'تقييم المخزون', labelEn: 'Valuation', descAr: 'القيمة بالتكلفة المرجحة', icon: TrendingUp, tone: 'emerald' },
           { code: 'ORV-102', labelAr: 'تقرير المخزون والجرد', labelEn: 'Inventory Report', descAr: 'ملخص وتصدير الأرصدة', icon: FileBarChart2, tone: 'gold' },
         ],
@@ -541,10 +539,6 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
     ],
   },
 };
-
-export function getModuleGroupConfig(moduleId: ModuleGroupId): ModuleNavConfig {
-  return MODULE_NAV_CONFIGS[moduleId];
-}
 
 export function getMenuModuleGroupId(menuModuleId: string): ModuleGroupId | null {
   switch (menuModuleId) {

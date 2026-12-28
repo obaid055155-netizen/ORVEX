@@ -134,6 +134,7 @@ export interface UserSession {
   repId?: string | null;
   allowedWarehouses?: string[];
   mustChangePassword?: boolean;
+  twoFactorEnabled?: boolean;
   perms: PermissionMap;
 }
 

@@ -162,7 +162,6 @@ export interface OperationsBundle {
   attendance?: Array<{ id: string; employee_id: string; date: string; check_in: string; check_out: string | null; status: string }>;
   visits?: Array<{ id: string; party_id: string; party_name: string; rep_id: string | null; date: string; time: string; status: string; result: string; notes: string; sort_order: number; lat: number | null; lng: number | null }>;
   tasks?: Array<{ id: string; title: string; date: string; done: number; rep_id: string | null }>;
-  installments?: Array<{ id: string; doc_id: string; party_id: string; party_name: string; total_amount: number; down_payment: number; schedule_json: string; created_at: string }>;
   assets?: Array<{ id: string; name: string; category: string; cost: number; life_years: number; method: string; accum: number; status: string; created_at: string }>;
   shifts?: Array<{ id: string; code: string; opening: number; expected: number; actual: number; diff: number; status: string; opened_at: string; closed_at: string | null }>;
   audit?: Array<{ id: string; action: string; entity: string; entity_id: string; before_json: string | null; after_json: string | null; reason: string | null; user_name: string; at: string }>;

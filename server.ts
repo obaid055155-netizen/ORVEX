@@ -31,6 +31,7 @@ import {
   canUserViewStockValue,
   canViewEmployeePayroll,
   checkLoginRateLimit,
+  checkApiRateLimit,
   clearLoginFailures,
   DOC_POST_PERM_MAP,
   getAllowedOrigin,
@@ -59,6 +60,7 @@ import { getTenantTargetsBundle, resolvePeriodBounds } from './server/targets.js
 import { getAssistantQuota, handleAssistantChat, listAssistantAuditLogs } from './server/assistant.js';
 import { createScannedDoc, deleteScannedDoc, findDuplicateCandidates, getScannedDocById, listScannedDocs } from './server/scans.js';
 import { buildOrvexProjectZip } from './server/zip.js';
+import { buildOtpAuthUri, generateBase32Secret, verifyTotp } from './server/totp.js';
 import { ARAB_COUNTRIES, CORE_ROLE_KEYS, INDEPENDENT_SALES_PERMS, isDeveloperOnlyScreen, isValidMonthDay, resolveFiscalYearRange } from './src/shared/catalog.js';
 import { DOC_KIND_VIEW_SCREENS, isWorkerJobPresetKey, WORKER_JOB_PRESET_MAP } from './src/shared/workerJobs.js';
 import type { DocLine, PermissionAction, PermissionMap, RoleKey, TargetMetric, TargetPeriod, TargetReturnPolicy, TargetScope, UserSession } from './src/shared/types.js';
@@ -110,6 +112,18 @@ app.use('/api', (req: Request, res: Response, next: NextFunction) => {
     res.status(204).end();
     return;
   }
+
+  const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+  const rateResult = checkApiRateLimit(req.path, clientIp);
+  if (!rateResult.allowed) {
+    res.setHeader('Retry-After', String(rateResult.retryAfterSeconds));
+    res.status(429).json({
+      error: 'تم تجاوز عدد الطلبات المسموح به مؤقتاً لحماية النظام. يرجى الانتظار والمحاولة لاحقاً.',
+      retryAfterSeconds: rateResult.retryAfterSeconds,
+    });
+    return;
+  }
+
   next();
 });
 
@@ -177,6 +191,7 @@ function attachSession(req: AuthRequest, _res: Response, next: NextFunction): vo
             job_preset?: string | null;
             is_independent?: number;
             must_change_password?: number;
+            two_factor_enabled?: number;
           }
         | undefined;
       if (u) {
@@ -213,6 +228,7 @@ function attachSession(req: AuthRequest, _res: Response, next: NextFunction): vo
           allowedWarehouses: parseAllowedWarehouses(u.allowed_warehouses_json),
           isIndependent: Boolean(u.is_independent),
           mustChangePassword: Boolean(u.must_change_password),
+          twoFactorEnabled: Boolean(u.two_factor_enabled),
           hasCustomPerms,
           perms,
         };
@@ -430,6 +446,8 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
         job_preset?: string | null;
         is_independent?: number;
         must_change_password?: number;
+        two_factor_secret?: string;
+        two_factor_enabled?: number;
         active: number;
       }
     | undefined;
@@ -448,6 +466,22 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
   if (loginSettings.operationMode === 'solo' && user.role_key !== 'owner' && user.role_key !== 'platform') {
     res.status(403).json({ error: 'التطبيق يعمل حالياً بنمط المستخدم الواحد (المالك فقط). لا يمكن تسجيل دخول حسابات العمال.' });
     return;
+  }
+
+  if (user.two_factor_enabled === 1) {
+    const twoFactorCode = String((req.body as { twoFactorCode?: string }).twoFactorCode || '').trim();
+    if (!twoFactorCode) {
+      res.status(200).json({
+        requires2FA: true,
+        message: 'يرجى إدخال رمز التحقق الثنائي (2FA)',
+      });
+      return;
+    }
+    if (!verifyTotp(user.two_factor_secret || '', twoFactorCode)) {
+      recordLoginFailure(clientIp, loginIdentifier);
+      res.status(401).json({ error: 'رمز التحقق الثنائي (2FA) غير صحيح أو منتهي الصلاحية.' });
+      return;
+    }
   }
 
   clearLoginFailures(clientIp, loginIdentifier);
@@ -487,6 +521,7 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
     allowedWarehouses: parseAllowedWarehouses(user.allowed_warehouses_json),
     isIndependent: Boolean(user.is_independent),
     mustChangePassword: Boolean(user.must_change_password),
+    twoFactorEnabled: Boolean(user.two_factor_enabled),
     hasCustomPerms,
     perms,
   };
@@ -586,7 +621,7 @@ app.post('/api/auth/demo-switch', (req: AuthRequest, res: Response) => {
 });
 
 app.post('/api/auth/register', (req: Request, res: Response) => {
-  const { name, email, phone, password, accountType, activityTemplate, country, currency, taxEnabled, taxRate, openingCash } = req.body as {
+  const { name, email, phone, password, activityTemplate, country, currency, taxEnabled, taxRate, openingCash } = req.body as {
     name?: string;
     email?: string;
     phone?: string;
@@ -616,7 +651,7 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
   seedTenantCore(tenantId, name.trim(), tpl, false);
 
   const settings = getTenantSettings(tenantId);
-  settings.operationMode = accountType === 'independent' ? 'solo' : 'team';
+  settings.operationMode = 'solo';
   const countryMeta = country ? ARAB_COUNTRIES.find((c) => c.code === country) : undefined;
   if (countryMeta) {
     settings.country = countryMeta.code;
@@ -823,20 +858,184 @@ app.post('/api/auth/reset-demo', requireAuth, forbidPlatformFinancial, requirePe
   res.json({ ok: true, token: rawToken, user: sessionUser, settings });
 });
 
-app.post('/api/auth/forgot-password', (_req: Request, res: Response) => {
-  res.status(503).json({
-    ok: false,
-    error: 'استعادة كلمة المرور غير متاحة حالياً، تواصل مع مسؤول المنشأة',
-    message: 'استعادة كلمة المرور غير متاحة حالياً، تواصل مع مسؤول المنشأة',
+app.post('/api/auth/forgot-password', (req: Request, res: Response) => {
+  const { email } = (req.body || {}) as { email?: string };
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    res.status(400).json({ ok: false, error: 'يرجى إدخال بريد إلكتروني صحيح.' });
+    return;
+  }
+
+  const user = db.prepare('SELECT id, name, tenant_id FROM users WHERE lower(email) = lower(?) AND active = 1').get(cleanEmail) as
+    | { id: string; name: string; tenant_id: string }
+    | undefined;
+
+  // Even if user is not found, return generic success to prevent email enumeration
+  if (!user) {
+    res.json({
+      ok: true,
+      message: 'إذا كان البريد مسجلاً في النظام، فستصلك تعليمات استعادة كلمة المرور خلال دقائق.',
+    });
+    return;
+  }
+
+  // Generate 6-digit OTP code with 15-minute expiration
+  const code = String(crypto.randomInt(100000, 999999));
+  const codeHash = hashToken(code);
+  const expiresAt = Date.now() + 15 * 60 * 1000; // 15 minutes
+  const now = Date.now();
+
+  // Invalidate any older unused codes for this email
+  db.prepare('UPDATE password_resets SET used = 1 WHERE lower(email) = lower(?) AND used = 0').run(cleanEmail);
+
+  db.prepare(
+    'INSERT INTO password_resets (id, email, code_hash, expires_at, used, created_at) VALUES (?, ?, ?, ?, 0, ?)',
+  ).run(uid(), cleanEmail, codeHash, expiresAt, now);
+
+  writeAudit(user.tenant_id, 'request_password_reset', 'users', user.id, null, { email: cleanEmail }, { id: user.id, name: user.name });
+
+  const isDevOrDemo = isDemoModeEnabled() || process.env.NODE_ENV !== 'production';
+
+  res.json({
+    ok: true,
+    message: 'تم إنشاء رمز استعادة كلمة المرور بنجاح، صلاحية الرمز 15 دقيقة.',
+    expiresInMinutes: 15,
+    ...(isDevOrDemo ? { devResetCode: code } : {}),
   });
 });
 
-app.post('/api/auth/reset-password', (_req: Request, res: Response) => {
-  res.status(503).json({
-    ok: false,
-    error: 'استعادة كلمة المرور غير متاحة حالياً، تواصل مع مسؤول المنشأة',
-    message: 'استعادة كلمة المرور غير متاحة حالياً، تواصل مع مسؤول المنشأة',
+app.post('/api/auth/reset-password', (req: Request, res: Response) => {
+  const { email, code, newPassword } = (req.body || {}) as { email?: string; code?: string; newPassword?: string };
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanCode = String(code || '').trim();
+  const cleanPass = String(newPassword || '');
+
+  if (!cleanEmail || !cleanCode || !cleanPass) {
+    res.status(400).json({ ok: false, error: 'جميع الحقول مطلوبة (البريد، الرمز، وكلمة المرور الجديدة).' });
+    return;
+  }
+
+  if (cleanPass.length < 8) {
+    res.status(400).json({ ok: false, error: 'كلمة المرور يجب أن لا تقل عن 8 خانات.' });
+    return;
+  }
+
+  const codeHash = hashToken(cleanCode);
+  const now = Date.now();
+
+  const resetRecord = db
+    .prepare('SELECT id FROM password_resets WHERE lower(email) = lower(?) AND code_hash = ? AND used = 0 AND expires_at > ?')
+    .get(cleanEmail, codeHash, now) as { id: string } | undefined;
+
+  if (!resetRecord) {
+    res.status(400).json({ ok: false, error: 'رمز التحقق غير صالح أو انتهت صلاحيته (صلاحية الرمز 15 دقيقة فقط).' });
+    return;
+  }
+
+  const user = db.prepare('SELECT id, tenant_id, name FROM users WHERE lower(email) = lower(?) AND active = 1').get(cleanEmail) as
+    | { id: string; tenant_id: string; name: string }
+    | undefined;
+
+  if (!user) {
+    res.status(404).json({ ok: false, error: 'المستخدم غير موجود أو تم تعطيله.' });
+    return;
+  }
+
+  const newHash = hashPassword(cleanPass);
+
+  // Mark token as used immediately
+  db.prepare('UPDATE password_resets SET used = 1 WHERE id = ?').run(resetRecord.id);
+
+  // Update password and clear must_change_password flag
+  db.prepare('UPDATE users SET pass_hash = ?, must_change_password = 0 WHERE id = ?').run(newHash, user.id);
+
+  // Invalidate all active sessions for this user across all devices
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+
+  writeAudit(user.tenant_id, 'password_reset_success', 'users', user.id, null, { email: cleanEmail }, { id: user.id, name: user.name });
+
+  res.json({
+    ok: true,
+    message: 'تم تعيين كلمة المرور الجديدة بنجاح. يمكنك الآن تسجيل الدخول.',
   });
+});
+
+// ==================== TWO-FACTOR AUTHENTICATION (2FA) ====================
+app.get('/api/auth/2fa/status', requireAuth, (req: AuthRequest, res: Response) => {
+  const u = req.sessionUser!;
+  const row = db.prepare('SELECT two_factor_enabled FROM users WHERE id = ? AND tenant_id = ?').get(u.id, u.tenantId) as
+    | { two_factor_enabled: number }
+    | undefined;
+  res.json({ enabled: Boolean(row?.two_factor_enabled) });
+});
+
+app.post('/api/auth/2fa/setup', requireAuth, (req: AuthRequest, res: Response) => {
+  const u = req.sessionUser!;
+  const secret = generateBase32Secret(20);
+  const otpauthUrl = buildOtpAuthUri(u.email, secret, 'ORVEX');
+  res.json({
+    ok: true,
+    secret,
+    otpauthUrl,
+    instructions: 'امسح الرابط أو أدخل المفتاح في تطبيق المصادقة (Google Authenticator أو Microsoft Authenticator)، ثم أدخل الرمز المكون من 6 أرقام للتأكيد.',
+  });
+});
+
+app.post('/api/auth/2fa/verify-and-enable', requireAuth, (req: AuthRequest, res: Response) => {
+  const u = req.sessionUser!;
+  const { secret, code } = (req.body || {}) as { secret?: string; code?: string };
+  if (!secret || !code) {
+    res.status(400).json({ error: 'المفتاح السري ورمز التحقق مطلوبان.' });
+    return;
+  }
+
+  if (!verifyTotp(secret, code)) {
+    res.status(400).json({ error: 'رمز التحقق غير صحيح. تأكد من إدخال الرمز الظاهر في تطبيق المصادقة.' });
+    return;
+  }
+
+  db.prepare('UPDATE users SET two_factor_secret = ?, two_factor_enabled = 1 WHERE id = ? AND tenant_id = ?').run(
+    secret,
+    u.id,
+    u.tenantId,
+  );
+  writeAudit(u.tenantId, 'enable_2fa', 'users', u.id, null, { enabled: true }, u);
+
+  res.json({ ok: true, message: 'تم تفعيل المصادقة الثنائية (2FA) لحسابك بنجاح.' });
+});
+
+app.post('/api/auth/2fa/disable', requireAuth, (req: AuthRequest, res: Response) => {
+  const u = req.sessionUser!;
+  const { code, password } = (req.body || {}) as { code?: string; password?: string };
+
+  const userRow = db.prepare('SELECT pass_hash, two_factor_secret, two_factor_enabled FROM users WHERE id = ? AND tenant_id = ?').get(u.id, u.tenantId) as
+    | { pass_hash: string; two_factor_secret: string; two_factor_enabled: number }
+    | undefined;
+
+  if (!userRow || !userRow.two_factor_enabled) {
+    res.status(400).json({ error: 'المصادقة الثنائية غير مفعلة أصلاً.' });
+    return;
+  }
+
+  let authorized = false;
+  if (code && verifyTotp(userRow.two_factor_secret || '', code)) {
+    authorized = true;
+  } else if (password && verifyPassword(password, userRow.pass_hash)) {
+    authorized = true;
+  }
+
+  if (!authorized) {
+    res.status(400).json({ error: 'يرجى إدخال رمز التحقق الثنائي أو كلمة المرور الحالية لتعطيل المصادقة الثنائية.' });
+    return;
+  }
+
+  db.prepare("UPDATE users SET two_factor_secret = '', two_factor_enabled = 0 WHERE id = ? AND tenant_id = ?").run(
+    u.id,
+    u.tenantId,
+  );
+  writeAudit(u.tenantId, 'disable_2fa', 'users', u.id, null, { enabled: false }, u);
+
+  res.json({ ok: true, message: 'تم تعطيل المصادقة الثنائية بنجاح.' });
 });
 
 // ==================== DASHBOARD & BOOTSTRAP ====================
@@ -878,7 +1077,7 @@ app.get(
   '/api/parties',
   requireAuth,
   forbidPlatformFinancial,
-  requireAnyPerm([['ORV-022', 'view'], ['ORV-030', 'view'], ['ORV-013', 'add'], ['ORV-037', 'add'], ['ORV-098', 'view'], ['ORV-106', 'view'], ['ORV-121', 'add']]),
+  requireAnyPerm([['ORV-022', 'view'], ['ORV-030', 'view'], ['ORV-013', 'add'], ['ORV-037', 'add'], ['ORV-098', 'view'], ['ORV-106', 'view']]),
   (req: AuthRequest, res: Response) => {
     const u = req.sessionUser!;
     const tId = u.tenantId;
@@ -3646,17 +3845,6 @@ app.get('/api/operations/bundle', requireAuth, (req: AuthRequest, res: Response)
     ? tasksAll.filter((t) => (isRep ? t.rep_id === u.repId : !t.rep_id || branchEmpIds.has(t.rep_id)))
     : tasksAll;
 
-  const installments = branchScoped
-    ? db
-        .prepare(
-          `SELECT i.*, p.name as party_name FROM installments i
-           LEFT JOIN parties p ON i.party_id = p.id
-           LEFT JOIN docs d ON i.doc_id = d.id
-           WHERE i.tenant_id = ?${branchFilterSql('d.branch_id', u).clause}`,
-        )
-        .all(tId, ...branchFilterSql('d.branch_id', u).params)
-    : db.prepare('SELECT i.*, p.name as party_name FROM installments i LEFT JOIN parties p ON i.party_id = p.id WHERE i.tenant_id = ?').all(tId);
-
   const assets = db.prepare('SELECT * FROM assets WHERE tenant_id = ?').all(tId);
   const shiftBrFilter = branchFilterSql('branch_id', u);
   const shifts = db.prepare(`SELECT * FROM shifts WHERE tenant_id = ?${shiftBrFilter.clause} ORDER BY opened_at DESC`).all(tId, ...shiftBrFilter.params);
@@ -3676,7 +3864,6 @@ app.get('/api/operations/bundle', requireAuth, (req: AuthRequest, res: Response)
     attendance,
     visits,
     tasks,
-    installments,
     assets,
     shifts,
     audit,
@@ -3704,7 +3891,6 @@ app.post('/api/hr/users', requireAuth, forbidPlatformFinancial, requireActiveSub
     employeeId,
     allowedWarehouses,
     perms,
-    autoEnableTeamMode,
   } = req.body as {
     name?: string;
     email?: string;
@@ -3835,12 +4021,10 @@ app.post('/api/hr/users', requireAuth, forbidPlatformFinancial, requireActiveSub
     allowedWhJson,
     nowIso(),
   );
-  if (autoEnableTeamMode) {
-    const curSettings = getTenantSettings(u.tenantId);
-    if (curSettings.operationMode === 'solo') {
-      curSettings.operationMode = 'team';
-      db.prepare('UPDATE tenants SET settings_json = ? WHERE id = ?').run(JSON.stringify(curSettings), u.tenantId);
-    }
+  const curSettings = getTenantSettings(u.tenantId);
+  if (curSettings.operationMode === 'solo') {
+    curSettings.operationMode = 'team';
+    db.prepare('UPDATE tenants SET settings_json = ? WHERE id = ?').run(JSON.stringify(curSettings), u.tenantId);
   }
   writeAudit(
     u.tenantId,
@@ -4726,50 +4910,6 @@ app.delete('/api/tasks/:id', requireAuth, forbidPlatformFinancial, (req: AuthReq
   res.json({ ok: true });
 });
 
-app.post('/api/installments', requireAuth, forbidPlatformFinancial, requirePerm('ORV-121', 'add'), (req: AuthRequest, res: Response) => {
-  const u = req.sessionUser!;
-  const { docId, downPayment, count, freq } = req.body as { docId: string; downPayment: number; count: number; freq: 'monthly' | 'weekly' };
-  const doc = db.prepare('SELECT * FROM docs WHERE id = ? AND tenant_id = ?').get(docId, u.tenantId) as
-    | { id: string; party_id: string; branch_id?: string | null; remaining: number }
-    | undefined;
-  if (!doc || doc.remaining <= 0) {
-    res.status(400).json({ error: 'الفاتورة غير صالحة للتقسيط.' });
-    return;
-  }
-  if (!canAccessBranchRow(doc.branch_id, u)) {
-    res.status(403).json({ error: 'لا يمكنك إنشاء خطة تقسيط لفاتورة خارج نطاق فرعك.' });
-    return;
-  }
-  const n = Math.max(1, Number(count || 3));
-  const rem = r2(doc.remaining - Number(downPayment || 0));
-  const per = r2(rem / n);
-  const schedule = Array.from({ length: n }, (_, idx) => {
-    const dt = new Date();
-    if (freq === 'weekly') dt.setDate(dt.getDate() + (idx + 1) * 7);
-    else dt.setMonth(dt.getMonth() + idx + 1);
-    return {
-      id: uid(),
-      no: idx + 1,
-      due: dt.toISOString().slice(0, 10),
-      amount: idx === n - 1 ? r2(rem - per * (n - 1)) : per,
-      paid: 0,
-      status: 'pending',
-    };
-  });
-  const id = uid();
-  db.prepare('INSERT INTO installments (id, tenant_id, doc_id, party_id, total_amount, down_payment, schedule_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
-    id,
-    u.tenantId,
-    doc.id,
-    doc.party_id,
-    doc.remaining,
-    Number(downPayment || 0),
-    JSON.stringify(schedule),
-    nowIso(),
-  );
-  res.json({ ok: true, id, schedule });
-});
-
 app.post('/api/assets', requireAuth, forbidPlatformFinancial, requirePerm('ORV-126', 'add'), (req: AuthRequest, res: Response) => {
   const u = req.sessionUser!;
   const { name, category, cost, lifeYears, method } = req.body as { name?: string; category?: string; cost?: number; lifeYears?: number; method?: string };
@@ -4864,12 +5004,13 @@ app.post('/api/shifts/close', requireAuth, forbidPlatformFinancial, requirePerm(
     reason: reason || 'مطابقة تامة',
     memo: `إغلاق وردية ${shift.code}`,
   });
-  db.prepare("UPDATE shifts SET expected = ?, actual = ?, diff = ?, status = 'closed', closed_at = ? WHERE id = ?").run(
+  db.prepare("UPDATE shifts SET expected = ?, actual = ?, diff = ?, status = 'closed', closed_at = ? WHERE id = ? AND tenant_id = ?").run(
     expected,
     Number(actual),
     diff,
     nowIso(),
     shift.id,
+    u.tenantId,
   );
   res.json({ ok: true, expected, diff });
 });
@@ -5748,7 +5889,7 @@ app.post('/api/parties/:id/auto-allocate', requireAuth, forbidPlatformFinancial,
         const applyAmt = Math.min(unallocatedPool, inv.remaining);
         const newPaid = r2(inv.paid + applyAmt);
         const newRemaining = r2(inv.total - newPaid);
-        db.prepare('UPDATE docs SET paid = ?, remaining = ? WHERE id = ?').run(newPaid, newRemaining, inv.id);
+        db.prepare('UPDATE docs SET paid = ?, remaining = ? WHERE id = ? AND tenant_id = ?').run(newPaid, newRemaining, inv.id, u.tenantId);
         unallocatedPool = r2(unallocatedPool - applyAmt);
         allocatedCount++;
       }
@@ -6935,8 +7076,18 @@ app.delete('/api/scans/:id', requireAuth, forbidPlatformFinancial, (req: AuthReq
   }
 });
 
-app.use('/api', (err: Error, _req: Request, res: Response, _next: NextFunction) => {
-  res.status(500).json({ error: err.message || 'خطأ غير متوقع في الخادم' });
+app.use('/api', (err: any, req: Request, res: Response, _next: NextFunction) => {
+  const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500;
+  if (status < 500) {
+    res.status(status).json({ error: err.message || 'طلب غير صالح.' });
+    return;
+  }
+  const errRef = `ERR-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  console.error(`[${errRef}] Unhandled 500 at ${req.method} ${req.originalUrl}:`, err?.stack || err);
+  res.status(500).json({
+    error: 'حدث خطأ داخلي في الخادم. تم تسجيل المعرّف لمتابعة المشكلة.',
+    ref: errRef,
+  });
 });
 
 // ==================== SERVER STARTUP WITH VITE MIDDLEWARE ====================

@@ -33,6 +33,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Shield,
   ShieldCheck,
   ShoppingBag,
   ShoppingCart,
@@ -44,6 +45,7 @@ import {
   Trash2,
   TrendingUp,
   Upload,
+  UserCog,
   Users,
   Wallet,
   X,
@@ -51,6 +53,7 @@ import {
 import { apiFetch, getAuthToken, resolveApiUrl } from '../lib/api';
 import { readLocalPinMeta, saveLocalPin } from '../lib/localPin';
 import type { AppCtx } from '../lib/appTypes';
+import { getEmployeesHubConfig } from '../lib/employeesHub';
 import { downloadFile, formatDateAr, formatInt, formatMoney, formatNum, getLocalToday, labelKind } from '../lib/i18n';
 import { extractOutboxCreatedRefs, extractOutboxDepRefs, removeOutboxItem, updateOutboxItem } from '../lib/offline';
 import { usePWAInstall } from '../lib/pwa';
@@ -76,7 +79,6 @@ import {
   OrvexLogo,
   PrintButton,
   ScreenHeader,
-  SectionTabs,
   ToggleSwitch,
   btnDanger,
   btnEmerald,
@@ -86,7 +88,6 @@ import {
   inputCls,
   listGroupCls,
 } from './UiPrimitives';
-import { ModuleInternalNav } from './ModuleInternalNav';
 
 const ACTIONS: PermissionAction[] = ['view', 'add', 'edit', 'delete', 'approve', 'post', 'void', 'export'];
 const WORKDAY_LABELS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
@@ -218,6 +219,8 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [editEmpBranchId, setEditEmpBranchId] = useState('');
   const [empSaving, setEmpSaving] = useState(false);
   const [addEmpOpen, setAddEmpOpen] = useState(false);
+  const [empFilterOpen, setEmpFilterOpen] = useState(false);
+  const [userFilterOpen, setUserFilterOpen] = useState(false);
 
   const [uName, setUName] = useState('');
   const [uEmail, setUEmail] = useState('');
@@ -373,6 +376,9 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [snapLabel, setSnapLabel] = useState('نسخة مستقرة — v3.5');
   const [snapNotes, setSnapNotes] = useState('');
   const [snapBusy, setSnapBusy] = useState(false);
+  const [pendingDeleteTask, setPendingDeleteTask] = useState<{ id: string; title: string } | null>(null);
+  const [pendingDeleteApiKey, setPendingDeleteApiKey] = useState<{ id: string; name: string } | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [pendingSnapshotAction, setPendingSnapshotAction] = useState<{
     mode: 'restore' | 'delete';
     snap: VersionSnapshotMeta;
@@ -810,15 +816,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                       </label>
                       <button
                         type="button"
-                        onClick={async () => {
-                          try {
-                            await apiFetch(`/api/tasks/${t.id}`, { method: 'DELETE' });
-                            await ctx.refreshAll();
-                            ctx.notify('تم حذف المهمة', 'ok');
-                          } catch (err) {
-                            ctx.notify(err instanceof Error ? err.message : 'تعذر حذف المهمة', 'err');
-                          }
-                        }}
+                        onClick={() => setPendingDeleteTask({ id: t.id, title: t.title })}
                         className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--expense)] active:bg-[var(--expense-soft)] rounded-[var(--r-sm)] cursor-pointer shrink-0"
                         title="حذف المهمة"
                       >
@@ -833,6 +831,54 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             </div>
           </div>
         )}
+        <ConfirmSheet
+          open={Boolean(pendingDeleteTask)}
+          title="تأكيد حذف المهمة"
+          message={`هل أنت متأكد من حذف المهمة (${pendingDeleteTask?.title || ''})؟`}
+          confirmLabel="حذف المهمة"
+          cancelLabel="تراجع"
+          tone="danger"
+          busy={deleteBusy}
+          onCancel={() => setPendingDeleteTask(null)}
+          onConfirm={async () => {
+            if (!pendingDeleteTask) return;
+            setDeleteBusy(true);
+            try {
+              await apiFetch(`/api/tasks/${pendingDeleteTask.id}`, { method: 'DELETE' });
+              setPendingDeleteTask(null);
+              await ctx.refreshAll();
+              ctx.notify('تم حذف المهمة', 'ok');
+            } catch (err) {
+              ctx.notify(err instanceof Error ? err.message : 'تعذر حذف المهمة', 'err');
+            } finally {
+              setDeleteBusy(false);
+            }
+          }}
+        />
+        <ConfirmSheet
+          open={Boolean(pendingDeleteApiKey)}
+          title="تأكيد حذف مفتاح الربط"
+          message={`هل أنت متأكد من حذف وإلغاء مفتاح الربط (${pendingDeleteApiKey?.name || ''}) نهائياً؟ ستتوقف جميع التطبيقات المرتبطة به.`}
+          confirmLabel="حذف المفتاح"
+          cancelLabel="تراجع"
+          tone="danger"
+          busy={deleteBusy}
+          onCancel={() => setPendingDeleteApiKey(null)}
+          onConfirm={async () => {
+            if (!pendingDeleteApiKey) return;
+            setDeleteBusy(true);
+            try {
+              await apiFetch(`/api/integrations/apikeys/${pendingDeleteApiKey.id}`, { method: 'DELETE' });
+              setPendingDeleteApiKey(null);
+              await ctx.refreshAll();
+              ctx.notify('تم حذف مفتاح الربط بنجاح', 'ok');
+            } catch (err) {
+              ctx.notify(err instanceof Error ? err.message : 'تعذر حذف المفتاح', 'err');
+            } finally {
+              setDeleteBusy(false);
+            }
+          }}
+        />
       </div>
     );
   }
@@ -1510,16 +1556,101 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
 
   // ==================== ORV-079..086 HR, USERS, ROLES, PERMISSION MATRIX, PAYROLL ====================
   if (['ORV-079', 'ORV-080', 'ORV-081', 'ORV-082', 'ORV-083', 'ORV-084', 'ORV-085', 'ORV-086'].includes(sc)) {
-    const hrTabs = [
-      { id: 'ORV-079', label: 'قائمة الموظفين' },
-      { id: 'ORV-080', label: 'المستخدمون والصلاحيات' },
-      { id: 'ORV-081', label: 'الأدوار القياسية' },
-      { id: 'ORV-082', label: 'الصلاحيات التفصيلية' },
-      { id: 'ORV-083', label: 'الحضور والانصراف' },
-      { id: 'ORV-084', label: 'الرواتب والسلف' },
-      { id: 'ORV-085', label: 'العمولات' },
-      { id: 'ORV-086', label: 'الأداء' },
-    ].filter((t) => ctx.can(t.id));
+    const employeesCfg = getEmployeesHubConfig(ctx.can);
+    const DirChevron = ctx.lang === 'en' ? ChevronRight : ChevronLeft;
+    const isEmployeesHub =
+      sc === employeesCfg.hubEntryScreen && ctx.screenParam?.employeesHub === '1' && employeesCfg.hasHub;
+
+    if (isEmployeesHub) {
+      const empCount = ctx.ops?.employees?.length || 0;
+      const usrCount = ctx.ops?.users?.length || 0;
+      const todayKey = getLocalToday();
+      const todayPresent = (ctx.ops?.attendance || []).filter((a) => a.date === todayKey).length;
+      const getEmpHubMeta = (code: string) => {
+        switch (code) {
+          case 'ORV-079':
+            return {
+              title: 'الموظفون',
+              subtitle: `${empCount} موظف`,
+              icon: Users,
+              toneCls: 'bg-[var(--brand-soft)] border-[var(--brand)]/25 text-[var(--brand)]',
+            };
+          case 'ORV-080':
+            return {
+              title: 'المستخدمون والصلاحيات',
+              subtitle: `${usrCount} مستخدم`,
+              icon: UserCog,
+              toneCls: 'bg-[var(--income-soft)] border-[var(--income)]/25 text-[var(--income)]',
+            };
+          case 'ORV-081':
+            return {
+              title: 'الأدوار القياسية',
+              subtitle: '6 أدوار قياسية ثابتة',
+              icon: Shield,
+              toneCls: 'bg-[var(--surface-2)] border-[var(--bd)] text-[var(--brand)]',
+            };
+          case 'ORV-083':
+            return {
+              title: 'الحضور والانصراف',
+              subtitle: `${todayPresent} حضور اليوم`,
+              icon: ClipboardCheck,
+              toneCls: 'bg-[var(--income-soft)] border-[var(--income)]/25 text-[var(--income)]',
+            };
+          case 'ORV-084':
+            return {
+              title: 'الرواتب والسلف',
+              subtitle: 'مسيرات الرواتب والسلف المرحلة',
+              icon: Banknote,
+              toneCls: 'bg-[var(--surface-2)] border-[var(--bd)] text-[var(--brand)]',
+            };
+          case 'ORV-082':
+          default:
+            return {
+              title: 'الصلاحيات التفصيلية',
+              subtitle: 'مصفوفة صلاحيات الأدوار',
+              icon: Sliders,
+              toneCls: 'bg-[var(--surface-2)] border-[var(--bd)] text-[var(--tx)]',
+            };
+        }
+      };
+
+      return (
+        <div className="flex flex-col gap-3 pt-1" data-testid="employees-hub-view">
+          {employeesCfg.visibleCodes.map((code) => {
+            const meta = getEmpHubMeta(code);
+            const RowIcon = meta.icon;
+            return (
+              <button
+                key={code}
+                type="button"
+                data-testid={`employees-hub-${code}`}
+                onClick={() => ctx.go(code)}
+                className={`${cardCls} w-full px-4 py-5 flex items-center justify-between gap-3.5 text-start cursor-pointer select-none active:scale-[0.99] active:border-[var(--pri)] hover:border-[var(--pri)]/45 transition-all`}
+              >
+                <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                  <span className={`w-12 h-12 rounded-2xl border inline-flex items-center justify-center shrink-0 ${meta.toneCls}`}>
+                    <RowIcon className="w-6 h-6" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[16.5px] font-extrabold text-[var(--tx)] leading-snug truncate">
+                      {meta.title}
+                    </div>
+                    {meta.subtitle && (
+                      <div className="text-[13px] font-bold text-[var(--mu)] tabular-nums mt-0.5 truncate">
+                        {meta.subtitle}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <DirChevron className="w-5 h-5 text-[var(--mu)] shrink-0" />
+              </button>
+            );
+          })}
+
+        </div>
+      );
+    }
+
     const tenantRoles = (ctx.ops?.roles || []).filter((r) => r.role_key !== 'platform');
     const getEmpLoanBalance = (empId: string): number => {
       let bal = 0;
@@ -1549,7 +1680,6 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
       return (
         <div className="space-y-3">
           <ScreenHeader code="ORV-081" lang={ctx.lang} />
-          <SectionTabs tabs={hrTabs} activeId="ORV-081" onSelect={(id) => ctx.go(id)} />
 
           <div className={`${cardCls} p-3.5 text-xs text-[var(--text-muted)] leading-relaxed`}>
             يعتمد ORVEX ستة أدوار قياسية ثابتة غير قابلة للتكرار، مع عزل مالي صارم لدور مسؤول المنصة وإمكانية تخصيص صلاحيات كل مستخدم على حدة من شاشة المستخدمين.
@@ -1689,7 +1819,6 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               </div>
             }
           />
-          <SectionTabs tabs={hrTabs} activeId="ORV-082" onSelect={(id) => ctx.go(id)} />
 
           <div className={`${cardCls} p-3.5 space-y-2.5 text-xs`}>
             <div className="space-y-1">
@@ -1911,20 +2040,60 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
       const ownerCount = (ctx.ops?.users || []).filter((x) => x.role_key === 'owner').length;
 
       return (
-        <div className="space-y-3">
-          <ScreenHeader
-            code="ORV-080"
-            lang={ctx.lang}
-            actions={
-              <button type="button" onClick={() => setAdvancedUserOpen(true)} className={`${btnSecondary} text-xs`}>
-                <Plus className="w-4 h-4 text-[var(--brand)]" />
-                <span>مستخدم مخصص</span>
+        <div className="flex flex-col h-full min-h-0 gap-2.5" data-testid="employees-users-list">
+          <div className="shrink-0 flex items-center justify-between gap-2 px-1">
+            <div className="text-[13px] font-bold text-[var(--mu)] tabular-nums truncate min-w-0">
+              {filteredUsers.length} مستخدم · {(ctx.ops?.users || []).filter((u) => u.active).length} نشط
+            </div>
+            {ctx.can('ORV-081', 'view') && (
+              <button
+                type="button"
+                onClick={() => ctx.go('ORV-081')}
+                className={`${btnSecondary} shrink-0 min-h-[36px] px-3 text-[12.5px] font-extrabold`}
+              >
+                <Shield className="w-4 h-4 text-[var(--brand)]" />
+                <span>الأدوار</span>
               </button>
-            }
-          />
-          <SectionTabs tabs={hrTabs} activeId="ORV-080" onSelect={(id) => ctx.go(id)} />
+            )}
+          </div>
 
-          {ctx.user.roleKey === 'owner' && <TeamWorkersCard ctx={ctx} />}
+          <div className="shrink-0 flex items-center gap-1.5">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                className={`${inputCls} min-h-[44px] ps-9 ${userSearch ? 'pe-9' : ''}`}
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="بحث بالاسم أو البريد..."
+              />
+              {userSearch && (
+                <button
+                  type="button"
+                  aria-label="مسح البحث"
+                  onClick={() => setUserSearch('')}
+                  className="absolute end-1 top-1/2 -translate-y-1/2 w-8 h-8 rounded-[var(--r-xs)] inline-flex items-center justify-center text-[var(--text-muted)] active:text-[var(--text)] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setUserFilterOpen(true)}
+              aria-label="تصفية"
+              className={`shrink-0 min-h-[44px] px-3 rounded-[var(--r-btn)] border inline-flex items-center gap-1.5 text-[13px] font-extrabold cursor-pointer transition-colors ${
+                userRoleFilter
+                  ? 'bg-[var(--brand-soft)] border-[var(--brand)] text-[var(--brand)]'
+                  : 'bg-[var(--card)] border-[var(--bd)] text-[var(--tx)]'
+              }`}
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+              <span>تصفية</span>
+            </button>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain pe-0.5 space-y-2.5">
+            {ctx.user.roleKey === 'owner' && <TeamWorkersCard ctx={ctx} />}
 
           <BottomSheet
             open={advancedUserOpen}
@@ -2033,35 +2202,35 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             </div>
           </BottomSheet>
 
-          <div className={`${cardCls} p-3 grid grid-cols-2 gap-2`}>
-            <div className="relative min-w-0">
-              <Search className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                className={`${inputCls} ps-9 ${userSearch ? 'pe-9' : ''}`}
-                value={userSearch}
-                onChange={(e) => setUserSearch(e.target.value)}
-                placeholder="بحث بالاسم أو البريد..."
-              />
-              {userSearch && (
-                <button
-                  type="button"
-                  aria-label="مسح البحث"
-                  onClick={() => setUserSearch('')}
-                  className="absolute end-1 top-1/2 -translate-y-1/2 w-8 h-8 rounded-[var(--r-xs)] inline-flex items-center justify-center text-[var(--text-muted)] active:text-[var(--text)] cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
+          <BottomSheet
+            open={userFilterOpen}
+            onClose={() => setUserFilterOpen(false)}
+            title="تصفية المستخدمين"
+            footer={
+              <button type="button" onClick={() => setUserFilterOpen(false)} className={`${btnPrimary} w-full`}>
+                عرض النتائج ({filteredUsers.length})
+              </button>
+            }
+          >
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[12.5px] font-bold text-[var(--mu)] mb-1.5">الدور الوظيفي</label>
+                <select className={inputCls} value={userRoleFilter} onChange={(e) => setUserRoleFilter(e.target.value)} aria-label="تصفية بالدور">
+                  <option value="">كل الأدوار</option>
+                  {Object.entries(ROLE_CATALOG).map(([rk, meta]) => (
+                    <option key={rk} value={rk}>
+                      {meta.nameAr}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {userRoleFilter && (
+                <button type="button" onClick={() => setUserRoleFilter('')} className={`${btnSecondary} w-full`}>
+                  مسح التصفية
                 </button>
               )}
             </div>
-            <select className={inputCls} value={userRoleFilter} onChange={(e) => setUserRoleFilter(e.target.value)} aria-label="تصفية بالدور">
-              <option value="">كل الأدوار</option>
-              {Object.entries(ROLE_CATALOG).map(([rk, meta]) => (
-                <option key={rk} value={rk}>
-                  {meta.nameAr}
-                </option>
-              ))}
-            </select>
-          </div>
+          </BottomSheet>
 
           <div className={listGroupCls}>
             {filteredUsers.map((usr) => {
@@ -2223,6 +2392,18 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             {filteredUsers.length === 0 && (
               <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا يوجد مستخدمون مطابقون للبحث.</div>
             )}
+          </div>
+          </div>
+
+          <div className="shrink-0 pt-1">
+            <button
+              type="button"
+              onClick={() => setAdvancedUserOpen(true)}
+              className={`${btnPrimary} w-full min-h-[48px] text-[15px] font-extrabold`}
+            >
+              <Plus className="w-5 h-5" />
+              <span>إضافة مستخدم مخصص</span>
+            </button>
           </div>
 
           <BottomSheet
@@ -2589,7 +2770,6 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
       return (
         <div className="space-y-3">
           <ScreenHeader code="ORV-083" lang={ctx.lang} />
-          <SectionTabs tabs={hrTabs} activeId="ORV-083" onSelect={(id) => ctx.go(id)} />
 
           <div className={`${cardCls} p-3.5 space-y-2.5`}>
             {canChooseOtherEmp && employeesList.length > 0 && (
@@ -2705,7 +2885,6 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
       return (
         <div className="space-y-3">
           <ScreenHeader code="ORV-084" lang={ctx.lang} actions={<PrintButton />} />
-          <SectionTabs tabs={hrTabs} activeId="ORV-084" onSelect={(id) => ctx.go(id)} />
 
           <div className="grid grid-cols-2 gap-2.5">
             <div className={`${cardCls} p-3.5`}>
@@ -2882,58 +3061,92 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     });
 
     return (
-      <div className="space-y-3">
-        <ScreenHeader
-          code={sc}
-          lang={ctx.lang}
-          subtitle={`${ctx.ops?.employees?.length || 0} موظف · ${(ctx.ops?.employees || []).filter((e) => e.active).length} نشط`}
-          actions={
-            ctx.can('ORV-079', 'add') && (
-              <button
-                type="button"
-                onClick={() => setAddEmpOpen(true)}
-                className={btnPrimary}
-              >
-                <Plus className="w-4 h-4" />
-                <span>إضافة موظف</span>
-              </button>
-            )
-          }
-        />
-        <ModuleInternalNav
-          ctx={ctx}
-          moduleId="employees"
-          activeScreen={sc}
-          mode={sc === 'ORV-079' ? 'inline' : 'strip'}
-          metaByCode={{
-            'ORV-079': `${ctx.ops?.employees?.length || 0} موظف`,
-          }}
-        />
+      <div className="flex flex-col h-full min-h-0 gap-2.5" data-testid="employees-list-view">
+        <div className="shrink-0 flex items-center justify-between gap-2 px-1">
+          <div className="text-[13px] font-bold text-[var(--mu)] tabular-nums truncate min-w-0">
+            {filteredEmployees.length} موظف · {(ctx.ops?.employees || []).filter((e) => e.active).length} نشط
+          </div>
+          {ctx.user.roleKey === 'owner' && ctx.can('ORV-080', 'add') && (
+            <button
+              type="button"
+              onClick={() => ctx.go('ORV-080', { action: 'add' })}
+              className={`${btnSecondary} shrink-0 min-h-[36px] px-3 text-[12.5px] font-extrabold`}
+            >
+              <Plus className="w-4 h-4 text-[var(--brand)]" />
+              <span>إضافة عامل</span>
+            </button>
+          )}
+        </div>
 
-        <div className={`${cardCls} p-2.5 flex items-center gap-2`}>
-          <div className="relative flex-[1.45] min-w-0">
+        <div className="shrink-0 flex items-center gap-1.5">
+          <div className="relative flex-1 min-w-0">
             <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
             <input
-              className={`${inputCls} min-h-[40px] py-1.5 ps-9 text-[13px]`}
+              className={`${inputCls} min-h-[44px] py-1.5 ps-9 ${empSearch ? 'pe-9' : ''} text-[14px]`}
               value={empSearch}
               onChange={(e) => setEmpSearch(e.target.value)}
               placeholder="بحث بالاسم أو الجوال..."
             />
+            {empSearch && (
+              <button
+                type="button"
+                aria-label="مسح البحث"
+                onClick={() => setEmpSearch('')}
+                className="w-8 h-8 inline-flex items-center justify-center rounded-full text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1.5 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
-          <select
-            className={`${inputCls} flex-1 min-w-0 min-h-[40px] py-1.5 text-[12.5px] font-bold`}
-            value={empBranchFilter}
-            onChange={(e) => setEmpBranchFilter(e.target.value)}
-            aria-label="تصفية بالفرع"
+          <button
+            type="button"
+            onClick={() => setEmpFilterOpen(true)}
+            aria-label="تصفية"
+            className={`shrink-0 min-h-[44px] px-3 rounded-[var(--r-btn)] border inline-flex items-center gap-1.5 text-[13px] font-extrabold cursor-pointer transition-colors ${
+              empBranchFilter
+                ? 'bg-[var(--brand-soft)] border-[var(--brand)] text-[var(--brand)]'
+                : 'bg-[var(--card)] border-[var(--bd)] text-[var(--tx)]'
+            }`}
           >
-            <option value="">كل الفروع</option>
-            {branchesList.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-              </option>
-            ))}
-          </select>
+            <SlidersHorizontal className="w-4 h-4" />
+            <span>تصفية</span>
+          </button>
         </div>
+
+        <BottomSheet
+          open={empFilterOpen}
+          onClose={() => setEmpFilterOpen(false)}
+          title="تصفية الموظفين"
+          footer={
+            <button type="button" onClick={() => setEmpFilterOpen(false)} className={`${btnPrimary} w-full`}>
+              عرض النتائج ({filteredEmployees.length})
+            </button>
+          }
+        >
+          <div className="space-y-3">
+            <div>
+              <label className="block text-[12.5px] font-bold text-[var(--mu)] mb-1.5">الفرع</label>
+              <select
+                className={inputCls}
+                value={empBranchFilter}
+                onChange={(e) => setEmpBranchFilter(e.target.value)}
+                aria-label="تصفية بالفرع"
+              >
+                <option value="">كل الفروع</option>
+                {branchesList.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {empBranchFilter && (
+              <button type="button" onClick={() => setEmpBranchFilter('')} className={`${btnSecondary} w-full`}>
+                مسح التصفية
+              </button>
+            )}
+          </div>
+        </BottomSheet>
 
         <BottomSheet
           open={addEmpOpen}
@@ -3011,6 +3224,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
           </div>
         </BottomSheet>
 
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain pe-0.5">
         <div className={listGroupCls}>
           {filteredEmployees.map((e) => {
             const linkedAccount = (ctx.ops?.users || []).find((u) => u.id === e.user_id || u.rep_id === e.id);
@@ -3076,6 +3290,20 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا يوجد موظفون مطابقون للبحث.</div>
           )}
         </div>
+        </div>
+
+        {ctx.can('ORV-079', 'add') && (
+          <div className="shrink-0 pt-1">
+            <button
+              type="button"
+              onClick={() => setAddEmpOpen(true)}
+              className={`${btnPrimary} w-full min-h-[48px] text-[15px] font-extrabold`}
+            >
+              <Plus className="w-5 h-5" />
+              <span>إضافة موظف</span>
+            </button>
+          </div>
+        )}
 
         <BottomSheet
           open={Boolean(editingEmp)}
@@ -6146,16 +6374,9 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     {ctx.can('ORV-133', 'delete') && (
                       <button
                         type="button"
-                        onClick={async () => {
-                          try {
-                            await apiFetch(`/api/integrations/apikeys/${k.id}`, { method: 'DELETE' });
-                            await ctx.refreshAll();
-                            ctx.notify('تم حذف مفتاح الربط', 'ok');
-                          } catch (err) {
-                            ctx.notify(err instanceof Error ? err.message : 'تعذر حذف المفتاح', 'err');
-                          }
-                        }}
+                        onClick={() => setPendingDeleteApiKey({ id: k.id, name: k.name || k.id })}
                         className={`${btnDanger} min-h-[40px] px-3`}
+                        title="حذف مفتاح الربط"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

@@ -39,6 +39,7 @@ import {
   Search,
   ServerCog,
   Settings,
+  Share2,
   Shield,
   ShoppingBag,
   ShoppingCart,
@@ -57,11 +58,16 @@ import {
   X,
 } from 'lucide-react';
 import type { AppCtx } from '../lib/appTypes';
+import { getCustomersHubConfig } from '../lib/customersHub';
+import { getCustodyHubConfig } from '../lib/custodyHub';
+import { getEmployeesHubConfig } from '../lib/employeesHub';
+import { getInventoryHubConfig } from '../lib/inventoryHub';
 import { formatDateAr, formatNotificationText } from '../lib/i18n';
 import {
   canOpenScreen,
   getModuleForScreen,
   getScreenDisplayName,
+  useOrvexNav,
 } from '../lib/navContext';
 import { usePWAInstall } from '../lib/pwa';
 import { useViewport } from '../lib/useViewport';
@@ -113,8 +119,48 @@ export function ShellLayout({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [sidebarOpen]);
 
+  const navCtx = useOrvexNav();
   const { keyboardOpen } = useViewport();
   const isFullscreenSales = ['ORV-013', 'ORV-014', 'ORV-015', 'ORV-037', 'ORV-089'].includes(ctx.screen);
+  const hasBothReturnTypes = canOpenScreen('ORV-021', ctx.can) && canOpenScreen('ORV-039', ctx.can);
+  const isReturnsHubScreen = ctx.screen === 'ORV-021' && ctx.screenParam?.returnsHub === '1' && hasBothReturnTypes;
+  const isReturnsTypeScreen = (ctx.screen === 'ORV-021' && !isReturnsHubScreen) || ctx.screen === 'ORV-039';
+
+  const customersCfg = getCustomersHubConfig(ctx.can);
+  const isCustomersHubScreen =
+    ctx.screen === customersCfg.hubEntryScreen && ctx.screenParam?.customersHub === '1' && customersCfg.hasHub;
+  const isCustomersTypeScreen = (ctx.screen === 'ORV-022' && !isCustomersHubScreen) || ctx.screen === 'ORV-027';
+
+  const hasBothSupplierTypes = canOpenScreen('ORV-030', ctx.can) && canOpenScreen('ORV-035', ctx.can);
+  const isSuppliersHubScreen = ctx.screen === 'ORV-030' && ctx.screenParam?.suppliersHub === '1' && hasBothSupplierTypes;
+  const isSuppliersTypeScreen = (ctx.screen === 'ORV-030' && !isSuppliersHubScreen) || ctx.screen === 'ORV-035';
+
+  const custodyCfg = getCustodyHubConfig(ctx.can, ctx.settings, ctx.custodyList, ctx.user.repId);
+  const isCustodyHubScreen =
+    ctx.screen === custodyCfg.hubEntryScreen && ctx.screenParam?.custodyHub === '1' && custodyCfg.hasHub;
+  const isCustodyTypeScreen =
+    ['ORV-058', 'ORV-067', 'ORV-071'].includes(ctx.screen) && !isCustodyHubScreen;
+
+  const inventoryCfg = getInventoryHubConfig(ctx.can, ctx.settings, ctx.warehouses.length);
+  const isInventoryHubScreen =
+    ctx.screen === inventoryCfg.hubEntryScreen && ctx.screenParam?.inventoryHub === '1' && inventoryCfg.hasHub;
+  const isInventoryTypeScreen =
+    ['ORV-042', 'ORV-049', 'ORV-050', 'ORV-051', 'ORV-052', 'ORV-053', 'ORV-054', 'ORV-055', 'ORV-056', 'ORV-057'].includes(ctx.screen) &&
+    !isInventoryHubScreen;
+
+  const employeesCfg = getEmployeesHubConfig(ctx.can);
+  const isEmployeesHubScreen =
+    ctx.screen === employeesCfg.hubEntryScreen && ctx.screenParam?.employeesHub === '1' && employeesCfg.hasHub;
+  const isEmployeesTypeScreen =
+    ['ORV-079', 'ORV-080'].includes(ctx.screen) && !isEmployeesHubScreen;
+
+  const isFixedListViewport =
+    isReturnsTypeScreen ||
+    isCustomersTypeScreen ||
+    isSuppliersTypeScreen ||
+    isCustodyTypeScreen ||
+    isInventoryTypeScreen ||
+    isEmployeesTypeScreen;
 
   type SidebarItemDef = {
     id: string;
@@ -260,23 +306,41 @@ export function ShellLayout({
         title: ar ? 'الإعدادات' : 'Settings',
         icon: Settings,
         items: [
-          { id: 'set-gen', code: 'ORV-110', label: ar ? 'إعدادات المنشأة العامة' : 'Organization Settings', icon: Settings },
-          { id: 'set-br', code: 'ORV-111', label: ar ? 'الفروع والمواقع' : 'Branch Settings', icon: Building2 },
-          { id: 'set-tax', code: 'ORV-112', label: ar ? 'الضرائب' : 'Tax Settings', icon: Percent },
-          { id: 'set-cur', code: 'ORV-113', label: ar ? 'العملات وأسعار الصرف' : 'Currencies & Rates', icon: CreditCard },
+          { id: 'set-gen', code: 'ORV-110', label: ar ? 'الإعدادات' : 'Settings', icon: Settings },
+          { id: 'set-tax', code: 'ORV-112', label: ar ? 'الضرائب' : 'Taxes', icon: Percent },
+          { id: 'set-cur', code: 'ORV-113', label: ar ? 'العملات' : 'Currencies', icon: CreditCard },
           { id: 'set-num', code: 'ORV-114', label: ar ? 'ترقيم المستندات' : 'Document Numbering', icon: FileText },
-          { id: 'set-sub', code: 'ORV-116', label: ar ? 'الاشتراك والباقة' : 'Subscription', icon: Shield },
+          { id: 'set-br', code: 'ORV-111', label: ar ? 'الفروع' : 'Branches', icon: Building2 },
           { id: 'set-prt', code: 'ORV-144', label: ar ? 'الطباعة' : 'Printing', icon: Printer },
-          { id: 'set-bkp', code: 'ORV-117', label: ar ? 'النسخ الاحتياطي' : 'Backup', icon: Database },
-          { id: 'set-syn', code: 'ORV-119', label: ar ? 'العمل بدون إنترنت' : 'Offline Mode', icon: RefreshCw, badgeType: 'sync' },
-          { id: 'set-app', code: 'ORV-120', label: ar ? 'المظهر واللغة والأمان' : 'Theme, Language & Security', icon: Palette },
-          { id: 'set-hlp', code: 'ORV-146', label: ar ? 'المساعدة والدعم الفني' : 'Help & Support', icon: HelpCircle },
+          { id: 'set-app', code: 'ORV-120', label: ar ? 'المظهر واللغة' : 'Theme & Language', icon: Palette },
+          { id: 'set-sub', code: 'ORV-116', label: ar ? 'الاشتراك' : 'Subscription', icon: Shield },
           ...(ctx.user.roleKey === 'platform'
             ? [
                 { id: 'set-and', code: 'ORV-138', label: ar ? 'النشر وAndroid / AAB' : 'Deploy & Android / AAB', icon: Smartphone },
                 { id: 'set-qa', code: 'ORV-139', label: ar ? 'مختبر الاختبارات' : 'QA Test Lab', icon: ServerCog },
               ]
             : []),
+        ],
+      },
+      {
+        id: 'sec-backup-sync',
+        title: ar ? 'النسخ والبيانات' : 'Backup & Data',
+        icon: Database,
+        items: [
+          { id: 'set-bkp', code: 'ORV-117', label: ar ? 'النسخ الاحتياطي' : 'Backup', icon: Database },
+          { id: 'set-syn', code: 'ORV-119', label: ar ? 'المزامنة والعمل بدون إنترنت' : 'Sync & Offline Mode', icon: RefreshCw, badgeType: 'sync' },
+        ],
+      },
+      {
+        id: 'sec-help',
+        title: ar ? 'المساعدة' : 'Help',
+        icon: HelpCircle,
+        items: [
+          { id: 'set-hlp', code: 'ORV-146', label: ar ? 'المساعدة' : 'Help', icon: HelpCircle },
+          { id: 'set-upd', code: 'ORV-146', label: ar ? 'تحديث التطبيق' : 'App Update', icon: RefreshCw },
+          { id: 'set-priv', code: 'ORV-146', label: ar ? 'سياسة الخصوصية' : 'Privacy Policy', icon: Shield },
+          { id: 'set-share', code: 'ORV-146', label: ar ? 'مشاركة التطبيق' : 'Share App', icon: Share2 },
+          { id: 'set-about', code: 'ORV-146', label: ar ? 'عن ORVEX' : 'About ORVEX', icon: HelpCircle },
         ],
       },
     ];
@@ -297,7 +361,26 @@ export function ShellLayout({
   }, [sidebarOpen, ctx.screen, sidebarSections]);
 
   const hasInlineSearch = useMemo(
-    () => new Set(['ORV-012', 'ORV-036', 'ORV-022', 'ORV-030', 'ORV-042', 'ORV-067']).has(ctx.screen),
+    () =>
+      new Set([
+        'ORV-012',
+        'ORV-036',
+        'ORV-022',
+        'ORV-027',
+        'ORV-030',
+        'ORV-035',
+        'ORV-042',
+        'ORV-049',
+        'ORV-050',
+        'ORV-051',
+        'ORV-052',
+        'ORV-054',
+        'ORV-058',
+        'ORV-067',
+        'ORV-071',
+        'ORV-079',
+        'ORV-080',
+      ]).has(ctx.screen),
     [ctx.screen],
   );
 
@@ -357,7 +440,31 @@ export function ShellLayout({
   };
 
   const BackIcon = ctx.lang === 'ar' ? ArrowRight : ArrowLeft;
-  const subScreenLabel = getScreenDisplayName(ctx.screen, ctx.lang) || currentScreenMeta?.nameAr || ctx.screen;
+  const subScreenLabel = isReturnsHubScreen
+    ? ctx.lang === 'ar'
+      ? 'المرتجعات'
+      : 'Returns'
+    : isCustomersHubScreen
+        ? ctx.lang === 'ar'
+          ? 'العملاء'
+          : 'Customers'
+        : isSuppliersHubScreen
+          ? ctx.lang === 'ar'
+            ? 'الموردون'
+            : 'Suppliers'
+          : isCustodyHubScreen
+            ? ctx.lang === 'ar'
+              ? 'العهد والمصروفات'
+              : 'Custody & Expenses'
+            : isInventoryHubScreen
+              ? ctx.lang === 'ar'
+                ? 'المخزون'
+                : 'Inventory'
+              : isEmployeesHubScreen
+                ? ctx.lang === 'ar'
+                  ? 'الموظفون'
+                  : 'Employees'
+                : getScreenDisplayName(ctx.screen, ctx.lang) || currentScreenMeta?.nameAr || ctx.screen;
 
   const sidebarContent = (
     <div className="flex flex-col h-full bg-[var(--card)] text-[var(--tx)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
@@ -570,7 +677,9 @@ export function ShellLayout({
   return (
     <div
       className={`flex flex-col items-center bg-[var(--bg)] text-[var(--tx)] ${
-        isFullscreenSales ? 'h-[var(--app-vvh,100dvh)] max-h-[var(--app-vvh,100dvh)] overflow-hidden' : 'min-h-[var(--app-vvh,100dvh)]'
+        isFullscreenSales || isFixedListViewport
+          ? 'h-[var(--app-vvh,100dvh)] max-h-[var(--app-vvh,100dvh)] overflow-hidden'
+          : 'min-h-[var(--app-vvh,100dvh)]'
       }`}
     >
       {/* Mobile Slide-over Navigation Drawer */}
@@ -588,7 +697,7 @@ export function ShellLayout({
       {/* Mobile App Frame (Android-only 460px centered column) */}
       <div
         className={`relative flex-1 w-full max-w-[460px] flex flex-col bg-[var(--bg)] border-x border-[var(--bd)]/70 min-w-0 overflow-x-clip ${
-          isFullscreenSales ? 'min-h-0 h-full overflow-hidden' : 'min-h-[var(--app-vvh,100dvh)]'
+          isFullscreenSales || isFixedListViewport ? 'min-h-0 h-full overflow-hidden' : 'min-h-[var(--app-vvh,100dvh)]'
         }`}
       >
         {/* Subtle top aqua accent ONLY on Home dashboard — bottom wave removed globally */}
@@ -641,7 +750,7 @@ export function ShellLayout({
                     aria-label={ctx.lang === 'ar' ? 'رجوع للشاشة السابقة' : 'Go back'}
                     title={
                       ctx.previousScreen
-                        ? `${ctx.lang === 'ar' ? 'رجوع إلى' : 'Back to'}: ${getScreenDisplayName(ctx.previousScreen, ctx.lang)}`
+                        ? `${ctx.lang === 'ar' ? 'رجوع إلى' : 'Back to'}: ${navCtx?.previousTitle || getScreenDisplayName(ctx.previousScreen, ctx.lang)}`
                         : undefined
                     }
                     className={`${
@@ -788,9 +897,13 @@ export function ShellLayout({
             className={`relative z-10 flex-1 w-full min-w-0 ${
               isFullscreenSales
                 ? 'min-h-0 flex flex-col overflow-hidden px-0 pt-0 pb-0'
-                : keyboardOpen
-                  ? 'px-3.5 pt-1.5 pb-3'
-                  : 'px-4 pt-2 pb-[calc(92px+env(safe-area-inset-bottom))]'
+                : isFixedListViewport
+                  ? `min-h-0 flex flex-col overflow-hidden px-4 pt-2 ${
+                      keyboardOpen ? 'pb-2' : 'pb-[calc(90px+env(safe-area-inset-bottom))]'
+                    }`
+                  : keyboardOpen
+                    ? 'px-3.5 pt-1.5 pb-3'
+                    : 'px-4 pt-2 pb-[calc(92px+env(safe-area-inset-bottom))]'
             }`}
           >
             {children}

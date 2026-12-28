@@ -26,10 +26,6 @@ export function setDisplayPrefs(prefs: Partial<typeof displayPrefs>): void {
   };
 }
 
-export function getDisplayPrefs() {
-  return displayPrefs;
-}
-
 export function currencySymbol(currency = 'SAR', lang: Lang = 'ar'): string {
   const curr = CURRENCIES.find((c) => c.code === currency);
   if (curr) return lang === 'ar' ? curr.symbol : curr.code;

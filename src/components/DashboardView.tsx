@@ -44,6 +44,10 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
+import { getCustomersHubConfig } from '../lib/customersHub';
+import { getCustodyHubConfig } from '../lib/custodyHub';
+import { getEmployeesHubConfig } from '../lib/employeesHub';
+import { getInventoryHubConfig } from '../lib/inventoryHub';
 import { currencySymbol, formatDateAr, formatInt, formatMoney, formatNotificationText, formatNum, labelKind } from '../lib/i18n';
 import { canOpenScreen, MENU_SECTIONS, ORVEX_MENU_MODULES, type MainMenuModuleDef } from '../lib/navContext';
 import { ROLE_CATALOG } from '../shared/catalog';
@@ -74,13 +78,13 @@ const HOME_MODULE_IDS = [
   'customers',
   'suppliers',
   'inventory',
+  'stocktake',
   'custody',
   'accounting',
   'reports',
   'inquiries',
   'company_activity',
   'employees',
-  'targets',
   'settings',
 ];
 
@@ -113,6 +117,7 @@ const MODULE_TINT_VAR: Record<string, string> = {
   customers: '--info',
   suppliers: '--gold',
   inventory: '--pri',
+  stocktake: '--pri',
   custody: '--pri',
   accounting: '--er',
   reports: '--pri',
@@ -128,9 +133,10 @@ const HOME_CARD_COPY: Record<string, { titleAr: string; descAr: string; titleEn:
   sales: { titleAr: 'المبيعات', descAr: 'فاتورة بيع جديدة وعروض الأسعار', titleEn: 'Sales', descEn: 'New sale invoice & quotes' },
   purchases: { titleAr: 'المشتريات', descAr: 'فاتورة شراء جديدة وفواتير الشراء', titleEn: 'Purchases', descEn: 'New bill & purchase bills' },
   returns: { titleAr: 'المرتجعات', descAr: 'مرتجع المبيعات والمشتريات', titleEn: 'Returns', descEn: 'Sales & purchase returns' },
-  customers: { titleAr: 'العملاء', descAr: 'العملاء ومبيعات بدون عميل وفواتير البيع', titleEn: 'Customers', descEn: 'Customers, sales without customer & invoices' },
-  suppliers: { titleAr: 'الموردون', descAr: 'الموردون وسندات الدفع والديون', titleEn: 'Suppliers', descEn: 'Suppliers, payments & debts' },
-  inventory: { titleAr: 'المخزون', descAr: 'المنتجات والجرد ونواقص المخزون', titleEn: 'Inventory', descEn: 'Products, stocktake & low stock' },
+  customers: { titleAr: 'العملاء', descAr: 'العملاء وديون العملاء', titleEn: 'Customers', descEn: 'Customers & debts' },
+  suppliers: { titleAr: 'الموردون', descAr: 'الموردون وديون الموردين', titleEn: 'Suppliers', descEn: 'Suppliers & debts' },
+  inventory: { titleAr: 'المخزون', descAr: 'المنتجات ونواقص المخزون والمستودعات', titleEn: 'Inventory', descEn: 'Products, low stock & warehouses' },
+  stocktake: { titleAr: 'الجرد', descAr: 'مطابقة كمية البرنامج مع الفعلية', titleEn: 'Stocktake', descEn: 'Physical count & variance review' },
   custody: { titleAr: 'العهد والمصروفات', descAr: 'العهد والمصروفات والصندوق', titleEn: 'Custody & Expenses', descEn: 'Custody, expenses & cash' },
   accounting: { titleAr: 'المحاسبة', descAr: 'دفتر اليومية والقوائم المالية', titleEn: 'Accounting', descEn: 'Journal, ledger & statements' },
   reports: { titleAr: 'التقارير', descAr: 'تقارير المبيعات والأرباح والديون', titleEn: 'Reports', descEn: 'Sales, profit & debt reports' },
@@ -148,6 +154,7 @@ const MODULE_UNIQUE_ICON: Record<string, React.ComponentType<{ className?: strin
   purchases: ShoppingBag,
   returns: RotateCcw,
   inventory: Boxes,
+  stocktake: ClipboardCheck,
   accounting: BookOpen,
   reports: BarChart2,
   inquiries: FileSearch,
@@ -1107,7 +1114,67 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
                   key={mod.id}
                   type="button"
                   data-testid={`core-module-card-${mod.id}`}
-                  onClick={() => ctx.go(entryScreen)}
+                  onClick={() => {
+                    if (mod.id === 'customers') {
+                      const customersCfg = getCustomersHubConfig(ctx.can);
+                      if (customersCfg.hasHub) {
+                        ctx.go(customersCfg.hubEntryScreen, { customersHub: '1' });
+                      } else {
+                        ctx.go(customersCfg.hubEntryScreen);
+                      }
+                      return;
+                    }
+                    if (mod.id === 'suppliers') {
+                      const canSupList = canOpenScreen('ORV-030', ctx.can);
+                      const canSupDebts = canOpenScreen('ORV-035', ctx.can);
+                      if (canSupList && canSupDebts) {
+                        ctx.go('ORV-030', { suppliersHub: '1' });
+                      } else if (canSupList) {
+                        ctx.go('ORV-030');
+                      } else if (canSupDebts) {
+                        ctx.go('ORV-035');
+                      } else {
+                        ctx.go(entryScreen);
+                      }
+                      return;
+                    }
+                    if (mod.id === 'custody') {
+                      const custodyCfg = getCustodyHubConfig(ctx.can, ctx.settings, ctx.custodyList, ctx.user.repId);
+                      if (custodyCfg.hasHub) {
+                        ctx.go(custodyCfg.hubEntryScreen, { custodyHub: '1' });
+                      } else {
+                        ctx.go(custodyCfg.hubEntryScreen);
+                      }
+                      return;
+                    }
+                    if (mod.id === 'inventory') {
+                      const inventoryCfg = getInventoryHubConfig(ctx.can, ctx.settings, ctx.warehouses.length);
+                      if (inventoryCfg.hasHub) {
+                        ctx.go(inventoryCfg.hubEntryScreen, { inventoryHub: '1' });
+                      } else {
+                        ctx.go(inventoryCfg.hubEntryScreen);
+                      }
+                      return;
+                    }
+                    if (mod.id === 'employees') {
+                      const employeesCfg = getEmployeesHubConfig(ctx.can);
+                      if (employeesCfg.hasHub) {
+                        ctx.go(employeesCfg.hubEntryScreen, { employeesHub: '1' });
+                      } else {
+                        ctx.go(employeesCfg.hubEntryScreen);
+                      }
+                      return;
+                    }
+                    if (
+                      mod.id === 'returns' &&
+                      canOpenScreen('ORV-021', ctx.can) &&
+                      canOpenScreen('ORV-039', ctx.can)
+                    ) {
+                      ctx.go('ORV-021', { returnsHub: '1' });
+                    } else {
+                      ctx.go(entryScreen);
+                    }
+                  }}
                   style={{ '--cat-tint': `var(${tintVar})` } as React.CSSProperties}
                   className="rounded-2xl bg-[var(--card)] border border-[var(--bd)] shadow-[var(--sh)] px-3 py-3.5 text-start flex flex-col justify-between gap-2.5 min-h-[110px] min-w-0 cursor-pointer select-none transition-all active:scale-[0.98] active:border-[var(--pri)] hover:border-[var(--pri)]/45"
                 >
@@ -1462,15 +1529,17 @@ export function DashboardView({ ctx }: { ctx: AppCtx }) {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setCustomizerOpen(true)}
-          aria-label="تخصيص الشاشة الرئيسية"
-          className="h-10 px-3 rounded-[11px] bg-[var(--card)]/85 border border-[var(--bd)]/75 text-[12.5px] font-bold text-[var(--mu)] hover:text-[var(--tx)] active:border-[var(--pri)] inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
-        >
-          <SlidersHorizontal className="w-4 h-4 text-[var(--pri)]" />
-          <span>ترتيب</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setCustomizerOpen(true)}
+            aria-label="تخصيص الشاشة الرئيسية"
+            className="h-10 px-3 rounded-[11px] bg-[var(--card)]/85 border border-[var(--bd)]/75 text-[12.5px] font-bold text-[var(--mu)] hover:text-[var(--tx)] active:border-[var(--pri)] inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors whitespace-nowrap"
+          >
+            <SlidersHorizontal className="w-4 h-4 text-[var(--pri)]" />
+            <span>ترتيب</span>
+          </button>
+        </div>
       </div>
 
       {/* 2. Soft Emerald Alert Strip */}
