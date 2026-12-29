@@ -13,7 +13,13 @@ process.env.ORVEX_NO_LISTEN = '1';
 async function main() {
   const { app } = await import('../server.js');
   const { db, hashPassword, migrateLegacyRolesInDb, nowIso, seedTenantCore } = await import('../server/db.js');
-  const { hashToken, resolveEffectivePerms } = await import('../server/authPolicy.js');
+  const {
+    checkPasswordResetAttemptLimit,
+    checkPasswordResetRequestLimit,
+    hashToken,
+    isPasswordResetDeliveryAvailable,
+    resolveEffectivePerms,
+  } = await import('../server/authPolicy.js');
   const { ensureDemoSeed } = await import('../server/seed.js');
   const { default: BetterSqlite3 } = await import('better-sqlite3');
   const {
@@ -32,6 +38,7 @@ async function main() {
   const { buildBusinessContext, buildGeminiMinimalPayload, getAssistantQuota } = await import('../server/assistant.js');
   const { ASSISTANT_HISTORY_PREFIX, clearAssistantHistoryStorage, prepareSyncBatch } = await import('../src/lib/api.js');
   const { sortOutboxOldestFirst } = await import('../src/lib/offline.js');
+  const { fromMinor } = await import('../server/money.js');
 
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
@@ -552,8 +559,10 @@ async function main() {
         paid: number;
         remaining: number;
       };
-      assert.equal(invAfter.paid, 120);
-      assert.equal(invAfter.remaining, 80);
+      assert.equal(invAfter.paid, 12000);
+      assert.equal(invAfter.remaining, 8000);
+      assert.equal(fromMinor(invAfter.paid, 'SAR'), 120);
+      assert.equal(fromMinor(invAfter.remaining, 'SAR'), 80);
     });
 
     // 7. Offline Sync Idempotency, Full Backup/Restore, and Forgot/Reset Password OTP Flow
@@ -597,39 +606,112 @@ async function main() {
       const tbTenantA = getTrialBalance(tenantAId);
       assert.equal(tbTenantA.balanced, true, 'Tenant A trial balance must remain balanced after backup restore');
 
-      // Forgot/Reset Password secure OTP flow
-      const forgot = await api('/api/auth/forgot-password', {
+      // Disabled & hardened Password Reset checks (no code leak in any mode, request/attempt rate limits, 503 disabled)
+      assert.equal(isPasswordResetDeliveryAvailable(), false, 'Password reset delivery must remain disabled without email/SMS sender');
+
+      const prevDemoEnv = process.env.ORVEX_DEMO_MODE;
+      const prevNodeEnv = process.env.NODE_ENV;
+      try {
+        for (const mode of [
+          { demo: 'true', node: 'development' },
+          { demo: 'false', node: 'production' },
+        ]) {
+          process.env.ORVEX_DEMO_MODE = mode.demo;
+          process.env.NODE_ENV = mode.node;
+          const forgotCheck = await api('/api/auth/forgot-password', {
+            method: 'POST',
+            body: { email: `no-leak-${mode.node}@orvex.test` },
+          });
+          assert.equal(forgotCheck.status, 503, `forgot-password must return 503 when disabled (${mode.node})`);
+          assert.equal(forgotCheck.data.ok, false);
+          assert.equal(forgotCheck.data.disabled, true);
+          assert.equal(forgotCheck.data.devResetCode, undefined, `devResetCode must NEVER be returned (${mode.node})`);
+          assert.equal(forgotCheck.data.code, undefined, `code must NEVER be returned (${mode.node})`);
+          assert.equal(forgotCheck.data.resetCode, undefined, `resetCode must NEVER be returned (${mode.node})`);
+        }
+      } finally {
+        if (prevDemoEnv === undefined) delete process.env.ORVEX_DEMO_MODE;
+        else process.env.ORVEX_DEMO_MODE = prevDemoEnv;
+        if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = prevNodeEnv;
+      }
+
+      // Verify password_resets table stays empty for branchASupervisorEmail and reset-password does not alter password
+      const forgotOwner = await api('/api/auth/forgot-password', {
         method: 'POST',
         body: { email: branchASupervisorEmail },
       });
-      assert.equal(forgot.status, 200, 'forgot-password must return 200 with secure OTP flow');
-      assert.ok(forgot.data.ok, 'forgot-password must succeed');
-      const resetCode = forgot.data.devResetCode;
-      assert.ok(resetCode, 'devResetCode should be provided in test/demo mode');
+      assert.equal(forgotOwner.status, 503);
+      assert.equal(forgotOwner.data.devResetCode, undefined);
+      const resetRows = db
+        .prepare('SELECT COUNT(*) as c FROM password_resets WHERE lower(email) = lower(?)')
+        .get(branchASupervisorEmail) as { c: number };
+      assert.equal(resetRows.c, 0, 'Disabled forgot-password must not create reset tokens');
 
-      const reset = await api('/api/auth/reset-password', {
+      const resetAttempt = await api('/api/auth/reset-password', {
         method: 'POST',
         body: {
           email: branchASupervisorEmail,
-          code: resetCode,
+          code: '123456',
           newPassword: 'NewStrongPassword99!',
         },
       });
-      assert.equal(reset.status, 200, 'reset-password with valid OTP must succeed');
-      assert.ok(reset.data.ok, 'reset response ok');
+      assert.equal(resetAttempt.status, 503, 'reset-password must return 503 while disabled');
+      assert.equal(resetAttempt.data.ok, false);
+      assert.equal(resetAttempt.data.disabled, true);
 
-      const loginWithNew = await api('/api/auth/login', {
-        method: 'POST',
-        body: { email: branchASupervisorEmail, password: 'NewStrongPassword99!' },
-      });
-      assert.equal(loginWithNew.status, 200, 'Login with new password must succeed');
-      tenantAToken = loginWithNew.data.token;
-
-      const loginWithOld = await api('/api/auth/login', {
+      // Existing password and token remain unchanged
+      const loginExisting = await api('/api/auth/login', {
         method: 'POST',
         body: { email: branchASupervisorEmail, password: 'Password123!' },
       });
-      assert.equal(loginWithOld.status, 401, 'Old password must fail after password reset');
+      assert.equal(loginExisting.status, 200, 'Original password must remain valid when reset-password is disabled');
+      tenantAToken = loginExisting.data.token;
+
+      // Request rate limit: max 3 forgot-password requests per email, 4th returns 429
+      const reqLimitEmail = 'rate-limit-req@orvex.test';
+      for (let i = 0; i < 3; i++) {
+        const r = await api('/api/auth/forgot-password', {
+          method: 'POST',
+          body: { email: reqLimitEmail },
+        });
+        assert.equal(r.status, 503, `forgot-password request #${i + 1} should return 503 before limit`);
+        assert.equal(r.data.devResetCode, undefined);
+      }
+      const forgot429 = await api('/api/auth/forgot-password', {
+        method: 'POST',
+        body: { email: reqLimitEmail },
+      });
+      assert.equal(forgot429.status, 429, '4th forgot-password request for same email must return 429');
+      assert.ok(Number(forgot429.data.retryAfterSeconds) > 0, '429 must include retryAfterSeconds');
+      assert.equal(checkPasswordResetRequestLimit('127.0.0.1', reqLimitEmail).allowed, false);
+
+      // Attempt rate limit: max 5 reset-password attempts per email, 6th returns 429
+      const tryLimitEmail = 'rate-limit-try@orvex.test';
+      for (let i = 0; i < 5; i++) {
+        const r = await api('/api/auth/reset-password', {
+          method: 'POST',
+          body: { email: tryLimitEmail, code: `00000${i}`, newPassword: 'SomePassword99!' },
+        });
+        assert.equal(r.status, 503, `reset-password attempt #${i + 1} should return 503 before limit`);
+      }
+      const reset429 = await api('/api/auth/reset-password', {
+        method: 'POST',
+        body: { email: tryLimitEmail, code: '999999', newPassword: 'SomePassword99!' },
+      });
+      assert.equal(reset429.status, 429, '6th reset-password attempt for same email must return 429');
+      assert.ok(Number(reset429.data.retryAfterSeconds) > 0, '429 must include retryAfterSeconds');
+      assert.equal(checkPasswordResetAttemptLimit('127.0.0.1', tryLimitEmail).allowed, false);
+
+      // Confirm no legacy/alias password-reset/request or /confirm routes exist
+      assert.equal(
+        (await api('/api/auth/password-reset/request', { method: 'POST', body: { email: branchASupervisorEmail } })).status,
+        404,
+      );
+      assert.equal(
+        (await api('/api/auth/password-reset/confirm', { method: 'POST', body: { email: branchASupervisorEmail, code: '123456', newPassword: 'Password123!' } })).status,
+        404,
+      );
     });
 
     // 8. Phase 1 Safeguards: Settings subscription lock, goodsVariance custody & daily-close guard, purchase_return & unlinked voucher guard
@@ -1127,7 +1209,7 @@ async function main() {
       });
       assert.equal(purKeepCost.status, 200);
       const itemAfterPur = db.prepare('SELECT cost FROM items WHERE id = ?').get(settItemId) as { cost: number };
-      assert.equal(itemAfterPur.cost, 50, 'autoUpdateCostOnPurchase=false must preserve original item cost');
+      assert.equal(fromMinor(itemAfterPur.cost, 'SAR'), 50, 'autoUpdateCostOnPurchase=false must preserve original item cost');
 
       // 12e. maxDiscountPct=10 blocks 20% discount
       const overDiscSale = await api('/api/docs/post', {
@@ -1920,8 +2002,8 @@ async function main() {
         r2(cStmt.data.balance),
       );
       const sCreditAfter = db.prepare('SELECT paid, remaining FROM docs WHERE id = ?').get(sCredit.data.doc.id) as { paid: number; remaining: number };
-      assert.equal(r2(sCreditAfter.paid), 150, 'Linked receipt must update customer invoice paid');
-      assert.equal(r2(sCreditAfter.remaining), 250, 'Linked receipt must reduce customer invoice remaining');
+      assert.equal(fromMinor(sCreditAfter.paid, 'SAR'), 150, 'Linked receipt must update customer invoice paid');
+      assert.equal(fromMinor(sCreditAfter.remaining, 'SAR'), 250, 'Linked receipt must reduce customer invoice remaining');
 
       // 18d. Edit customer preserves opening and creditLimit when omitted
       const cEdit = await api('/api/parties', {
@@ -2201,7 +2283,7 @@ async function main() {
             if (l.acc === `${tid}-1000`) bal += Number(l.debit || 0) - Number(l.credit || 0);
           }
         }
-        return r2(bal);
+        return fromMinor(bal, 'SAR');
       };
 
       const cash0 = getCash();
@@ -2339,18 +2421,20 @@ async function main() {
             if (l.acc === `${tid}-${code}`) bal += Number(l.debit || 0) - Number(l.credit || 0);
           }
         }
-        return r2(bal);
+        return fromMinor(bal, 'SAR');
       };
-      const getItem = (id: string) =>
-        db.prepare('SELECT cost FROM items WHERE id = ?').get(id) as { cost: number };
+      const getItem = (id: string) => {
+        const row = db.prepare('SELECT cost FROM items WHERE id = ?').get(id) as { cost: number };
+        return { cost: fromMinor(row.cost, 'SAR') };
+      };
       const getItemQty = (id: string) =>
         (db.prepare('SELECT COALESCE(SUM(qty),0) as q FROM moves WHERE tenant_id = ? AND item_id = ?').get(tid, id) as { q: number }).q;
       const formatJournal = (journalId: string) => {
         const row = db.prepare('SELECT lines_json FROM journals WHERE id = ?').get(journalId) as { lines_json: string };
         return (JSON.parse(row.lines_json) as Array<{ acc: string; debit?: number; credit?: number }>).map((l) => ({
           acc: l.acc.replace(`${tid}-`, ''),
-          debit: r2(l.debit || 0),
-          credit: r2(l.credit || 0),
+          debit: fromMinor(l.debit || 0, 'SAR'),
+          credit: fromMinor(l.credit || 0, 'SAR'),
         }));
       };
 
@@ -3222,18 +3306,20 @@ async function main() {
       const verifyInvSyncAndBalance = (label: string) => {
         const tb = getTrialBalance(tid);
         assert.equal(tb.balanced, true, `${label}: Trial balance must stay balanced (Dr=${tb.totalDr}, Cr=${tb.totalCr})`);
-        const movesVal = r2(
+        const movesVal = fromMinor(
           (db.prepare('SELECT COALESCE(SUM(value),0) as v FROM moves WHERE tenant_id = ?').get(tid) as { v: number }).v,
+          'SAR',
         );
         const js = db.prepare('SELECT lines_json FROM journals WHERE tenant_id = ?').all(tid) as Array<{ lines_json: string }>;
-        let glInv = 0;
+        let glInvMinor = 0;
         for (const j of js) {
           for (const l of JSON.parse(j.lines_json) as Array<{ acc: string; debit?: number; credit?: number }>) {
             if (l.acc === `${tid}-1200` || l.acc === `${tid}-1260` || l.acc === `${tid}-1270`) {
-              glInv += Number(l.debit || 0) - Number(l.credit || 0);
+              glInvMinor += Number(l.debit || 0) - Number(l.credit || 0);
             }
           }
         }
+        const glInv = fromMinor(glInvMinor, 'SAR');
         assert.ok(
           Math.abs(r2(glInv) - movesVal) <= 0.01,
           `${label}: GL inventory (${r2(glInv)}) must match stock moves value (${movesVal})`,
@@ -3352,8 +3438,8 @@ async function main() {
       assert.equal(sRet1.status, 200, JSON.stringify(sRet1.data));
       assert.equal(r2(sRet1.data.doc.total), 300, 'sale_return must enforce original price (100x3=300) and original taxKind (zero)');
       const sRet1Move = db.prepare('SELECT cost, value FROM moves WHERE tenant_id = ? AND doc_id = ?').get(tid, sRet1.data.doc.id) as { cost: number; value: number };
-      assert.equal(r2(sRet1Move.cost), 54, 'sale_return must use original sale COGS cost (54), not tampered cost or newer cost');
-      assert.equal(r2(sRet1Move.value), 162);
+      assert.equal(fromMinor(sRet1Move.cost, 'SAR'), 54, 'sale_return must use original sale COGS cost (54), not tampered cost or newer cost');
+      assert.equal(fromMinor(sRet1Move.value, 'SAR'), 162);
 
       // Only 2 left returnable on sale1 -> returning 3 (or splitting 2+1 across two lines) must fail
       assert.equal(
@@ -3388,8 +3474,8 @@ async function main() {
       });
       assert.equal(rec1.status, 200);
       const saleAfterRec = db.prepare('SELECT paid, remaining FROM docs WHERE id = ?').get(sale1Id) as { paid: number; remaining: number };
-      assert.equal(r2(saleAfterRec.paid), 150);
-      assert.equal(r2(saleAfterRec.remaining), 350);
+      assert.equal(fromMinor(saleAfterRec.paid, 'SAR'), 150);
+      assert.equal(fromMinor(saleAfterRec.remaining, 'SAR'), 350);
 
       assert.equal(
         (await api(`/api/docs/${sale1Id}/void`, { method: 'POST', token: tok, body: { reason: 'محاولة إلغاء غير مسموحة' } })).status,
@@ -3399,8 +3485,8 @@ async function main() {
 
       assert.equal((await api(`/api/docs/${rec1.data.doc.id}/void`, { method: 'POST', token: tok, body: { reason: 'عكس قبض' } })).status, 200);
       const saleAfterVoidRec = db.prepare('SELECT paid, remaining FROM docs WHERE id = ?').get(sale1Id) as { paid: number; remaining: number };
-      assert.equal(r2(saleAfterVoidRec.paid), 0, 'Voiding linked receipt must revert sale paid to 0');
-      assert.equal(r2(saleAfterVoidRec.remaining), 500, 'Voiding linked receipt must restore sale remaining to 500');
+      assert.equal(fromMinor(saleAfterVoidRec.paid, 'SAR'), 0, 'Voiding linked receipt must revert sale paid to 0');
+      assert.equal(fromMinor(saleAfterVoidRec.remaining, 'SAR'), 500, 'Voiding linked receipt must restore sale remaining to 500');
 
       // Still blocked because sRet1 is active; once sRet1 is voided, voiding sale1 succeeds
       assert.equal(
@@ -4647,7 +4733,7 @@ async function main() {
       assert.equal(supRow.city, 'الرياض');
       assert.equal(Number(supRow.lat), 24.7136);
       assert.equal(Number(supRow.lng), 46.6753);
-      assert.equal(Number(supRow.opening), 350);
+      assert.equal(fromMinor(Number(supRow.opening), 'SAR'), 350);
 
       const openingDocs1 = db
         .prepare("SELECT COUNT(*) as c FROM docs WHERE tenant_id = ? AND kind = 'opening' AND party_id = ?")
@@ -5152,7 +5238,7 @@ async function main() {
       ); // Weighted avg = (200 + 400) / 20 = 30
       const setFifoRes = await api('/api/settings', { method: 'PUT', token: ownerTok, body: { valuationMethod: 'fifo' } });
       assert.equal(setFifoRes.status, 200);
-      assert.equal(setFifoRes.data.settings.valuationMethod, 'fifo');
+      assert.equal(setFifoRes.data.settings.valuationMethod, 'weighted_avg', 'Inventory costing must stay unified on weighted_avg');
       const saleValRes = await api('/api/docs/post', {
         method: 'POST',
         token: ownerTok,
@@ -5162,8 +5248,8 @@ async function main() {
       const cogsMoves = db
         .prepare('SELECT cost, value FROM moves WHERE tenant_id = ? AND doc_id = ?')
         .get(tid, saleValRes.data.doc.id) as { cost: number; value: number };
-      assert.equal(r2(cogsMoves.cost), 30, 'COGS must continue using Weighted Average (30) rather than FIFO (20)');
-      assert.equal(r2(Math.abs(cogsMoves.value)), 60);
+      assert.equal(fromMinor(cogsMoves.cost, 'SAR'), 30, 'COGS must use Weighted Average (30)');
+      assert.equal(fromMinor(Math.abs(cogsMoves.value), 'SAR'), 60);
       await api('/api/settings', { method: 'PUT', token: ownerTok, body: { valuationMethod: 'weighted_avg' } });
       // Stock is now 18 units
 

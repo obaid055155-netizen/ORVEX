@@ -52,6 +52,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, getAuthToken, resolveApiUrl } from '../lib/api';
 import { readLocalPinMeta, saveLocalPin } from '../lib/localPin';
+import { saveBlobToDevice } from '../lib/nativeFiles';
 import type { AppCtx } from '../lib/appTypes';
 import { getEmployeesHubConfig } from '../lib/employeesHub';
 import { downloadFile, formatDateAr, formatInt, formatMoney, formatNum, getLocalToday, labelKind } from '../lib/i18n';
@@ -70,7 +71,15 @@ import {
   isOwnerOnlyScreen,
   toggleCapabilityInPerms,
 } from '../shared/catalog';
+import {
+  BACKUP_EXCEEDS_LIMIT_HEADER,
+  BACKUP_SIZE_HEADER,
+  RESTORE_MAX_BYTES,
+  formatExportExceedsLimitWarning,
+  getUtf8ByteLength,
+} from '../shared/backupLimits';
 import type { OutboxItem, PermissionAction, PermissionMap, RoleKey, VersionSnapshotMeta } from '../shared/types';
+import { EncryptedBackupPanel } from './EncryptedBackupPanel';
 import { ACTION_LABELS_AR, RolePermissionsPreviewModal } from './RolePermissionHelpers';
 import { TeamWorkersCard } from './TeamWorkersCard';
 import {
@@ -308,7 +317,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [sAutoUpdateCost, setSAutoUpdateCost] = useState(ctx.settings.autoUpdateCostOnPurchase ?? true);
   const [sDefaultMinStock, setSDefaultMinStock] = useState(ctx.settings.defaultMinStock ?? 5);
   const [sTrackExpiry, setSTrackExpiry] = useState(ctx.settings.trackExpiryDates ?? true);
-  const [sValuationMethod, setSValuationMethod] = useState<'weighted_avg' | 'fifo'>(ctx.settings.valuationMethod || 'weighted_avg');
+  const [sValuationMethod, setSValuationMethod] = useState<'weighted_avg'>('weighted_avg');
   const [legacyDeleteTarget, setLegacyDeleteTarget] = useState<OutboxItem | null>(null);
   const [sCustPrefix, setSCustPrefix] = useState(ctx.settings.customerCodePrefix || 'CUS');
   const [sSupPrefix, setSSupPrefix] = useState(ctx.settings.supplierCodePrefix || 'SUP');
@@ -488,7 +497,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     setSAutoUpdateCost(s.autoUpdateCostOnPurchase ?? true);
     setSDefaultMinStock(s.defaultMinStock ?? 5);
     setSTrackExpiry(s.trackExpiryDates ?? true);
-    setSValuationMethod(s.valuationMethod || 'weighted_avg');
+    setSValuationMethod('weighted_avg');
     setSCustPrefix(s.customerCodePrefix || 'CUS');
     setSSupPrefix(s.supplierCodePrefix || 'SUP');
     setSPaymentTermsDays(s.defaultPaymentTermsDays ?? 30);
@@ -4135,7 +4144,12 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                               const res = await fetch(resolveApiUrl(`/api/snapshots/${snap.id}/download`), { headers, credentials: 'include' });
                               if (!res.ok) throw new Error('تعذر تنزيل اللقطة');
                               const txt = await res.text();
+                              const headerBytes = Number(res.headers.get(BACKUP_SIZE_HEADER) || 0);
+                              const actualBytes = Math.max(Number.isFinite(headerBytes) ? headerBytes : 0, getUtf8ByteLength(txt));
                               downloadFile(`orvex-snapshot-${snap.versionTag}.json`, txt, 'application/json');
+                              if (res.headers.get(BACKUP_EXCEEDS_LIMIT_HEADER) === '1' || actualBytes > RESTORE_MAX_BYTES) {
+                                ctx.notify(formatExportExceedsLimitWarning(actualBytes), 'warn');
+                              }
                             } catch (err) {
                               ctx.notify(err instanceof Error ? err.message : 'تعذر تنزيل اللقطة', 'err');
                             }
@@ -4215,51 +4229,10 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             }}
           />
 
-          <div className={`${cardCls} p-3.5 space-y-3`}>
-            <div className="grid grid-cols-1 gap-2">
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    const snap = await apiFetch('/api/backup/export');
-                    downloadFile(`orvex-backup-${getLocalToday()}.json`, JSON.stringify(snap, null, 2), 'application/json');
-                    ctx.notify('تم تنزيل النسخة الاحتياطية الكاملة', 'ok');
-                  } catch (err) {
-                    ctx.notify(err instanceof Error ? err.message : 'تعذر تصدير النسخة الاحتياطية', 'err');
-                  }
-                }}
-                className={`${btnPrimary} w-full`}
-              >
-                <Download className="w-4 h-4" />
-                <span>تنزيل نسخة احتياطية كاملة (JSON)</span>
-              </button>
-              <label className={`${btnSecondary} w-full cursor-pointer`}>
-                <Upload className="w-4 h-4" />
-                <span>استعادة من ملف JSON</span>
-                <input
-                  type="file"
-                  accept=".json"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    try {
-                      const txt = await file.text();
-                      JSON.parse(txt);
-                      await apiFetch('/api/backup/restore', { method: 'POST', body: txt });
-                      await ctx.refreshAll();
-                      ctx.notify('تمت الاستعادة من النسخة الاحتياطية', 'ok');
-                    } catch (err) {
-                      ctx.notify(err instanceof Error ? err.message : 'تعذر قراءة أو استعادة ملف النسخة الاحتياطية', 'err');
-                    } finally {
-                      e.target.value = '';
-                    }
-                  }}
-                />
-              </label>
-            </div>
+          <EncryptedBackupPanel ctx={ctx} onRestored={() => void loadSnapshots()} />
 
-            <div className="pt-3 border-t border-[var(--border)] space-y-2.5">
+          <div className={`${cardCls} p-3.5 space-y-3`}>
+            <div className="space-y-2.5">
               <div className="font-bold text-sm text-[var(--text)]">استيراد جماعي سريع (CSV: الاسم,السعر,التكلفة)</div>
               <select className={inputCls} value={csvImportEntity} onChange={(e) => setCsvImportEntity(e.target.value as 'items' | 'customers')}>
                 <option value="items">أصناف</option>
@@ -5720,13 +5693,8 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   <div>
                     <label className="block text-xs font-medium mb-1">طريقة تقييم المخزون</label>
                     <div className="px-3 py-2 rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface-2)] text-xs font-bold text-[var(--text)]">
-                      المتوسط المرجح (Weighted Average)
+                      {sValuationMethod === 'weighted_avg' ? 'المتوسط المرجح المتحرك (Weighted Average)' : 'المتوسط المرجح المتحرك (Weighted Average)'}
                     </div>
-                    {sValuationMethod === 'fifo' && (
-                      <div className="text-[11px] text-[var(--wa)] mt-1">
-                        ملاحظة: الإعداد المحفوظ لهذه المنشأة هو (FIFO)، والتشغيل الفعلي حالياً يتم بالمتوسط المرجح.
-                      </div>
-                    )}
                   </div>
                   <div>
                     <label className="block text-xs font-medium mb-1">الحد الأدنى الافتراضي للطلب</label>
@@ -6021,26 +5989,11 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
 
             {/* Group 12: Backup, Sync & Demo Reset */}
             {selectedGroup.id === 'backup_sync_settings' && (
-              <div className={`${cardCls} p-4 space-y-2.5`}>
-                <div className="text-xs text-[var(--text-muted)]">
+              <div className="space-y-2.5">
+                <div className={`${cardCls} px-4 py-2.5 text-xs text-[var(--text-muted)]`}>
                   العمليات المحلية المعلقة بالطابور: <strong className="font-mono-num text-[var(--text)]">{ctx.outbox.length}</strong>
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      const snap = await apiFetch('/api/backup/export');
-                      downloadFile(`orvex-backup-${getLocalToday()}.json`, JSON.stringify(snap, null, 2), 'application/json');
-                      ctx.notify('تم تنزيل النسخة الاحتياطية الكاملة بنجاح', 'ok');
-                    } catch (err) {
-                      ctx.notify(err instanceof Error ? err.message : 'تعذر التصدير', 'err');
-                    }
-                  }}
-                  className={`${btnPrimary} w-full text-xs`}
-                >
-                  <Download className="w-4 h-4" />
-                  <span>تنزيل نسخة احتياطية محلية (JSON)</span>
-                </button>
+                <EncryptedBackupPanel ctx={ctx} allowRestore={false} />
                 {ctx.user.isDemo && Boolean(ctx.demoMode) && canEditSettings && (
                   <button
                     type="button"
@@ -6453,15 +6406,16 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
           throw new Error(`تعذر تجهيز حزمة المشروع (${res.status})`);
         }
         const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'orvex-unified-app.zip';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-        ctx.notify('بدأ تنزيل ملف المشروع الكامل (orvex-unified-app.zip)', 'ok');
+        const result = await saveBlobToDevice(blob, 'orvex-unified-app.zip', {
+          title: 'orvex-unified-app.zip',
+          shareAfter: true,
+        });
+        if (result === 'error') {
+          throw new Error('تعذر حفظ أو مشاركة حزمة المشروع على الجهاز');
+        }
+        if (result !== 'cancelled') {
+          ctx.notify('تم تجهيز ملف المشروع الكامل (orvex-unified-app.zip)', 'ok');
+        }
       } catch (err) {
         ctx.notify(err instanceof Error ? err.message : 'تعذر تنزيل المشروع', 'err');
       }

@@ -834,7 +834,7 @@ export function PurchaseInvoiceScreen({
 
           <button
             type="button"
-            onClick={() => ctx.go('ORV-001')}
+            onClick={() => ctx.goBack()}
             aria-label="رجوع"
             className={`rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface-2)] flex items-center justify-center text-[var(--text)] active:scale-95 transition ${
               keyboardOpen ? 'w-8 h-8' : 'w-10 h-10'

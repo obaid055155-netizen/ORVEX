@@ -1,5 +1,6 @@
-import { db, nowIso, r2, todayIso, uid } from './db.js';
+import { db, getTenantCurrency, nowIso, r2, todayIso, uid } from './db.js';
 import { getTenantSettings } from './accounting.js';
+import { convertMinorForeignToBase, fromMinor, roundMoneyMajor, roundQty } from './money.js';
 import type {
   CommissionTier,
   LeaveRow,
@@ -76,6 +77,7 @@ export function computeWorkingDaysStats(
 }
 
 export function getCommissionTiers(tenantId: string): CommissionTier[] {
+  const baseCurrency = getTenantCurrency(tenantId);
   const rows = db
     .prepare('SELECT * FROM commission_tiers WHERE tenant_id = ? AND active = 1 ORDER BY min_pct ASC')
     .all(tenantId) as Array<{
@@ -94,7 +96,7 @@ export function getCommissionTiers(tenantId: string): CommissionTier[] {
     minPct: r.min_pct,
     maxPct: r.max_pct,
     ratePct: r.rate_pct,
-    bonusFixed: r.bonus_fixed,
+    bonusFixed: fromMinor(Math.round(Number(r.bonus_fixed || 0)), baseCurrency),
     bonusRatePct: r.bonus_rate_pct,
     active: Boolean(r.active),
   }));
@@ -142,10 +144,12 @@ export function evaluateTargetRecord(
     params.push(row.branch_id);
   }
 
+  const baseCurrency = settings.currency || getTenantCurrency(tenantId);
   const docs = db.prepare(sql).all(...params) as Array<{
     id: string;
     kind: string;
     party_id: string | null;
+    currency: string | null;
     sub_total: number;
     tax_amount: number;
     total: number;
@@ -162,26 +166,34 @@ export function evaluateTargetRecord(
   const includeTax = row.return_policy === 'gross_with_tax';
   const deductReturns = row.return_policy !== 'gross_with_tax' && row.return_policy !== 'gross_ex_tax';
 
-  const docAmountInBase = (d: (typeof docs)[number]) => {
-    const fx = Number(d.exchange_rate || 1);
-    if (includeTax) return r2(d.base_total || d.total / fx);
-    const netLocal = d.tax_mode === 'inclusive' ? r2(d.sub_total - d.tax_amount) : d.sub_total;
-    return r2(netLocal / fx);
+  const docAmountInBaseMinor = (d: (typeof docs)[number]): number => {
+    const docCurr = d.currency || baseCurrency;
+    const fx = Number(d.exchange_rate || 1) || 1;
+    if (includeTax) {
+      const baseTot = Math.round(Number(d.base_total || 0));
+      if (baseTot !== 0) return baseTot;
+      return convertMinorForeignToBase(Math.round(Number(d.total || 0)), fx, docCurr, baseCurrency);
+    }
+    const subMinor = Math.round(Number(d.sub_total || 0));
+    const taxMinor = Math.round(Number(d.tax_amount || 0));
+    const netLocalMinor = d.tax_mode === 'inclusive' ? subMinor - taxMinor : subMinor;
+    return convertMinorForeignToBase(netLocalMinor, fx, docCurr, baseCurrency);
   };
 
   if (row.metric_type === 'sales_amount') {
-    const grossSales = docs
+    const grossSalesMinor = docs
       .filter((d) => d.kind === 'sale' || d.kind === 'pos')
-      .reduce((s, d) => s + docAmountInBase(d), 0);
-    const returnsAmt = docs
+      .reduce((s, d) => s + docAmountInBaseMinor(d), 0);
+    const returnsAmtMinor = docs
       .filter((d) => d.kind === 'sale_return')
-      .reduce((s, d) => s + docAmountInBase(d), 0);
-    returnsDeducted = deductReturns ? r2(returnsAmt) : 0;
-    achievedValue = r2(Math.max(0, grossSales - returnsDeducted));
+      .reduce((s, d) => s + docAmountInBaseMinor(d), 0);
+    const returnsDeductedMinor = deductReturns ? returnsAmtMinor : 0;
+    returnsDeducted = fromMinor(returnsDeductedMinor, baseCurrency);
+    achievedValue = fromMinor(Math.max(0, grossSalesMinor - returnsDeductedMinor), baseCurrency);
   } else if (row.metric_type === 'collection_amount') {
     // Strictly cash/bank collections without double-counting receipts already linked into sale.paid
     const saleDocs = docs.filter((d) => d.kind === 'sale' || d.kind === 'pos');
-    const linkedBySale = new Map<string, number>();
+    const linkedBySaleMinor = new Map<string, number>();
     if (saleDocs.length > 0) {
       const saleIds = saleDocs.map((d) => d.id);
       const placeholders = saleIds.map(() => '?').join(',');
@@ -190,21 +202,34 @@ export function evaluateTargetRecord(
           `SELECT orig_doc_id, COALESCE(SUM(base_total), 0) as sum_base FROM docs WHERE tenant_id = ? AND status = 'posted' AND kind = 'receipt' AND orig_doc_id IN (${placeholders}) GROUP BY orig_doc_id`,
         )
         .all(tenantId, ...saleIds) as Array<{ orig_doc_id: string; sum_base: number }>;
-      for (const lr of linkedRows) linkedBySale.set(lr.orig_doc_id, r2(lr.sum_base));
+      for (const lr of linkedRows) linkedBySaleMinor.set(lr.orig_doc_id, Math.round(Number(lr.sum_base || 0)));
     }
-    const receiptsSum = docs
+    const receiptsSumMinor = docs
       .filter((d) => d.kind === 'receipt' || d.kind === 'installment_payment')
-      .reduce((s, d) => s + r2(d.base_total || d.total / (d.exchange_rate || 1)), 0);
-    const cashSalesSum = saleDocs.reduce((s, d) => {
-      const paidBase = r2((d.paid || 0) / (d.exchange_rate || 1));
-      const linkedBase = linkedBySale.get(d.id) || 0;
-      return s + Math.max(0, r2(paidBase - linkedBase));
+      .reduce((s, d) => {
+        const docCurr = d.currency || baseCurrency;
+        const fx = Number(d.exchange_rate || 1) || 1;
+        const baseTot = Math.round(Number(d.base_total || 0));
+        return s + (baseTot !== 0 ? baseTot : convertMinorForeignToBase(Math.round(Number(d.total || 0)), fx, docCurr, baseCurrency));
+      }, 0);
+    const cashSalesSumMinor = saleDocs.reduce((s, d) => {
+      const docCurr = d.currency || baseCurrency;
+      const fx = Number(d.exchange_rate || 1) || 1;
+      const paidBaseMinor = convertMinorForeignToBase(Math.round(Number(d.paid || 0)), fx, docCurr, baseCurrency);
+      const linkedBaseMinor = linkedBySaleMinor.get(d.id) || 0;
+      return s + Math.max(0, paidBaseMinor - linkedBaseMinor);
     }, 0);
-    const cashReturnRefunds = deductReturns
-      ? docs.filter((d) => d.kind === 'sale_return').reduce((s, d) => s + r2((d.paid || 0) / (d.exchange_rate || 1)), 0)
+    const cashReturnRefundsMinor = deductReturns
+      ? docs
+          .filter((d) => d.kind === 'sale_return')
+          .reduce((s, d) => {
+            const docCurr = d.currency || baseCurrency;
+            const fx = Number(d.exchange_rate || 1) || 1;
+            return s + convertMinorForeignToBase(Math.round(Number(d.paid || 0)), fx, docCurr, baseCurrency);
+          }, 0)
       : 0;
-    returnsDeducted = r2(cashReturnRefunds);
-    achievedValue = r2(Math.max(0, receiptsSum + cashSalesSum - cashReturnRefunds));
+    returnsDeducted = fromMinor(cashReturnRefundsMinor, baseCurrency);
+    achievedValue = fromMinor(Math.max(0, receiptsSumMinor + cashSalesSumMinor - cashReturnRefundsMinor), baseCurrency);
   } else if (row.metric_type === 'invoice_count') {
     achievedValue = docs.filter((d) => d.kind === 'sale' || d.kind === 'pos').length;
   } else if (row.metric_type === 'customer_count') {
@@ -216,22 +241,33 @@ export function evaluateTargetRecord(
     for (const d of docs) {
       if (!['sale', 'pos', 'sale_return'].includes(d.kind)) continue;
       const lines = JSON.parse(d.lines_json || '[]') as Array<{ qty?: number; unitFactor?: number }>;
-      const q = lines.reduce((s, l) => s + r2((l.qty || 0) * (l.unitFactor || 1)), 0);
-      if (d.kind === 'sale_return') qtyRet += q;
-      else qtySold += q;
+      const q = lines.reduce((s, l) => s + roundQty((l.qty || 0) * (l.unitFactor || 1)), 0);
+      if (d.kind === 'sale_return') qtyRet = roundQty(qtyRet + q);
+      else qtySold = roundQty(qtySold + q);
     }
-    returnsDeducted = deductReturns ? r2(qtyRet) : 0;
-    achievedValue = r2(Math.max(0, qtySold - returnsDeducted));
+    returnsDeducted = deductReturns ? roundQty(qtyRet) : 0;
+    achievedValue = roundQty(Math.max(0, qtySold - returnsDeducted));
   }
 
-  const targetValue = r2(row.target_value);
-  const remainingValue = r2(Math.max(0, targetValue - achievedValue));
-  const surplusValue = r2(Math.max(0, achievedValue - targetValue));
+  const monetary = row.metric_type === 'sales_amount' || row.metric_type === 'collection_amount';
+  const targetValue = monetary ? fromMinor(Math.round(Number(row.target_value || 0)), baseCurrency) : roundQty(Number(row.target_value || 0));
+  const remainingValue = monetary ? roundMoneyMajor(Math.max(0, targetValue - achievedValue), baseCurrency) : roundQty(Math.max(0, targetValue - achievedValue));
+  const surplusValue = monetary ? roundMoneyMajor(Math.max(0, achievedValue - targetValue), baseCurrency) : roundQty(Math.max(0, achievedValue - targetValue));
   const completionPct = targetValue > 0 ? Math.round((achievedValue / targetValue) * 1000) / 10 : 0;
 
-  const requiredDaily = wdStats.remainingWorkingDays > 0 ? r2(remainingValue / wdStats.remainingWorkingDays) : remainingValue;
-  const actualDailyAvg = wdStats.elapsedWorkingDays > 0 ? r2(achievedValue / wdStats.elapsedWorkingDays) : achievedValue;
-  const forecastValue = r2(actualDailyAvg * wdStats.totalWorkingDays);
+  const requiredDaily =
+    wdStats.remainingWorkingDays > 0
+      ? monetary
+        ? roundMoneyMajor(remainingValue / wdStats.remainingWorkingDays, baseCurrency)
+        : r2(remainingValue / wdStats.remainingWorkingDays)
+      : remainingValue;
+  const actualDailyAvg =
+    wdStats.elapsedWorkingDays > 0
+      ? monetary
+        ? roundMoneyMajor(achievedValue / wdStats.elapsedWorkingDays, baseCurrency)
+        : r2(achievedValue / wdStats.elapsedWorkingDays)
+      : achievedValue;
+  const forecastValue = monetary ? roundMoneyMajor(actualDailyAvg * wdStats.totalWorkingDays, baseCurrency) : r2(actualDailyAvg * wdStats.totalWorkingDays);
 
   const expectedPct = wdStats.totalWorkingDays > 0 ? (wdStats.elapsedWorkingDays / wdStats.totalWorkingDays) * 100 : 100;
   let paceStatus: 'ahead' | 'on_track' | 'behind' = 'on_track';
@@ -241,20 +277,18 @@ export function evaluateTargetRecord(
     paceStatus = 'behind';
   }
 
-  // Commission calculation (only monetary metrics carry financial commission, or count metrics use target's fixed bonus)
-  const monetary = row.metric_type === 'sales_amount' || row.metric_type === 'collection_amount';
   const matchedTier = tiers.find((t) => completionPct >= t.minPct && completionPct <= t.maxPct) || tiers[tiers.length - 1];
   const appliedRate = matchedTier ? matchedTier.ratePct : row.commission_rate || settings.commissionRate || 2.5;
   const tierName = matchedTier ? matchedTier.name : `نسبة ثابتة (${appliedRate}%)`;
 
-  const baseCommission = monetary ? r2((achievedValue * appliedRate) / 100) : 0;
+  const baseCommission = monetary ? roundMoneyMajor((achievedValue * appliedRate) / 100, baseCurrency) : 0;
   const overAchieveBonus =
     surplusValue > 0 && monetary
-      ? r2((surplusValue * (matchedTier?.bonusRatePct || settings.targetPolicy?.overAchieveBonusPct || 0)) / 100 + (matchedTier?.bonusFixed || 0))
+      ? roundMoneyMajor((surplusValue * (matchedTier?.bonusRatePct || settings.targetPolicy?.overAchieveBonusPct || 0)) / 100 + (matchedTier?.bonusFixed || 0), baseCurrency)
       : completionPct >= 100 && matchedTier
-        ? r2(matchedTier.bonusFixed)
+        ? roundMoneyMajor(matchedTier.bonusFixed, baseCurrency)
         : 0;
-  const totalCommission = r2(baseCommission + overAchieveBonus);
+  const totalCommission = roundMoneyMajor(baseCommission + overAchieveBonus, baseCurrency);
 
   let repName = row.scope_type === 'team' ? 'الفريق بالكامل' : 'الفرع الرئيسي';
   if (row.rep_id) {
@@ -343,11 +377,12 @@ export function getTenantTargetsBundle(tenantId: string, scopeRepId?: string | n
     }
   }
 
+  const baseCurrency = settings.currency || getTenantCurrency(tenantId);
   const revisionsRaw = db
     .prepare(
       scopeRepId
-        ? 'SELECT tr.* FROM target_revisions tr INNER JOIN sales_targets st ON tr.target_id = st.id WHERE tr.tenant_id = ? AND st.rep_id = ? ORDER BY tr.changed_at DESC LIMIT 100'
-        : 'SELECT * FROM target_revisions WHERE tenant_id = ? ORDER BY changed_at DESC LIMIT 100',
+        ? 'SELECT tr.*, st.metric_type FROM target_revisions tr INNER JOIN sales_targets st ON tr.target_id = st.id WHERE tr.tenant_id = ? AND st.rep_id = ? ORDER BY tr.changed_at DESC LIMIT 100'
+        : 'SELECT tr.*, st.metric_type FROM target_revisions tr LEFT JOIN sales_targets st ON tr.target_id = st.id WHERE tr.tenant_id = ? ORDER BY tr.changed_at DESC LIMIT 100',
     )
     .all(...(scopeRepId ? [tenantId, scopeRepId] : [tenantId])) as Array<{
     id: string;
@@ -359,19 +394,23 @@ export function getTenantTargetsBundle(tenantId: string, scopeRepId?: string | n
     reason: string;
     changed_by: string;
     changed_at: string;
+    metric_type: TargetMetric | null;
   }>;
 
-  const revisions: TargetRevisionRow[] = revisionsRaw.map((x) => ({
-    id: x.id,
-    targetId: x.target_id,
-    oldValue: x.old_value,
-    newValue: x.new_value,
-    oldCommissionRate: x.old_commission_rate,
-    newCommissionRate: x.new_commission_rate,
-    reason: x.reason,
-    changedBy: x.changed_by,
-    changedAt: x.changed_at,
-  }));
+  const revisions: TargetRevisionRow[] = revisionsRaw.map((x) => {
+    const isMon = !x.metric_type || x.metric_type === 'sales_amount' || x.metric_type === 'collection_amount';
+    return {
+      id: x.id,
+      targetId: x.target_id,
+      oldValue: isMon ? fromMinor(Math.round(Number(x.old_value || 0)), baseCurrency) : x.old_value,
+      newValue: isMon ? fromMinor(Math.round(Number(x.new_value || 0)), baseCurrency) : x.new_value,
+      oldCommissionRate: x.old_commission_rate,
+      newCommissionRate: x.new_commission_rate,
+      reason: x.reason,
+      changedBy: x.changed_by,
+      changedAt: x.changed_at,
+    };
+  });
 
   const leavesRaw = db
     .prepare(

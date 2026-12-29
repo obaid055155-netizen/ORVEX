@@ -118,7 +118,13 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
 
   const zatcaTlv = useMemo(() => {
     const cleanTax = (ctx.settings.taxNo || '').trim();
-    if (!selectedDoc || cleanTax.length < 9) return '';
+    if (!selectedDoc || cleanTax.length < 9 || ctx.settings.printShowQr === false) return '';
+    const isTaxSaleDoc = ['sale', 'pos', 'sale_return'].includes(selectedDoc.kind);
+    const isTaxPurchaseDoc =
+      ['purchase', 'purchase_return'].includes(selectedDoc.kind) &&
+      Boolean(ctx.settings.taxEnabled) &&
+      Number(selectedDoc.tax_amount || 0) > 0;
+    if (!isTaxSaleDoc && !isTaxPurchaseDoc) return '';
     return generateZatcaTlv(
       ctx.settings.commercialName || ctx.settings.name || 'ORVEX',
       cleanTax,
@@ -126,7 +132,7 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
       selectedDoc.total,
       selectedDoc.tax_amount,
     );
-  }, [selectedDoc, ctx.settings.commercialName, ctx.settings.name, ctx.settings.taxNo]);
+  }, [selectedDoc, ctx.settings.commercialName, ctx.settings.name, ctx.settings.taxNo, ctx.settings.taxEnabled, ctx.settings.printShowQr]);
 
   useEffect(() => {
     if (!zatcaTlv || !['ORV-016', 'ORV-017', 'ORV-018'].includes(sc)) {
@@ -1643,7 +1649,7 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
           <div className="mt-4 pt-3 border-t border-dashed border-[var(--border-strong)] text-[11px] text-[var(--text-muted)] flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-1 min-w-0 flex-1">
               <div className="font-semibold text-[var(--text)]">{ctx.settings.footer}</div>
-              {ctx.settings.printShowQr !== false && (
+              {ctx.settings.printShowQr !== false && zatcaTlv && (
                 <div className="font-mono-num text-[10px] break-all opacity-80">ZATCA TLV: {zatcaTlv}</div>
               )}
             </div>

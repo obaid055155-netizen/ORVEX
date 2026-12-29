@@ -11,6 +11,7 @@ import {
 } from './accounting.js';
 import { branchFilterSql, canAccessWarehouseLoc, getUserWarehouseScopeIds, isBranchScopedRole, isFieldRepUser } from './authPolicy.js';
 import { canPerm, db, nowIso, r2, todayIso, uid } from './db.js';
+import { convertMinorForeignToBase, fromMinor, getCurrencyDecimals, roundMoneyMajor, roundQty } from './money.js';
 import { findDuplicateCandidates, type DuplicateMatch } from './scans.js';
 import { DEFAULT_ROLE_PERMS } from '../src/shared/catalog.js';
 import type { RoleKey, UserSession } from '../src/shared/types.js';
@@ -728,8 +729,8 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
   if (!canSeeCustomers) unauthorizedTopics.push('العملاء وأرصدتهم');
   if (!canSeeSuppliers) unauthorizedTopics.push('الموردون ومستحقاتهم');
 
-  const arByParty = new Map<string, number>();
-  const apByParty = new Map<string, number>();
+  const arByPartyMinor = new Map<string, number>();
+  const apByPartyMinor = new Map<string, number>();
   if (canSeeCustomerBal || canSeeSupplierBal) {
     const arAcc = `${tId}-1100`;
     const apAcc = `${tId}-2000`;
@@ -743,10 +744,12 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
       }
       for (const l of lines) {
         if (!l.partyId) continue;
+        const debMinor = Math.round(Number(l.debit || 0));
+        const crMinor = Math.round(Number(l.credit || 0));
         if (canSeeCustomerBal && l.acc === arAcc) {
-          arByParty.set(l.partyId, r2((arByParty.get(l.partyId) || 0) + (l.debit || 0) - (l.credit || 0)));
+          arByPartyMinor.set(l.partyId, (arByPartyMinor.get(l.partyId) || 0) + (debMinor - crMinor));
         } else if (canSeeSupplierBal && l.acc === apAcc) {
-          apByParty.set(l.partyId, r2((apByParty.get(l.partyId) || 0) + (l.credit || 0) - (l.debit || 0)));
+          apByPartyMinor.set(l.partyId, (apByPartyMinor.get(l.partyId) || 0) + (crMinor - debMinor));
         }
       }
     }
@@ -773,17 +776,18 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
 
     const allCustomers: Array<{ id: string; name: string; balance: number; creditLimit: number; normPhone: string }> = [];
     const allSuppliers: Array<{ id: string; name: string; balance: number; normPhone: string }> = [];
-    let totalCustomerReceivables = 0;
+    let totalCustomerReceivablesMinor = 0;
     let customersWithBalanceCount = 0;
-    let totalSupplierPayables = 0;
+    let totalSupplierPayablesMinor = 0;
     let suppliersWithBalanceCount = 0;
 
     for (const p of pRows) {
       if (p.type === 'customer' && !canSeeCustomers) continue;
       if (p.type === 'supplier' && !canSeeSuppliers) continue;
-      const bal = p.type === 'customer'
-        ? (canSeeCustomerBal ? r2(arByParty.get(p.id) || 0) : 0)
-        : (canSeeSupplierBal ? r2(apByParty.get(p.id) || 0) : 0);
+      const balMinor = p.type === 'customer'
+        ? (canSeeCustomerBal ? (arByPartyMinor.get(p.id) || 0) : 0)
+        : (canSeeSupplierBal ? (apByPartyMinor.get(p.id) || 0) : 0);
+      const bal = fromMinor(balMinor, currency);
       const normPhone = sanitizePhoneDigits(p.phone || '');
       partyById.set(p.id, {
         id: p.id,
@@ -796,15 +800,17 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
         phoneByNormalized.set(normPhone, { phone: normPhone, name: p.name });
       }
       if (p.type === 'customer') {
-        totalCustomerReceivables = r2(totalCustomerReceivables + bal);
-        if (Math.abs(bal) > 0.01) customersWithBalanceCount++;
-        allCustomers.push({ id: p.id, name: p.name, balance: bal, creditLimit: r2(p.credit_limit || 0), normPhone });
+        totalCustomerReceivablesMinor += balMinor;
+        if (balMinor !== 0) customersWithBalanceCount++;
+        allCustomers.push({ id: p.id, name: p.name, balance: bal, creditLimit: fromMinor(Math.round(Number(p.credit_limit || 0)), currency), normPhone });
       } else if (p.type === 'supplier') {
-        totalSupplierPayables = r2(totalSupplierPayables + bal);
-        if (Math.abs(bal) > 0.01) suppliersWithBalanceCount++;
+        totalSupplierPayablesMinor += balMinor;
+        if (balMinor !== 0) suppliersWithBalanceCount++;
         allSuppliers.push({ id: p.id, name: p.name, balance: bal, normPhone });
       }
     }
+    const totalCustomerReceivables = fromMinor(totalCustomerReceivablesMinor, currency);
+    const totalSupplierPayables = fromMinor(totalSupplierPayablesMinor, currency);
 
     const STOP_WORDS = new Set(['عميل', 'العميل', 'مورد', 'المورد', 'صنف', 'الصنف', 'منتج', 'المنتج', 'فاتوره', 'الفاتوره', 'مؤسسه', 'شركه', 'محل', 'متجر', 'اعطني', 'تفاصيل', 'رصيد', 'حساب', 'كم', 'عند', 'على', 'الي', 'من', 'في', 'عن', 'هذا', 'هذه', 'اللي', 'ايش', 'وش', 'شو', 'وين', 'هل', 'لي', 'له']);
     const meaningfulTokens = queryTokens.filter((tok) => tok.length >= 2 && !STOP_WORDS.has(tok));
@@ -940,57 +946,57 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
     const runAgg = (extraWhere: string, extraParams: unknown[]) => {
       const rows = db
         .prepare(
-          `SELECT kind, COUNT(*) AS cnt,
-                  COALESCE(SUM(COALESCE(NULLIF(base_total, 0), total)), 0) AS total_amt,
-                  COALESCE(SUM(COALESCE(NULLIF(base_total, 0), total) - (COALESCE(tax_amount, 0) / COALESCE(NULLIF(exchange_rate, 0), 1))), 0) AS net_before_tax_amt,
-                  COALESCE(SUM(remaining), 0) AS remaining_amt
+          `SELECT kind, currency, exchange_rate, total, base_total, tax_amount, remaining
            FROM docs
-           WHERE ${baseWhere} ${extraWhere}
-           GROUP BY kind`,
+           WHERE ${baseWhere} ${extraWhere}`,
         )
         .all(...baseParams, ...extraParams) as Array<{
           kind: string;
-          cnt: number;
-          total_amt: number;
-          net_before_tax_amt: number;
-          remaining_amt: number;
+          currency: string | null;
+          exchange_rate: number | null;
+          total: number;
+          base_total: number;
+          tax_amount: number;
+          remaining: number;
         }>;
-      const agg = {
-        salesCount: 0,
-        salesTotal: 0,
-        salesNetBeforeTax: 0,
-        salesRemaining: 0,
-        salesReturnsCount: 0,
-        returnsTotal: 0,
-        returnsNetBeforeTax: 0,
-        purchasesCount: 0,
-        purchasesTotal: 0,
-        purchasesRemaining: 0,
-        purchaseReturnsTotal: 0,
-        receiptsCount: 0,
-        receiptsTotal: 0,
-        paymentsCount: 0,
-        paymentsTotal: 0,
-        expensesCount: 0,
-        expensesTotal: 0,
-        salesMinusExpenses: 0,
-        salesMinusPurchases: 0,
-      };
+      const minorAgg: Record<string, { cnt: number; totalMinor: number; netBtMinor: number; remMinor: number }> = {};
       for (const r of rows) {
-        const tot = r2(r.total_amt || 0);
-        const netBt = r2(r.net_before_tax_amt || 0);
-        const rem = r2(r.remaining_amt || 0);
-        const cnt = Number(r.cnt || 0);
-        if (r.kind === 'sale') { agg.salesCount = cnt; agg.salesTotal = tot; agg.salesNetBeforeTax = netBt; agg.salesRemaining = rem; }
-        else if (r.kind === 'sale_return') { agg.salesReturnsCount = cnt; agg.returnsTotal = tot; agg.returnsNetBeforeTax = netBt; }
-        else if (r.kind === 'purchase') { agg.purchasesCount = cnt; agg.purchasesTotal = tot; agg.purchasesRemaining = rem; }
-        else if (r.kind === 'purchase_return') { agg.purchaseReturnsTotal = tot; }
-        else if (r.kind === 'receipt') { agg.receiptsCount = cnt; agg.receiptsTotal = tot; }
-        else if (r.kind === 'payment') { agg.paymentsCount = cnt; agg.paymentsTotal = tot; }
-        else if (r.kind === 'expense') { agg.expensesCount = cnt; agg.expensesTotal = tot; }
+        const docCurr = r.currency || currency;
+        const fx = Number(r.exchange_rate || 1) || 1;
+        const baseTotMinorRaw = Math.round(Number(r.base_total || 0));
+        const totBaseMinor = baseTotMinorRaw !== 0
+          ? baseTotMinorRaw
+          : convertMinorForeignToBase(Math.round(Number(r.total || 0)), fx, docCurr, currency);
+        const taxBaseMinor = convertMinorForeignToBase(Math.round(Number(r.tax_amount || 0)), fx, docCurr, currency);
+        const remBaseMinor = convertMinorForeignToBase(Math.round(Number(r.remaining || 0)), fx, docCurr, currency);
+        if (!minorAgg[r.kind]) minorAgg[r.kind] = { cnt: 0, totalMinor: 0, netBtMinor: 0, remMinor: 0 };
+        minorAgg[r.kind].cnt += 1;
+        minorAgg[r.kind].totalMinor += totBaseMinor;
+        minorAgg[r.kind].netBtMinor += (totBaseMinor - taxBaseMinor);
+        minorAgg[r.kind].remMinor += remBaseMinor;
       }
-      agg.salesMinusExpenses = r2(agg.salesTotal - agg.expensesTotal);
-      agg.salesMinusPurchases = r2(agg.salesTotal - agg.purchasesTotal);
+
+      const agg = {
+        salesCount: minorAgg.sale?.cnt || 0,
+        salesTotal: fromMinor(minorAgg.sale?.totalMinor || 0, currency),
+        salesNetBeforeTax: fromMinor(minorAgg.sale?.netBtMinor || 0, currency),
+        salesRemaining: fromMinor(minorAgg.sale?.remMinor || 0, currency),
+        salesReturnsCount: minorAgg.sale_return?.cnt || 0,
+        returnsTotal: fromMinor(minorAgg.sale_return?.totalMinor || 0, currency),
+        returnsNetBeforeTax: fromMinor(minorAgg.sale_return?.netBtMinor || 0, currency),
+        purchasesCount: minorAgg.purchase?.cnt || 0,
+        purchasesTotal: fromMinor(minorAgg.purchase?.totalMinor || 0, currency),
+        purchasesRemaining: fromMinor(minorAgg.purchase?.remMinor || 0, currency),
+        purchaseReturnsTotal: fromMinor(minorAgg.purchase_return?.totalMinor || 0, currency),
+        receiptsCount: minorAgg.receipt?.cnt || 0,
+        receiptsTotal: fromMinor(minorAgg.receipt?.totalMinor || 0, currency),
+        paymentsCount: minorAgg.payment?.cnt || 0,
+        paymentsTotal: fromMinor(minorAgg.payment?.totalMinor || 0, currency),
+        expensesCount: minorAgg.expense?.cnt || 0,
+        expensesTotal: fromMinor(minorAgg.expense?.totalMinor || 0, currency),
+        salesMinusExpenses: fromMinor((minorAgg.sale?.totalMinor || 0) - (minorAgg.expense?.totalMinor || 0), currency),
+        salesMinusPurchases: fromMinor((minorAgg.sale?.totalMinor || 0) - (minorAgg.purchase?.totalMinor || 0), currency),
+      };
       return agg;
     };
 
@@ -1037,32 +1043,30 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
     // Overdue sales across ALL posted sales (NO LIMIT 300!)
     const canSeeOverdue = (canView('ORV-012') || canView('ORV-027') || canView('ORV-022')) && allowedDocKinds.includes('sale');
     if (canSeeOverdue) {
-      const overdueSum = db
+      const allOverdueRows = db
         .prepare(
-          `SELECT COUNT(*) AS cnt, COALESCE(SUM(remaining), 0) AS total_rem
+          `SELECT id, code, date, due_date, currency, exchange_rate, remaining, party_id
            FROM docs
            WHERE ${baseWhere}
              AND kind = 'sale'
-             AND remaining > 0.01
-             AND (CASE WHEN due_date IS NOT NULL AND due_date != '' THEN due_date ELSE date END) < ?`,
-        )
-        .get(...baseParams, today) as { cnt: number; total_rem: number };
-
-      const overdueRows = db
-        .prepare(
-          `SELECT id, code, date, due_date, remaining, party_id
-           FROM docs
-           WHERE ${baseWhere}
-             AND kind = 'sale'
-             AND remaining > 0.01
+             AND remaining > 0
              AND (CASE WHEN due_date IS NOT NULL AND due_date != '' THEN due_date ELSE date END) < ?
-           ORDER BY remaining DESC, date ASC
-           LIMIT 15`,
+           ORDER BY remaining DESC, date ASC`,
         )
-        .all(...baseParams, today) as Array<{ id: string; code: string; date: string; due_date: string; remaining: number; party_id: string | null }>;
+        .all(...baseParams, today) as Array<{ id: string; code: string; date: string; due_date: string; currency: string | null; exchange_rate: number | null; remaining: number; party_id: string | null }>;
 
-      const overdueTotal = r2(overdueSum.total_rem || 0);
-      const overdueCount = Number(overdueSum.cnt || 0);
+      let overdueTotalBaseMinor = 0;
+      const hydratedOverdue = allOverdueRows.map((o) => {
+        const docCurr = o.currency || currency;
+        const fx = Number(o.exchange_rate || 1) || 1;
+        const remBaseMinor = convertMinorForeignToBase(Math.round(Number(o.remaining || 0)), fx, docCurr, currency);
+        overdueTotalBaseMinor += remBaseMinor;
+        return { ...o, remBaseMinor, remMajor: fromMinor(remBaseMinor, currency) };
+      });
+      hydratedOverdue.sort((a, b) => b.remBaseMinor - a.remBaseMinor || a.date.localeCompare(b.date));
+      const overdueRows = hydratedOverdue.slice(0, 15);
+      const overdueTotal = fromMinor(overdueTotalBaseMinor, currency);
+      const overdueCount = hydratedOverdue.length;
       summary.overdueSummary = {
         totalCount: overdueCount,
         totalRemaining: overdueTotal,
@@ -1076,7 +1080,7 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
         const srcId = `doc:${o.id}`;
         const nav = docScreenForKind('sale', o.id);
         if (nav) {
-          registerSource({ id: srcId, label: `فاتورة ${o.code}`, screen: nav.screen, params: nav.params, value: formatMoneyForSource(r2(o.remaining), currency), kind: 'doc' });
+          registerSource({ id: srcId, label: `فاتورة ${o.code}`, screen: nav.screen, params: nav.params, value: formatMoneyForSource(o.remMajor, currency), kind: 'doc' });
         }
         const safePhone = canSeeCustomerPhone && party?.phone ? sanitizePhoneDigits(party.phone) : '';
         if (safePhone) {
@@ -1085,7 +1089,7 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
             customer: party?.name || 'عميل',
             partyId: o.party_id,
             phone: safePhone,
-            remaining: r2(o.remaining),
+            remaining: o.remMajor,
             sourceId: nav ? srcId : undefined,
           });
         }
@@ -1096,7 +1100,7 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
           hasPhone: Boolean(safePhone),
           date: o.date,
           dueDate: o.due_date || o.date,
-          remaining: r2(o.remaining),
+          remaining: o.remMajor,
           sourceId: nav ? srcId : undefined,
         };
       });
@@ -1106,26 +1110,26 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
     const dupGroups = db
       .prepare(
         `SELECT kind, date, COALESCE(party_id, '') AS pid,
-                ROUND(COALESCE(NULLIF(base_total, 0), total), 2) AS amt,
+                ROUND(COALESCE(NULLIF(base_total, 0), total)) AS amt_minor,
                 COUNT(*) AS cnt,
                 GROUP_CONCAT(code, ', ') AS codes
          FROM docs
          WHERE ${baseWhere}
            AND kind IN ('sale', 'purchase', 'expense', 'receipt', 'payment')
            AND COALESCE(NULLIF(base_total, 0), total) > 0
-         GROUP BY kind, date, COALESCE(party_id, ''), ROUND(COALESCE(NULLIF(base_total, 0), total), 2)
+         GROUP BY kind, date, COALESCE(party_id, ''), ROUND(COALESCE(NULLIF(base_total, 0), total))
          HAVING COUNT(*) >= 2
          ORDER BY date DESC
          LIMIT 12`,
       )
-      .all(...baseParams) as Array<{ kind: string; date: string; pid: string; amt: number; cnt: number; codes: string }>;
+      .all(...baseParams) as Array<{ kind: string; date: string; pid: string; amt_minor: number; cnt: number; codes: string }>;
     for (const dg of dupGroups) {
       anomalies.push({
         type: 'possible_duplicate',
         kind: dg.kind,
         date: dg.date,
         count: Number(dg.cnt),
-        amount: r2(dg.amt),
+        amount: fromMinor(Math.round(Number(dg.amt_minor || 0)), currency),
         codes: String(dg.codes || '').split(',').map((s) => s.trim()).slice(0, 4),
         note: `مستندات متطابقة في النوع والتاريخ والمبلغ (${String(dg.codes || '').split(',').slice(0, 4).join(', ')})`,
       });
@@ -1134,15 +1138,19 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
     // Recent preview documents (display only, never used for summing)
     const recentRows = db
       .prepare(
-        `SELECT id, kind, code, date, total, base_total, remaining, party_id
+        `SELECT id, kind, code, date, currency, exchange_rate, total, base_total, remaining, party_id
          FROM docs
          WHERE ${baseWhere}
          ORDER BY date DESC, posted_at DESC
          LIMIT 12`,
       )
-      .all(...baseParams) as Array<{ id: string; kind: string; code: string; date: string; total: number; base_total: number; remaining: number; party_id: string | null }>;
+      .all(...baseParams) as Array<{ id: string; kind: string; code: string; date: string; currency: string | null; exchange_rate: number | null; total: number; base_total: number; remaining: number; party_id: string | null }>;
     summary.recentDocuments = recentRows.map((d) => {
-      const amt = r2(d.base_total || d.total || 0);
+      const docCurr = d.currency || currency;
+      const fx = Number(d.exchange_rate || 1) || 1;
+      const baseMinor = Math.round(Number(d.base_total || 0)) || convertMinorForeignToBase(Math.round(Number(d.total || 0)), fx, docCurr, currency);
+      const amt = fromMinor(baseMinor, currency);
+      const rem = fromMinor(Math.round(Number(d.remaining || 0)), docCurr);
       const srcId = `doc:${d.id}`;
       const nav = docScreenForKind(d.kind, d.id);
       if (nav) {
@@ -1153,7 +1161,7 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
         code: d.code,
         date: d.date,
         total: amt,
-        remaining: r2(d.remaining || 0),
+        remaining: rem,
         party: (d.party_id && partyById.get(d.party_id)?.name) || '',
         sourceId: nav ? srcId : undefined,
       };
@@ -1162,9 +1170,9 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
     // Query-matched specific invoice/doc lookup across ALL posted docs
     const codeTokens = userQuery.match(/[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)+|\b[A-Za-z]{2,6}\d{1,8}\b|\b\d{3,10}\b/g) || [];
     if (codeTokens.length > 0) {
-      const matchedMap = new Map<string, { id: string; kind: string; code: string; date: string; due_date: string; total: number; base_total: number; paid: number; remaining: number; party_id: string | null; supplier_invoice_no: string | null; memo: string }>();
+      const matchedMap = new Map<string, { id: string; kind: string; code: string; date: string; due_date: string; currency: string | null; exchange_rate: number | null; total: number; base_total: number; paid: number; remaining: number; party_id: string | null; supplier_invoice_no: string | null; memo: string }>();
       const stmt = db.prepare(
-        `SELECT id, kind, code, date, due_date, total, base_total, paid, remaining, party_id, supplier_invoice_no, memo
+        `SELECT id, kind, code, date, due_date, currency, exchange_rate, total, base_total, paid, remaining, party_id, supplier_invoice_no, memo
          FROM docs
          WHERE ${baseWhere} AND (LOWER(code) LIKE ? OR LOWER(COALESCE(supplier_invoice_no, '')) LIKE ?)
          ORDER BY date DESC
@@ -1177,7 +1185,10 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
       }
       if (matchedMap.size > 0) {
         summary.matchedDocuments = Array.from(matchedMap.values()).slice(0, 8).map((d) => {
-          const amt = r2(d.base_total || d.total || 0);
+          const docCurr = d.currency || currency;
+          const fx = Number(d.exchange_rate || 1) || 1;
+          const baseMinor = Math.round(Number(d.base_total || 0)) || convertMinorForeignToBase(Math.round(Number(d.total || 0)), fx, docCurr, currency);
+          const amt = fromMinor(baseMinor, currency);
           const srcId = `doc:${d.id}`;
           const nav = docScreenForKind(d.kind, d.id);
           if (nav) {
@@ -1190,8 +1201,8 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
             date: d.date,
             dueDate: d.due_date || undefined,
             total: amt,
-            paid: r2(d.paid || 0),
-            remaining: r2(d.remaining || 0),
+            paid: fromMinor(Math.round(Number(d.paid || 0)), docCurr),
+            remaining: fromMinor(Math.round(Number(d.remaining || 0)), docCurr),
             party: (d.party_id && partyById.get(d.party_id)?.name) || '',
             memo: d.memo || undefined,
             sourceId: nav ? srcId : undefined,
@@ -1234,14 +1245,14 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
       .prepare('SELECT item_id, loc, COALESCE(SUM(qty), 0) AS q, COALESCE(SUM(value), 0) AS v FROM moves WHERE tenant_id = ? GROUP BY item_id, loc')
       .all(tId) as Array<{ item_id: string; loc: string; q: number; v: number }>;
 
-    const stockByItemLoc = new Map<string, { qty: number; value: number }>();
-    const totalByItem = new Map<string, { qty: number; value: number }>();
+    const stockByItemLoc = new Map<string, { qty: number; valueMinor: number }>();
+    const totalByItem = new Map<string, { qty: number; valueMinor: number }>();
     for (const m of moveRows) {
-      const q = r2(m.q || 0);
-      const v = r2(m.v || 0);
-      stockByItemLoc.set(`${m.item_id}|${m.loc}`, { qty: q, value: v });
-      const prev = totalByItem.get(m.item_id) || { qty: 0, value: 0 };
-      totalByItem.set(m.item_id, { qty: r2(prev.qty + q), value: r2(prev.value + v) });
+      const q = roundQty(m.q || 0);
+      const vMinor = Math.round(Number(m.v || 0));
+      stockByItemLoc.set(`${m.item_id}|${m.loc}`, { qty: q, valueMinor: vMinor });
+      const prev = totalByItem.get(m.item_id) || { qty: 0, valueMinor: 0 };
+      totalByItem.set(m.item_id, { qty: roundQty(prev.qty + q), valueMinor: prev.valueMinor + vMinor });
     }
 
     const itemRows = db
@@ -1263,43 +1274,45 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
     const allItemsFormatted: Array<{ row: Record<string, unknown>; matched: boolean; score: number; low: boolean; qty: number; name: string }> = [];
     const lowStockList: Array<Record<string, unknown>> = [];
     let totalStockUnits = 0;
-    let totalInventoryValue = 0;
+    let totalInventoryValueMinor = 0;
     let lowStockCount = 0;
     let belowCostCount = 0;
 
     for (const it of itemRows) {
+      const priceMajor = fromMinor(Math.round(Number(it.price || 0)), currency);
+      const costMajor = fromMinor(Math.round(Number(it.cost || 0)), currency);
       itemById.set(it.id, {
         id: it.id,
         name: it.name,
         sku: it.sku || '',
         unitName: it.unit_name || 'وحدة',
-        price: r2(it.price),
-        cost: r2(it.cost),
+        price: priceMajor,
+        cost: costMajor,
         isService: Boolean(it.is_service),
       });
 
       let totalQty = 0;
-      let totalVal = 0;
+      let totalValMinor = 0;
       const byWh: Record<string, number> = {};
       if (scopedWh) {
         for (const wh of warehouses) {
-          const st = stockByItemLoc.get(`${it.id}|wh:${wh.id}`) || { qty: 0, value: 0 };
-          if (Math.abs(st.qty) > 0.001) byWh[wh.name] = r2(st.qty);
-          totalQty = r2(totalQty + st.qty);
-          totalVal = r2(totalVal + st.value);
+          const st = stockByItemLoc.get(`${it.id}|wh:${wh.id}`) || { qty: 0, valueMinor: 0 };
+          if (Math.abs(st.qty) > 0.001) byWh[wh.name] = roundQty(st.qty);
+          totalQty = roundQty(totalQty + st.qty);
+          totalValMinor += st.valueMinor;
         }
       } else {
-        const tot = totalByItem.get(it.id) || { qty: 0, value: 0 };
+        const tot = totalByItem.get(it.id) || { qty: 0, valueMinor: 0 };
         totalQty = tot.qty;
-        totalVal = tot.value;
+        totalValMinor = tot.valueMinor;
         for (const wh of warehouses) {
           const st = stockByItemLoc.get(`${it.id}|wh:${wh.id}`);
-          if (st && Math.abs(st.qty) > 0.001) byWh[wh.name] = r2(st.qty);
+          if (st && Math.abs(st.qty) > 0.001) byWh[wh.name] = roundQty(st.qty);
         }
       }
       if (!it.is_service) {
-        totalStockUnits = r2(totalStockUnits + totalQty);
-        totalInventoryValue = r2(totalInventoryValue + totalVal);
+        totalStockUnits = roundQty(totalStockUnits + totalQty);
+        totalInventoryValueMinor += totalValMinor;
       }
 
       const normName = normalizeArText(it.name);
@@ -1324,9 +1337,9 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
         name: it.name,
         sku: it.sku || undefined,
         unit: it.unit_name,
-        qty: r2(totalQty),
-        minStock: r2(it.min_stock),
-        price: r2(it.price),
+        qty: roundQty(totalQty),
+        minStock: roundQty(it.min_stock),
+        price: priceMajor,
         warehouses: Object.keys(byWh).length > 0 ? byWh : undefined,
         sourceId: canView('ORV-142') || canView('ORV-042') ? srcId : undefined,
       };
@@ -1336,23 +1349,23 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
           label: `صنف: ${it.name}`,
           screen: canView('ORV-142') ? 'ORV-142' : 'ORV-042',
           params: canView('ORV-142') ? { q: it.name } : undefined,
-          value: `${r2(totalQty)} ${it.unit_name}`,
+          value: `${roundQty(totalQty)} ${it.unit_name}`,
           kind: 'item',
         }, false);
       }
       if (isFieldRep && u.repId) {
         const custQty = stockByItemLoc.get(`${it.id}|cust:${u.repId}`)?.qty || 0;
-        if (Math.abs(custQty) > 0.001) row.myCustodyQty = r2(custQty);
+        if (Math.abs(custQty) > 0.001) row.myCustodyQty = roundQty(custQty);
       }
       if (canViewCost) {
-        row.cost = r2(it.cost);
+        row.cost = costMajor;
         if (!it.is_service && it.cost > 0 && it.price > 0 && it.price < it.cost) {
           belowCostCount++;
           anomalies.push({
             type: 'below_cost_price',
             item: it.name,
-            price: r2(it.price),
-            cost: r2(it.cost),
+            price: priceMajor,
+            cost: costMajor,
             note: `سعر بيع «${it.name}» أقل من التكلفة.`,
           });
         }
@@ -1362,10 +1375,11 @@ export function buildBusinessContext(u: UserSession, userQuery = '') {
       const isLow = !it.is_service && totalQty <= Number(it.min_stock || 0);
       if (isLow) {
         lowStockCount++;
-        lowStockList.push({ name: it.name, qty: r2(totalQty), minStock: r2(it.min_stock), unit: it.unit_name, sourceId: sourceRegistry.has(srcId) ? srcId : undefined });
+        lowStockList.push({ name: it.name, qty: roundQty(totalQty), minStock: roundQty(it.min_stock), unit: it.unit_name, sourceId: sourceRegistry.has(srcId) ? srcId : undefined });
       }
       allItemsFormatted.push({ row, matched, score, low: isLow, qty: totalQty, name: it.name });
     }
+    const totalInventoryValue = fromMinor(totalInventoryValueMinor, currency);
 
     const inactiveItemsCount = Number(
       (db.prepare('SELECT COUNT(*) AS c FROM items WHERE tenant_id = ? AND active = 0').get(tId) as { c: number } | undefined)?.c || 0,
@@ -2045,7 +2059,8 @@ function validateSources(
 function fmtAmt(val: unknown, currency: string): string {
   const n = Number(val);
   const safe = Number.isFinite(n) ? n : 0;
-  return `${safe.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
+  const dec = getCurrencyDecimals(currency);
+  return `${safe.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec })} ${currency}`;
 }
 
 function fmtInt(val: unknown): string {
@@ -2333,30 +2348,40 @@ function tryBuildDirectSqlReply(
     const repDocParams = isFieldRep ? [u.repId, u.id] : [];
     const rows = db
       .prepare(
-        `SELECT kind, COUNT(*) AS cnt,
-                COALESCE(SUM(COALESCE(NULLIF(base_total, 0), total)), 0) AS total_amt,
-                COALESCE(SUM(COALESCE(NULLIF(base_total, 0), total) - (COALESCE(tax_amount, 0) / COALESCE(NULLIF(exchange_rate, 0), 1))), 0) AS net_before_tax_amt
+        `SELECT kind, currency, exchange_rate, total, base_total, tax_amount
          FROM docs
-         WHERE tenant_id = ? AND status = 'posted' AND kind IN (${ph}) ${bf.clause} ${repDocClause} AND date = ?
-         GROUP BY kind`,
+         WHERE tenant_id = ? AND status = 'posted' AND kind IN (${ph}) ${bf.clause} ${repDocClause} AND date = ?`,
       )
       .all(tId, ...allowedDocKinds, ...bf.params, ...repDocParams, today) as Array<{
         kind: string;
-        cnt: number;
-        total_amt: number;
-        net_before_tax_amt: number;
+        currency: string | null;
+        exchange_rate: number | null;
+        total: number;
+        base_total: number;
+        tax_amount: number;
       }>;
+    const aggMap: Record<string, { cnt: number; totMinor: number; netBtMinor: number }> = {};
     for (const r of rows) {
-      const amt = r2(r.total_amt || 0);
-      const netBt = r2(r.net_before_tax_amt || 0);
-      const cnt = Number(r.cnt || 0);
-      if (r.kind === 'sale') { salesCount = cnt; salesTotal = amt; salesNetBeforeTax = netBt; }
-      else if (r.kind === 'sale_return') { returnsTotal = amt; }
-      else if (r.kind === 'purchase') { purchasesCount = cnt; purchasesTotal = amt; }
-      else if (r.kind === 'receipt') { receiptsCount = cnt; receiptsTotal = amt; }
-      else if (r.kind === 'payment') { paymentsTotal = amt; }
-      else if (r.kind === 'expense') { expensesTotal = amt; }
+      const docCurr = r.currency || currency;
+      const fx = Number(r.exchange_rate || 1) || 1;
+      const baseTotRaw = Math.round(Number(r.base_total || 0));
+      const totMinor = baseTotRaw !== 0 ? baseTotRaw : convertMinorForeignToBase(Math.round(Number(r.total || 0)), fx, docCurr, currency);
+      const taxMinor = convertMinorForeignToBase(Math.round(Number(r.tax_amount || 0)), fx, docCurr, currency);
+      if (!aggMap[r.kind]) aggMap[r.kind] = { cnt: 0, totMinor: 0, netBtMinor: 0 };
+      aggMap[r.kind].cnt += 1;
+      aggMap[r.kind].totMinor += totMinor;
+      aggMap[r.kind].netBtMinor += (totMinor - taxMinor);
     }
+    salesCount = aggMap.sale?.cnt || 0;
+    salesTotal = fromMinor(aggMap.sale?.totMinor || 0, currency);
+    salesNetBeforeTax = fromMinor(aggMap.sale?.netBtMinor || 0, currency);
+    returnsTotal = fromMinor(aggMap.sale_return?.totMinor || 0, currency);
+    purchasesCount = aggMap.purchase?.cnt || 0;
+    purchasesTotal = fromMinor(aggMap.purchase?.totMinor || 0, currency);
+    receiptsCount = aggMap.receipt?.cnt || 0;
+    receiptsTotal = fromMinor(aggMap.receipt?.totMinor || 0, currency);
+    paymentsTotal = fromMinor(aggMap.payment?.totMinor || 0, currency);
+    expensesTotal = fromMinor(aggMap.expense?.totMinor || 0, currency);
   }
 
   const canSeeTenantFin = !scopedBranch && !isFieldRep;

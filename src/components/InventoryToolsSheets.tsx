@@ -825,6 +825,7 @@ export function ExcelImportSheet({
       <div className="space-y-3.5">
         <div className={`${cardCls} p-3.5 space-y-2.5`}>
           <div className="text-[13.5px] font-bold text-[var(--tx)]">1. تجهيز ورفع الملف (.xlsx / .xls / .csv)</div>
+          <div className="text-[12px] text-[var(--mu)]">الحد الأقصى: 2 ميجابايت · حتى 500 صف في الدفعة الواحدة.</div>
           <div className="grid grid-cols-1 gap-2">
             <button
               type="button"

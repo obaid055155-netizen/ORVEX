@@ -26,6 +26,7 @@ import { apiFetch, getAuthToken, resolveApiUrl } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
 import { downloadFile, formatInt, formatMoney, formatNum, getLocalToday } from '../lib/i18n';
 import { useDraftState } from '../lib/navContext';
+import { printCurrentViewNative } from '../lib/nativeFiles';
 import {
   connectBluetoothPrinter,
   disconnectBluetoothPrinter,
@@ -36,6 +37,7 @@ import {
 } from '../lib/thermalPrint';
 import type { DigitalWalletRecord, PrinterSettingsConfig } from '../shared/types';
 import { BarcodeScannerSheet } from './BarcodeScannerSheet';
+import { EncryptedBackupPanel } from './EncryptedBackupPanel';
 import {
   BottomSheet,
   ConfirmSheet,
@@ -440,7 +442,7 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   {activeWarehouses.map((wh) => {
-                    const qty = Number(matchedItem.whStocks?.[`wh:${wh.id}`] ?? 0);
+                    const qty = Number(matchedItem.whStocks?.[wh.id] ?? 0);
                     return (
                       <div
                         key={wh.id}
@@ -924,7 +926,7 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
                 type="button"
                 onClick={() => {
                   ctx.notify('جاري فتح نافذة طباعة الإيصال التجريبي...', 'ok');
-                  window.print();
+                  void printCurrentViewNative('إيصال-تجريبي-ORVEX');
                 }}
                 className={btnPrimary}
               >
@@ -1314,71 +1316,20 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
           </div>
         </div>
 
-        {/* Mobile JSON Transfer */}
-        <div className={`${cardCls} p-3.5 space-y-2.5`}>
-          <div className="text-xs font-bold text-[var(--text)]">نقل الحزمة المحاسبية بين الهواتف (ملف JSON)</div>
-          <p className="text-[11.5px] text-[var(--text-muted)] leading-relaxed">
-            لتشغيل نفس البيانات على هاتف Android آخر أو استعادتها لاحقاً، صدّر حزمة المنشأة الكاملة أو استوردها مباشرة.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            {canExport && (
-              <button type="button" disabled={pairingBusy} onClick={handleExportBundle} className={`${btnEmerald} flex-1`}>
-                <Download className="w-4 h-4" />
-                <span>تصدير حزمة البيانات</span>
-              </button>
-            )}
-            {canImport && (
-              <>
-                <input
-                  ref={restoreInputRef}
-                  type="file"
-                  accept="application/json,.json"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    try {
-                      const txt = await file.text();
-                      const parsed = JSON.parse(txt) as Record<string, unknown>;
-                      setPendingRestoreJson(parsed);
-                    } catch {
-                      ctx.notify('الملف المحدد ليس ملف حزمة JSON صالحاً', 'err');
-                    } finally {
-                      e.target.value = '';
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  disabled={pairingBusy}
-                  onClick={() => restoreInputRef.current?.click()}
-                  className={`${btnSecondary} flex-1`}
-                >
-                  <Upload className="w-4 h-4 text-[var(--brand)]" />
-                  <span>استيراد حزمة</span>
-                </button>
-              </>
-            )}
-          </div>
-          {ctx.can('ORV-119', 'view') && (
-            <button type="button" onClick={() => ctx.go('ORV-119')} className={`${btnSecondary} w-full`}>
-              <RefreshCw className="w-4 h-4 text-[var(--brand)]" />
-              <span>فتح شاشة المزامنة دون اتصال</span>
-            </button>
-          )}
-        </div>
-
-        <ConfirmSheet
-          open={Boolean(pendingRestoreJson)}
-          title="تأكيد استيراد حزمة البيانات"
-          message="سيتم استبدال بيانات المنشأة الحالية بمحتوى الملف المستورد. هل أنت متأكد من المتابعة؟"
-          confirmLabel="نعم، استيراد الحزمة"
-          cancelLabel="إلغاء"
-          tone="danger"
-          busy={pairingBusy}
-          onConfirm={handleConfirmRestore}
-          onCancel={() => setPendingRestoreJson(null)}
-        />
+        {/* Mobile Encrypted Transfer */}
+        {(canExport || canImport) && (
+          <EncryptedBackupPanel
+            ctx={ctx}
+            showLegacyExport={canExport}
+            allowRestore={canImport}
+          />
+        )}
+        {ctx.can('ORV-119', 'view') && (
+          <button type="button" onClick={() => ctx.go('ORV-119')} className={`${btnSecondary} w-full`}>
+            <RefreshCw className="w-4 h-4 text-[var(--brand)]" />
+            <span>فتح شاشة المزامنة دون اتصال</span>
+          </button>
+        )}
       </div>
     );
   }

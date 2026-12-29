@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, ASSISTANT_HISTORY_PREFIX } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
+import { saveBase64ToDevice, saveBlobToDevice } from '../lib/nativeFiles';
 import { ConfirmSheet } from './UiPrimitives';
 
 interface AssistantAction {
@@ -560,18 +561,23 @@ async function exportScanAsPdf(scan: ScannedDocFull): Promise<void> {
   const y = (pageH - drawH) / 2;
   pdf.addImage(dataUrl, scan.mimeType.includes('png') ? 'PNG' : 'JPEG', x, y, drawW, drawH);
   const safeName = (scan.docCode || scan.invoiceNumber || scan.docDate || 'scan').replace(/[^A-Za-z0-9_-]/g, '_');
-  pdf.save(`ORVEX-SCAN-${safeName}.pdf`);
+  const filename = `ORVEX-SCAN-${safeName}.pdf`;
+  const blob = pdf.output('blob');
+  await saveBlobToDevice(blob, filename, {
+    title: filename.replace(/\.pdf$/i, ''),
+    shareAfter: true,
+  });
 }
 
 function downloadScanAsImage(scan: ScannedDocFull): void {
-  const a = document.createElement('a');
   const ext = scan.mimeType.includes('png') ? 'png' : 'jpg';
   const safeName = (scan.docCode || scan.invoiceNumber || scan.docDate || 'scan').replace(/[^A-Za-z0-9_-]/g, '_');
-  a.href = `data:${scan.mimeType};base64,${scan.fileBase64}`;
-  a.download = `ORVEX-SCAN-${safeName}.${ext}`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
+  const filename = `ORVEX-SCAN-${safeName}.${ext}`;
+  void saveBase64ToDevice(scan.fileBase64, filename, {
+    mime: scan.mimeType || (ext === 'png' ? 'image/png' : 'image/jpeg'),
+    title: filename,
+    shareAfter: true,
+  });
 }
 
 const UNCLEAR_FIELD_LABELS: Record<string, string> = {

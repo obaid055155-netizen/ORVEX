@@ -520,6 +520,113 @@ export function clearLoginFailures(ip: string, identifier: string): void {
   loginIpBuckets.delete(ipKey);
 }
 
+// ==================== PASSWORD RESET RATE LIMITING & DELIVERY GATE ====================
+const RESET_WINDOW_MS = 15 * 60 * 1000;
+const RESET_LOCK_MS = 15 * 60 * 1000;
+const MAX_RESET_REQUESTS_PER_EMAIL = 3;
+const MAX_RESET_REQUESTS_PER_IP = 20;
+const MAX_RESET_ATTEMPTS_PER_EMAIL = 5;
+const MAX_RESET_ATTEMPTS_PER_IP = 30;
+
+const resetRequestEmailBuckets = new Map<string, LoginAttemptBucket>();
+const resetRequestIpBuckets = new Map<string, LoginAttemptBucket>();
+const resetAttemptEmailBuckets = new Map<string, LoginAttemptBucket>();
+const resetAttemptAcctBuckets = new Map<string, LoginAttemptBucket>();
+const resetAttemptIpBuckets = new Map<string, LoginAttemptBucket>();
+
+function bumpResetBucket(
+  map: Map<string, LoginAttemptBucket>,
+  key: string,
+  maxEvents: number,
+  now: number,
+): void {
+  if (map.size >= 1000) {
+    for (const [k, v] of map.entries()) {
+      if (v.lockedUntil <= now && now - v.firstAt > RESET_WINDOW_MS) {
+        map.delete(k);
+      }
+    }
+  }
+  const existing = map.get(key);
+  if (!existing || (existing.lockedUntil <= now && now - existing.firstAt > RESET_WINDOW_MS)) {
+    map.set(key, { count: 1, firstAt: now, lockedUntil: maxEvents <= 1 ? now + RESET_LOCK_MS : 0 });
+    return;
+  }
+  const nextCount = existing.count + 1;
+  map.set(key, {
+    count: nextCount,
+    firstAt: existing.firstAt,
+    lockedUntil: nextCount >= maxEvents ? now + RESET_LOCK_MS : existing.lockedUntil,
+  });
+}
+
+export function isPasswordResetDeliveryAvailable(): boolean {
+  // No email or SMS delivery provider is configured yet; keep password reset disabled.
+  return false;
+}
+
+export function checkPasswordResetRequestLimit(
+  ip: string,
+  email: string,
+  now = Date.now(),
+): { allowed: true } | { allowed: false; retryAfterSeconds: number } {
+  const { ipKey } = normalizeLoginRateKeys(ip, email);
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const emailRetry = cleanEmail ? getBucketRetryAfter(resetRequestEmailBuckets.get(cleanEmail), now) : 0;
+  const ipRetry = getBucketRetryAfter(resetRequestIpBuckets.get(ipKey), now);
+  const retry = Math.max(emailRetry, ipRetry);
+  if (retry > 0) {
+    return { allowed: false, retryAfterSeconds: retry };
+  }
+  return { allowed: true };
+}
+
+export function recordPasswordResetRequest(ip: string, email: string, now = Date.now()): void {
+  const { ipKey } = normalizeLoginRateKeys(ip, email);
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (cleanEmail) {
+    bumpResetBucket(resetRequestEmailBuckets, cleanEmail, MAX_RESET_REQUESTS_PER_EMAIL, now);
+  }
+  bumpResetBucket(resetRequestIpBuckets, ipKey, MAX_RESET_REQUESTS_PER_IP, now);
+}
+
+export function checkPasswordResetAttemptLimit(
+  ip: string,
+  email: string,
+  now = Date.now(),
+): { allowed: true } | { allowed: false; retryAfterSeconds: number } {
+  const { ipKey, acctKey } = normalizeLoginRateKeys(ip, email);
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const emailRetry = cleanEmail ? getBucketRetryAfter(resetAttemptEmailBuckets.get(cleanEmail), now) : 0;
+  const acctRetry = cleanEmail ? getBucketRetryAfter(resetAttemptAcctBuckets.get(acctKey), now) : 0;
+  const ipRetry = getBucketRetryAfter(resetAttemptIpBuckets.get(ipKey), now);
+  const retry = Math.max(emailRetry, acctRetry, ipRetry);
+  if (retry > 0) {
+    return { allowed: false, retryAfterSeconds: retry };
+  }
+  return { allowed: true };
+}
+
+export function recordPasswordResetFailure(ip: string, email: string, now = Date.now()): void {
+  const { ipKey, acctKey } = normalizeLoginRateKeys(ip, email);
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (cleanEmail) {
+    bumpResetBucket(resetAttemptEmailBuckets, cleanEmail, MAX_RESET_ATTEMPTS_PER_EMAIL, now);
+    bumpResetBucket(resetAttemptAcctBuckets, acctKey, MAX_RESET_ATTEMPTS_PER_EMAIL, now);
+  }
+  bumpResetBucket(resetAttemptIpBuckets, ipKey, MAX_RESET_ATTEMPTS_PER_IP, now);
+}
+
+export function clearPasswordResetFailures(ip: string, email: string): void {
+  const { ipKey, acctKey } = normalizeLoginRateKeys(ip, email);
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (cleanEmail) {
+    resetAttemptEmailBuckets.delete(cleanEmail);
+    resetAttemptAcctBuckets.delete(acctKey);
+  }
+  resetAttemptIpBuckets.delete(ipKey);
+}
+
 // ==================== SMART API RATE LIMITING (DDoS & Brute-Force Protection) ====================
 interface ApiRateBucket {
   count: number;

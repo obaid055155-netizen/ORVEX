@@ -5,6 +5,18 @@ import type { DocRow, PartyRow } from './appTypes';
 import { formatDateAr, formatMoney, formatNum, getLocalToday, labelKind, labelPayMethod, tafqeetArabic, type Lang } from './i18n';
 import type { TenantSettings } from '../shared/types';
 import { generateZatcaTlv } from '../shared/zatca';
+import {
+  buildBarcodeSvgMarkup,
+  drawBarcodeOnCanvas,
+  encodeStandardBarcode,
+  type EncodedBarcode,
+} from '../shared/barcode';
+import {
+  isNativeCapacitor,
+  printHtmlNative,
+  saveBase64ToDevice,
+  saveBlobToDevice,
+} from './nativeFiles';
 
 interface PaperPalette {
   bg: string;
@@ -40,9 +52,15 @@ function readPaperPalette(): PaperPalette {
 async function ensureFontsReady(): Promise<void> {
   if (typeof document !== 'undefined' && 'fonts' in document) {
     try {
+      const weights = ['400', '500', '600', '700'];
       await Promise.race([
-        document.fonts.ready,
-        new Promise((resolve) => setTimeout(resolve, 800)),
+        Promise.allSettled(
+          weights.flatMap((w) => [
+            document.fonts.load(`${w} 16px "IBM Plex Sans Arabic"`),
+            document.fonts.load(`${w} 16px "Cairo"`),
+          ]),
+        ).then(() => document.fonts.ready),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
       ]);
     } catch {
       // Ignore font readiness timeouts
@@ -77,7 +95,12 @@ function saveCanvasPagesAsPdf(canvases: HTMLCanvasElement[], filename: string): 
     const imgData = canvas.toDataURL('image/png');
     doc.addImage(imgData, 'PNG', 0, 0, pageW, pageH, undefined, 'FAST');
   });
-  doc.save(filename.endsWith('.pdf') ? filename : `${filename}.pdf`);
+  const safeName = sanitizePdfFilename(filename);
+  const blob = doc.output('blob');
+  void saveBlobToDevice(blob, safeName, {
+    title: safeName.replace(/\.pdf$/i, ''),
+    shareAfter: isNativeCapacitor(),
+  });
 }
 
 function sanitizePdfFilename(raw: string): string {
@@ -88,40 +111,11 @@ function sanitizePdfFilename(raw: string): string {
   return withExt || 'ORVEX_Invoice.pdf';
 }
 
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const commaIdx = result.indexOf(',');
-      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
-    };
-    reader.onerror = () => reject(new Error('تعذر تجهيز ملف PDF للمشاركة'));
-    reader.readAsDataURL(blob);
-  });
-}
-
-function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.style.display = 'none';
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(() => {
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  }, 1500);
-}
-
 export type SharePdfResult = 'shared' | 'downloaded' | 'cancelled';
 
 /**
- * Shares a generated PDF file using:
- * 1) Capacitor Filesystem + Share on Android/iOS native builds (opens full OS share sheet for all file-accepting apps)
- * 2) Web Share API with `files` when supported by the browser
- * 3) Direct file download fallback when sharing is unsupported
+ * Shares a generated PDF file using Capacitor Filesystem + Share on Android/iOS,
+ * Web Share API on capable browsers, or browser download fallback strictly outside native.
  */
 export async function sharePdfBlobOrDownload(
   blob: Blob,
@@ -129,58 +123,19 @@ export async function sharePdfBlobOrDownload(
   shareMeta: { title: string; text?: string },
 ): Promise<SharePdfResult> {
   const filename = sanitizePdfFilename(rawFilename);
-
-  // 1) Native Android / iOS via Capacitor
-  try {
-    const { Capacitor } = await import('@capacitor/core');
-    if (Capacitor.isNativePlatform()) {
-      const [{ Filesystem, Directory }, { Share }] = await Promise.all([
-        import('@capacitor/filesystem'),
-        import('@capacitor/share'),
-      ]);
-      const base64Data = await blobToBase64(blob);
-      const written = await Filesystem.writeFile({
-        path: filename,
-        data: base64Data,
-        directory: Directory.Cache,
-      });
-      await Share.share({
-        title: shareMeta.title,
-        text: shareMeta.text,
-        files: [written.uri],
-        dialogTitle: shareMeta.title,
-      });
-      return 'shared';
+  const result = await saveBlobToDevice(blob, filename, {
+    title: shareMeta.title,
+    text: shareMeta.text,
+    shareAfter: true,
+  });
+  if (result === 'shared') return 'shared';
+  if (result === 'cancelled') return 'cancelled';
+  if (result === 'error') {
+    if (isNativeCapacitor()) {
+      throw new Error('تعذر حفظ أو مشاركة ملف PDF على الجهاز');
     }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err || '');
-    if (/cancel|abort|dismiss/i.test(msg)) return 'cancelled';
-    // Fall through to Web Share / download if native plugin is unavailable
+    return 'downloaded';
   }
-
-  // 2) Web Share API with PDF file attachment
-  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof File === 'function') {
-    const pdfFile = new File([blob], filename, { type: 'application/pdf' });
-    const canShareFiles = typeof navigator.canShare === 'function' ? navigator.canShare({ files: [pdfFile] }) : true;
-    if (canShareFiles) {
-      try {
-        await navigator.share({
-          title: shareMeta.title,
-          text: shareMeta.text,
-          files: [pdfFile],
-        });
-        return 'shared';
-      } catch (err) {
-        if (err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError') {
-          return 'cancelled';
-        }
-        // Fallback to direct download if browser blocks file sharing
-      }
-    }
-  }
-
-  // 3) Download fallback
-  triggerBlobDownload(blob, filename);
   return 'downloaded';
 }
 
@@ -250,8 +205,7 @@ export function exportRowsXLSX(
   });
   if (metaLines.length > 0) aoa.push([]);
   aoa.push(headers);
-  // Safe outbound-only usage of SheetJS: Prototype pollution (GHSA-4r6h-8v6p-xvw6) only affects XLSX.read/readFile.
-  // We also neutralize formula injection (OWASP CSV/Formula Injection: =, +, -, @) on text cells.
+  // Neutralize formula injection (OWASP CSV/Formula Injection: =, +, -, @) on text cells.
   rows.forEach((r) => {
     aoa.push(
       r.map((cell) => {
@@ -281,7 +235,13 @@ export function exportRowsXLSX(
   const wb = XLSX.utils.book_new();
   wb.Workbook = { Views: [{ RTL: true }] };
   XLSX.utils.book_append_sheet(wb, ws, cleanSheetName);
-  XLSX.writeFile(wb, filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`);
+  const outName = filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`;
+  const base64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
+  void saveBase64ToDevice(base64, outName, {
+    mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    title: cleanSheetName,
+    shareAfter: isNativeCapacitor(),
+  });
 }
 
 export interface ParsedInventoryImportRow {
@@ -338,12 +298,34 @@ export function downloadInventoryImportTemplateXLSX(): void {
   );
 }
 
+export const MAX_SPREADSHEET_FILE_BYTES = 2 * 1024 * 1024; // 2 MB
+export const MAX_SPREADSHEET_IMPORT_ROWS = 500;
+const ALLOWED_SPREADSHEET_EXT = /\.(xlsx|xls|csv)$/i;
+
 export async function parseInventorySpreadsheetFile(file: File): Promise<ParsedInventoryImportRow[]> {
-  if (file.size > 5 * 1024 * 1024) {
-    throw new Error('حجم الملف يتجاوز 5 ميجابايت.');
+  if (!ALLOWED_SPREADSHEET_EXT.test(file.name || '')) {
+    throw new Error('صيغة الملف غير مدعومة (المسموح: .xlsx أو .xls أو .csv فقط).');
+  }
+  if (file.size <= 0) {
+    throw new Error('الملف فارغ.');
+  }
+  if (file.size > MAX_SPREADSHEET_FILE_BYTES) {
+    throw new Error('حجم الملف يتجاوز الحد المسموح (2 ميجابايت).');
   }
   const buf = await file.arrayBuffer();
-  const wb = XLSX.read(buf, { type: 'array', cellFormula: false, cellHTML: false });
+  const isCsv = /\.csv$/i.test(file.name || '');
+  const readOptions: XLSX.ParsingOptions = {
+    type: isCsv ? 'string' : 'array',
+    cellFormula: false,
+    cellHTML: false,
+    cellNF: false,
+    cellStyles: false,
+    cellDates: false,
+    sheetRows: MAX_SPREADSHEET_IMPORT_ROWS + 25,
+  };
+  const wb = isCsv
+    ? XLSX.read(new TextDecoder('utf-8').decode(buf), readOptions)
+    : XLSX.read(buf, readOptions);
   const firstSheetName = wb.SheetNames[0];
   if (!firstSheetName) throw new Error('الملف لا يحتوي على أي ورقة بيانات.');
   const ws = wb.Sheets[firstSheetName];
@@ -388,6 +370,9 @@ export async function parseInventorySpreadsheetFile(file: File): Promise<ParsedI
   const parsed: ParsedInventoryImportRow[] = [];
   for (const row of dataRows) {
     if (!Array.isArray(row) || row.every((c) => !String(c ?? '').trim())) continue;
+    if (parsed.length >= MAX_SPREADSHEET_IMPORT_ROWS) {
+      throw new Error(`عدد الصفوف يتجاوز الحد المسموح (${MAX_SPREADSHEET_IMPORT_ROWS} منتج كحد أقصى في الدفعة الواحدة).`);
+    }
     const taxKindRaw = cellVal(row, colMap.taxKind).toLowerCase();
     let taxKind = 'standard';
     if (taxKindRaw.includes('معفى') || taxKindRaw === 'exempt') taxKind = 'exempt';
@@ -718,14 +703,28 @@ export function escapeHtml(raw: unknown): string {
     .replace(/'/g, '&#39;');
 }
 
-async function computeZatcaQrDataUrl(doc: DocRow, settings: TenantSettings, fields: InvoiceFieldLines): Promise<string> {
-  const isTaxSaleDoc = ['sale', 'pos', 'sale_return', 'quote'].includes(doc.kind);
+/**
+ * Determines whether a document is eligible for a ZATCA tax QR code.
+ * Quotes (`quote`) and non-tax orders (`order`) are strictly excluded.
+ */
+export function isTaxInvoiceKindForQr(
+  doc: Pick<DocRow, 'kind' | 'tax_amount'>,
+  settings: Pick<TenantSettings, 'taxEnabled' | 'taxNo' | 'printShowQr'>,
+): boolean {
+  if (settings.printShowQr === false) return false;
+  const cleanTax = (settings.taxNo || '').trim();
+  const hasRealTaxNo = cleanTax.length >= 9;
+  if (!hasRealTaxNo) return false;
+  const isTaxSaleDoc = ['sale', 'pos', 'sale_return'].includes(doc.kind);
   const isTaxPurchaseDoc =
     ['purchase', 'purchase_return'].includes(doc.kind) &&
     Boolean(settings.taxEnabled) &&
-    Number(doc.tax_amount || 0) > 0 &&
-    fields.hasRealTaxNo;
-  if (settings.printShowQr === false || !(isTaxSaleDoc || isTaxPurchaseDoc) || !fields.hasRealTaxNo) {
+    Number(doc.tax_amount || 0) > 0;
+  return isTaxSaleDoc || isTaxPurchaseDoc;
+}
+
+async function computeZatcaQrDataUrl(doc: DocRow, settings: TenantSettings, fields: InvoiceFieldLines): Promise<string> {
+  if (!isTaxInvoiceKindForQr(doc, settings) || !fields.hasRealTaxNo) {
     return '';
   }
   const tlv = generateZatcaTlv(
@@ -1242,6 +1241,7 @@ export function buildInvoiceHtml(options: {
   qrDataUrl?: string;
 }): string {
   const { doc, settings, party, lang = 'ar', qrDataUrl = '' } = options;
+  const safeQrDataUrl = isTaxInvoiceKindForQr(doc, settings) ? qrDataUrl : '';
   const curr = doc.currency || settings.currency || 'SAR';
   const fields = buildInvoiceFieldLines({ doc, settings, party, lang });
   const lines = parseDocLines(doc);
@@ -1332,9 +1332,9 @@ export function buildInvoiceHtml(options: {
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:20px;margin-top:16px;">
         <div style="flex:1;">
           ${
-            qrDataUrl
+            safeQrDataUrl
               ? `<div style="display:inline-block;text-align:center;">
-                  <img src="${escapeHtml(qrDataUrl)}" alt="ZATCA QR" style="width:128px;height:128px;border:1px solid #e5e7eb;padding:4px;border-radius:6px;" />
+                  <img src="${escapeHtml(safeQrDataUrl)}" alt="ZATCA QR" style="width:128px;height:128px;border:1px solid #e5e7eb;padding:4px;border-radius:6px;" />
                   <div style="font-size:10.5px;color:#555;margin-top:4px;">رمز الفاتورة الإلكترونية (QR)</div>
                 </div>`
               : ''
@@ -1423,8 +1423,8 @@ export function buildInvoiceHtml(options: {
 }
 
 /**
- * Prints an invoice or voucher cleanly inside a hidden isolated iframe (zero app chrome).
- * Works across mobile Chrome, desktop, and embedded frames. Falls back to window.print() if blocked.
+ * Prints an invoice or voucher cleanly using Android PrintManager on native Capacitor,
+ * or a hidden isolated iframe on web browsers.
  */
 export async function printInvoiceHtml(options: {
   doc: DocRow;
@@ -1436,69 +1436,7 @@ export async function printInvoiceHtml(options: {
   const fields = buildInvoiceFieldLines(options);
   const qrDataUrl = await computeZatcaQrDataUrl(options.doc, options.settings, fields);
   const html = buildInvoiceHtml({ ...options, qrDataUrl });
-
-  return new Promise<boolean>((resolve) => {
-    try {
-      const iframe = document.createElement('iframe');
-      iframe.setAttribute('aria-hidden', 'true');
-      iframe.style.position = 'fixed';
-      iframe.style.right = '0';
-      iframe.style.bottom = '0';
-      iframe.style.width = '0';
-      iframe.style.height = '0';
-      iframe.style.border = '0';
-      iframe.style.opacity = '0';
-      iframe.style.pointerEvents = 'none';
-
-      let finished = false;
-      const cleanup = (ok: boolean) => {
-        if (finished) return;
-        finished = true;
-        setTimeout(() => {
-          iframe.parentNode?.removeChild(iframe);
-        }, 1200);
-        resolve(ok);
-      };
-
-      iframe.onload = () => {
-        try {
-          const win = iframe.contentWindow;
-          if (!win) {
-            window.print();
-            cleanup(false);
-            return;
-          }
-          setTimeout(() => {
-            try {
-              win.focus();
-              win.print();
-              cleanup(true);
-            } catch {
-              try {
-                window.print();
-              } catch {
-                // Ignore blocked print
-              }
-              cleanup(false);
-            }
-          }, 180);
-        } catch {
-          cleanup(false);
-        }
-      };
-
-      document.body.appendChild(iframe);
-      iframe.srcdoc = html;
-      setTimeout(() => cleanup(false), 6000);
-    } catch {
-      try {
-        window.print();
-      } catch {
-        // Ignore
-      }
-      resolve(false);
-    }
-  });
+  return printHtmlNative(html, `${labelKind(options.doc.kind, options.lang || 'ar')}-${options.doc.code}`);
 }
 
 export async function buildInvoicePdfBlob(options: {
@@ -1518,7 +1456,11 @@ export async function exportInvoicePDF(options: {
   lang?: Lang;
 }): Promise<string> {
   const { pdf, filename } = await buildInvoicePDFDoc(options);
-  pdf.save(filename);
+  const blob = pdf.output('blob');
+  await saveBlobToDevice(blob, filename, {
+    title: filename.replace(/\.pdf$/i, ''),
+    shareAfter: isNativeCapacitor(),
+  });
   return filename;
 }
 
@@ -1538,4 +1480,152 @@ export async function shareInvoicePDF(options: {
     text: textParts.join(' — '),
   });
 }
+
+// ==================== STANDARD BARCODE LABEL PRINT & PDF ====================
+
+export function buildBarcodeLabelHtml(options: {
+  orgName: string;
+  itemName: string;
+  code: string;
+  priceText?: string;
+  encoded?: EncodedBarcode;
+}): string {
+  const encodedRes = options.encoded ?? encodeStandardBarcode(options.code);
+  const svgMarkup = encodedRes.ok
+    ? buildBarcodeSvgMarkup(encodedRes, { height: 70, modulePx: 2, showText: true })
+    : `<div style="padding:12px;color:#b91c1c;font-size:12px;">${escapeHtml(encodedRes.error)}</div>`;
+
+  return `<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <title>ملصق باركود - ${escapeHtml(options.itemName)}</title>
+  <style>
+    @page { size: 58mm 40mm; margin: 2mm; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: "IBM Plex Sans Arabic", "Cairo", system-ui, -apple-system, sans-serif;
+      background: #fff;
+      color: #000;
+      margin: 0;
+      padding: 6px;
+      direction: rtl;
+      text-align: center;
+    }
+    .label {
+      max-width: 260px;
+      margin: 0 auto;
+      padding: 8px 6px;
+      border: 1px solid #d1d5db;
+      border-radius: 6px;
+      background: #fff;
+    }
+    .org { font-size: 11px; color: #374151; font-weight: 600; margin-bottom: 2px; }
+    .name { font-size: 13px; color: #000; font-weight: 700; margin-bottom: 6px; }
+    .barcode svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+    .fmt { font-size: 9px; color: #4b5563; margin-top: 2px; }
+    .price { font-size: 14px; font-weight: 800; color: #000; margin-top: 4px; padding-top: 4px; border-top: 1px dashed #d1d5db; }
+  </style>
+</head>
+<body>
+  <div class="label">
+    ${options.orgName ? `<div class="org">${escapeHtml(options.orgName)}</div>` : ''}
+    <div class="name">${escapeHtml(options.itemName)}</div>
+    <div class="barcode">${svgMarkup}</div>
+    ${encodedRes.ok ? `<div class="fmt">${escapeHtml(encodedRes.format)}</div>` : ''}
+    ${options.priceText ? `<div class="price">${escapeHtml(options.priceText)}</div>` : ''}
+  </div>
+</body>
+</html>`;
+}
+
+export async function printBarcodeLabelHtml(options: {
+  orgName: string;
+  itemName: string;
+  code: string;
+  priceText?: string;
+}): Promise<boolean> {
+  const html = buildBarcodeLabelHtml(options);
+  return printHtmlNative(html, `BARCODE-${options.code}`);
+}
+
+export async function shareBarcodeLabelPDF(options: {
+  orgName: string;
+  itemName: string;
+  code: string;
+  priceText?: string;
+}): Promise<SharePdfResult> {
+  await ensureFontsReady();
+  const encodedRes = encodeStandardBarcode(options.code);
+  if (!encodedRes.ok) {
+    throw new Error(encodedRes.error);
+  }
+
+  // Render crisp 300-DPI-ish thermal label (60x42mm -> 708x496 px) with HarfBuzz Arabic RTL shaping
+  const W = 708;
+  const H = 496;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('تعذر تهيئة لوحة تصدير ملصق الباركود');
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = '#d1d5db';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(10, 10, W - 20, H - 20);
+
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+
+  if (options.orgName) {
+    ctx.fillStyle = '#374151';
+    ctx.font = '600 24px "IBM Plex Sans Arabic", "Cairo", sans-serif';
+    ctx.fillText(options.orgName, W / 2, 28, W - 64);
+  }
+
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 32px "IBM Plex Sans Arabic", "Cairo", sans-serif';
+  ctx.fillText(options.itemName, W / 2, options.orgName ? 70 : 42, W - 64);
+
+  const barY = 136;
+  const barH = 190;
+  drawBarcodeOnCanvas(ctx, encodedRes, 34, barY, W - 68, barH);
+
+  ctx.direction = 'ltr';
+  ctx.fillStyle = '#000000';
+  ctx.font = '700 28px monospace';
+  ctx.fillText(encodedRes.value, W / 2, barY + barH + 14, W - 64);
+
+  ctx.fillStyle = '#4b5563';
+  ctx.font = '600 18px monospace';
+  ctx.fillText(encodedRes.format, W / 2, barY + barH + 50);
+
+  if (options.priceText) {
+    ctx.strokeStyle = '#9ca3af';
+    ctx.setLineDash([8, 6]);
+    ctx.beginPath();
+    ctx.moveTo(40, H - 86);
+    ctx.lineTo(W - 40, H - 86);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.direction = 'rtl';
+    ctx.fillStyle = '#000000';
+    ctx.font = '700 34px "IBM Plex Sans Arabic", "Cairo", sans-serif';
+    ctx.fillText(options.priceText, W / 2, H - 70, W - 64);
+  }
+
+  const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: [60, 42] });
+  pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, 60, 42, undefined, 'FAST');
+  const blob = pdf.output('blob');
+  const filename = sanitizePdfFilename(`ORVEX-BARCODE-${encodedRes.value}`);
+  return sharePdfBlobOrDownload(blob, filename, {
+    title: `باركود ${options.itemName}`,
+    text: `${options.itemName} — ${encodedRes.value}`,
+  });
+}
+
 

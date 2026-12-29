@@ -1,6 +1,7 @@
 import { postDocumentTx, saveDraftTx } from './accounting.js';
 import { isDemoModeEnabled } from './authPolicy.js';
 import { db, hashPassword, nowIso, seedTenantCore, todayIso, uid } from './db.js';
+import { toMinor } from './money.js';
 import { resolvePeriodBounds } from './targets.js';
 import { DEFAULT_ROLE_PERMS, INDEPENDENT_SALES_PERMS, ROLE_CATALOG } from '../src/shared/catalog.js';
 import type { RoleKey } from '../src/shared/types.js';
@@ -42,8 +43,8 @@ export function ensureDemoSeed(): void {
     'خالد العمري',
     'مندوب مبيعات ميداني',
     `${demoTenant}:br-main`,
-    4500,
-    800,
+    toMinor(4500, 'SAR'),
+    toMinor(800, 'SAR'),
     '0551002001',
     nowIso(),
   );
@@ -53,8 +54,8 @@ export function ensureDemoSeed(): void {
     'سارة القحطاني',
     'أخصائية مبيعات',
     `${demoTenant}:br-main`,
-    5200,
-    500,
+    toMinor(5200, 'SAR'),
+    toMinor(500, 'SAR'),
     '0551002002',
     nowIso(),
   );
@@ -86,7 +87,7 @@ export function ensureDemoSeed(): void {
   for (const it of items) {
     db.prepare(
       'INSERT OR IGNORE INTO items (id, tenant_id, name, sku, barcode, category_id, unit_name, unit_factor, is_service, price, cost, min_stock, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)',
-    ).run(it.id, demoTenant, it.name, it.barcode, it.barcode, it.cat, it.unit, it.factor, it.srv, it.price, it.cost, it.min, nowIso());
+    ).run(it.id, demoTenant, it.name, it.barcode, it.barcode, it.cat, it.unit, it.factor, it.srv, toMinor(it.price, 'SAR'), toMinor(it.cost, 'SAR'), it.min, nowIso());
   }
 
   const cust1 = `${demoTenant}:p-c1`;
@@ -94,13 +95,13 @@ export function ensureDemoSeed(): void {
   const sup1 = `${demoTenant}:p-s1`;
   db.prepare(
     'INSERT OR IGNORE INTO parties (id, tenant_id, type, entity_kind, name, shop_name, phone, address, city, lat, lng, credit_limit, group_name, opening, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-  ).run(cust1, demoTenant, 'customer', 'external', 'فهد السبيعي', 'أسواق الروضة المركزي', '0501234561', 'حي الروضة', 'الرياض', 24.745, 46.772, 25000, 'جملة', 500, nowIso());
+  ).run(cust1, demoTenant, 'customer', 'external', 'فهد السبيعي', 'أسواق الروضة المركزي', '0501234561', 'حي الروضة', 'الرياض', 24.745, 46.772, toMinor(25000, 'SAR'), 'جملة', toMinor(500, 'SAR'), nowIso());
   db.prepare(
     'INSERT OR IGNORE INTO parties (id, tenant_id, type, entity_kind, name, shop_name, phone, address, city, lat, lng, credit_limit, group_name, opening, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-  ).run(cust2, demoTenant, 'customer', 'external', 'ماجد الشمري', 'تموينات الأمل', '0501234562', 'حي الياسمين', 'الرياض', 24.819, 46.647, 10000, 'تجزئة', 0, nowIso());
+  ).run(cust2, demoTenant, 'customer', 'external', 'ماجد الشمري', 'تموينات الأمل', '0501234562', 'حي الياسمين', 'الرياض', 24.819, 46.647, toMinor(10000, 'SAR'), 'تجزئة', 0, nowIso());
   db.prepare(
     'INSERT OR IGNORE INTO parties (id, tenant_id, type, entity_kind, name, shop_name, phone, address, city, credit_limit, group_name, opening, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-  ).run(sup1, demoTenant, 'supplier', 'external', 'مؤسسة الإمداد الوطنية', 'مستودعات الإمداد', '0114008800', 'المدينة الصناعية', 'الرياض', 0, 'موردون رئيسيون', 1200, nowIso());
+  ).run(sup1, demoTenant, 'supplier', 'external', 'مؤسسة الإمداد الوطنية', 'مستودعات الإمداد', '0114008800', 'المدينة الصناعية', 'الرياض', 0, 'موردون رئيسيون', toMinor(1200, 'SAR'), nowIso());
 
   const adminActor = { id: `${demoTenant}:u-owner`, name: 'مسؤول المنشأة' };
 
@@ -269,10 +270,10 @@ export function ensureDemoSeed(): void {
     demoTenant,
     'سيارة توزيع مبردة — هيونداي',
     'مركبات',
-    96000,
+    toMinor(96000, 'SAR'),
     5,
     'straight',
-    4800,
+    toMinor(4800, 'SAR'),
     'active',
     nowIso(),
   );
@@ -281,8 +282,8 @@ export function ensureDemoSeed(): void {
     demoTenant,
     'SHF-0001',
     `${demoTenant}:u-sales`,
-    500,
-    500,
+    toMinor(500, 'SAR'),
+    toMinor(500, 'SAR'),
     'open',
     nowIso(),
   );
@@ -305,7 +306,7 @@ export function ensureDemoSeed(): void {
     'bank',
     'cash',
     'إيجار',
-    3500,
+    toMinor(3500, 'SAR'),
     '[]',
     'استحقاق إيجار شهري مجدول',
     `${demoTenant}:u-owner`,
@@ -327,8 +328,8 @@ export function ensureDemoSeed(): void {
     `${demoTenant}:br-main`,
     cust1,
     'credit',
-    900,
-    JSON.stringify([{ itemId: `${demoTenant}:it-1`, qty: 10, unitFactor: 1, unitName: 'كرتون', price: 90, discount: 0 }]),
+    toMinor(900, 'SAR'),
+    JSON.stringify([{ itemId: `${demoTenant}:it-1`, qty: 10, unitFactor: 1, unitName: 'كرتون', price: toMinor(90, 'SAR'), discount: 0 }]),
     'فاتورة توريد أسبوعية متكررة',
     `${demoTenant}:u-owner`,
     nowIso(),
@@ -362,12 +363,14 @@ export function ensureDemoSeed(): void {
   );
   const soloActor = { id: `${soloTenant}:u-independent`, name: 'سامي الحربي' };
   const soloItem = `${soloTenant}:it-1`;
-  db.prepare('INSERT OR IGNORE INTO items (id, tenant_id, name, barcode, unit_name, unit_factor, is_service, price, cost, min_stock, active, created_at) VALUES (?, ?, ?, ?, ?, 1, 0, 45, 30, 5, 1, ?)').run(
+  db.prepare('INSERT OR IGNORE INTO items (id, tenant_id, name, barcode, unit_name, unit_factor, is_service, price, cost, min_stock, active, created_at) VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?, 5, 1, ?)').run(
     soloItem,
     soloTenant,
     'صنف توزيع مستقل',
     '6289000100011',
     'حبة',
+    toMinor(45, 'SAR'),
+    toMinor(30, 'SAR'),
     nowIso(),
   );
   const soloCust = `${soloTenant}:p-c1`;
@@ -378,7 +381,7 @@ export function ensureDemoSeed(): void {
     'بقالة السلام',
     'بقالة السلام',
     '0508887766',
-    5000,
+    toMinor(5000, 'SAR'),
     nowIso(),
   );
   postDocumentTx(soloTenant, soloActor, {
@@ -457,7 +460,7 @@ export function ensureDemoSeed(): void {
       mBounds.periodKey,
       mBounds.startDate,
       mBounds.endDate,
-      25000,
+      toMinor(25000, 'SAR'),
       2.5,
       'net_ex_tax',
       'هدف المبيعات الشهري للمندوب خالد العمري (صافي بعد المرتجع ودون الضريبة)',
@@ -476,7 +479,7 @@ export function ensureDemoSeed(): void {
       mBounds.periodKey,
       mBounds.startDate,
       mBounds.endDate,
-      15000,
+      toMinor(15000, 'SAR'),
       1.5,
       'net_ex_tax',
       'هدف التحصيل النقدي الشهري للمندوب خالد العمري',
@@ -495,7 +498,7 @@ export function ensureDemoSeed(): void {
       mBounds.periodKey,
       mBounds.startDate,
       mBounds.endDate,
-      40000,
+      toMinor(40000, 'SAR'),
       2.5,
       'net_ex_tax',
       'هدف المبيعات الشهري — سارة القحطاني',
@@ -514,7 +517,7 @@ export function ensureDemoSeed(): void {
       yBounds.periodKey,
       yBounds.startDate,
       yBounds.endDate,
-      450000,
+      toMinor(450000, 'SAR'),
       3.0,
       'net_ex_tax',
       'الهدف السنوي لفريق التوزيع والمبيعات',
@@ -554,7 +557,7 @@ export function ensureDemoSeed(): void {
       mBounds.periodKey,
       mBounds.startDate,
       mBounds.endDate,
-      18000,
+      toMinor(18000, 'SAR'),
       'هدفي الشخصي الشهري للمندوب المستقل',
       `${soloTenant}:u-independent`,
       nowIso(),

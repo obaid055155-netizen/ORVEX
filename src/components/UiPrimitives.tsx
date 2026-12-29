@@ -12,6 +12,7 @@ import {
 import { SCREENS } from '../shared/catalog';
 import { currencySymbol, type Lang } from '../lib/i18n';
 import { useOrvexNav } from '../lib/navContext';
+import { printCurrentViewNative } from '../lib/nativeFiles';
 
 export const cardCls =
   'bg-[var(--card)] border border-[var(--bd)] rounded-2xl shadow-[var(--sh)]';
@@ -689,7 +690,7 @@ export function EmptyState({ text, action, bare = false }: { text: string; actio
 
 export function PrintButton({ label = 'طباعة / PDF' }: { label?: string }) {
   return (
-    <button type="button" onClick={() => window.print()} className={`${btnSecondary} no-print`}>
+    <button type="button" onClick={() => void printCurrentViewNative(label)} className={`${btnSecondary} no-print`}>
       <Printer className="w-4 h-4" />
       <span>{label}</span>
     </button>

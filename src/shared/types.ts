@@ -201,7 +201,7 @@ export interface TenantSettings {
   autoUpdateCostOnPurchase?: boolean;
   defaultMinStock?: number;
   trackExpiryDates?: boolean;
-  valuationMethod?: 'weighted_avg' | 'fifo';
+  valuationMethod?: 'weighted_avg';
   customerCodePrefix?: string;
   supplierCodePrefix?: string;
   defaultPaymentTermsDays?: number;

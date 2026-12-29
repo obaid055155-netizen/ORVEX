@@ -14,3 +14,10 @@ backups/
 dev-dist/
 *.tar.gz
 .aistudio/
+*.apk
+*.aab
+*.jks
+*.keystore
+google-services.json
+android/local.properties
+

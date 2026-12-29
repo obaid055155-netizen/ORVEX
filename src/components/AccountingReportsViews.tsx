@@ -5,6 +5,7 @@ import type { AppCtx } from '../lib/appTypes';
 import { exportReportTablePDF, exportRowsXLSX } from '../lib/exportPdfExcel';
 import { downloadFile, exportRowsCSV, formatDateAr, formatMoney, formatNum, getLocalDateOffset, getLocalToday, labelKind } from '../lib/i18n';
 import { useDraftState } from '../lib/navContext';
+import { printCurrentViewNative } from '../lib/nativeFiles';
 import { useViewport } from '../lib/useViewport';
 import { EntryScreenLayout } from './EntryScreenLayout';
 import { SmartAnalyticsPanel } from './SmartAnalyticsPanel';
@@ -546,7 +547,7 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
               type="button"
               onClick={() => {
                 setExportMenuOpen(null);
-                setTimeout(() => window.print(), 120);
+                setTimeout(() => void printCurrentViewNative('ميزان-المراجعة'), 120);
               }}
               className={`${btnSecondary} w-full justify-start`}
             >
@@ -732,7 +733,7 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
               type="button"
               onClick={() => {
                 setExportMenuOpen(null);
-                setTimeout(() => window.print(), 120);
+                setTimeout(() => void printCurrentViewNative('تقرير-محاسبي'), 120);
               }}
               className={`${btnSecondary} w-full justify-start`}
             >
@@ -1279,7 +1280,7 @@ export function AccountingReportsViews({ ctx }: { ctx: AppCtx }) {
               type="button"
               onClick={() => {
                 setExportMenuOpen(null);
-                setTimeout(() => window.print(), 120);
+                setTimeout(() => void printCurrentViewNative('تقرير-ORVEX'), 120);
               }}
               className={`${btnSecondary} w-full justify-start`}
             >

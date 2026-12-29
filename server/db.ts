@@ -13,6 +13,8 @@ import {
   inferCoreRoleFromPerms,
 } from '../src/shared/catalog.js';
 import type { AnyRoleKey, LegacyRoleKey, PermissionAction, PermissionMap, RoleKey, TenantSettings } from '../src/shared/types.js';
+import { fromMinor, toMinor } from './money.js';
+import { migrateDbToMinorUnits } from './moneyMigration.js';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_PATH = process.env.ORVEX_DB_PATH ? path.resolve(process.env.ORVEX_DB_PATH) : path.join(DATA_DIR, 'orvex.db');
@@ -996,6 +998,8 @@ export function runMigrations(): void {
       tx();
     }
   }
+
+  migrateDbToMinorUnits(db);
 }
 
 function sanitizeReadOnlyAuditorPerms(rawPerms: PermissionMap | null): PermissionMap {
@@ -1284,6 +1288,53 @@ export function defaultSettings(name: string, template: TenantSettings['activity
   };
 }
 
+export function hydrateTenantSettingsFromDb(rawJson: string | null | undefined, fallbackName = 'ORVEX'): TenantSettings {
+  const base = defaultSettings(fallbackName);
+  if (!rawJson) return base;
+  let parsed: Record<string, unknown> = {};
+  try {
+    parsed = JSON.parse(rawJson) as Record<string, unknown>;
+  } catch {
+    return base;
+  }
+  const merged = { ...base, ...parsed } as TenantSettings & { moneyUnit?: string };
+  const curr = (merged.currency || 'SAR').toUpperCase();
+  if (parsed.moneyUnit === 'minor') {
+    if (typeof parsed.defaultCreditLimit === 'number') {
+      merged.defaultCreditLimit = fromMinor(parsed.defaultCreditLimit, curr);
+    }
+    if (typeof parsed.monthlyGoal === 'number') {
+      merged.monthlyGoal = fromMinor(parsed.monthlyGoal, curr);
+    }
+  }
+  merged.valuationMethod = 'weighted_avg';
+  delete merged.moneyUnit;
+  return merged;
+}
+
+export function dehydrateTenantSettingsForDb(settings: TenantSettings): string {
+  const curr = (settings.currency || 'SAR').toUpperCase();
+  const payload: Record<string, unknown> = {
+    ...settings,
+    valuationMethod: 'weighted_avg',
+    defaultCreditLimit: toMinor(settings.defaultCreditLimit ?? 5000, curr),
+    monthlyGoal: toMinor(settings.monthlyGoal ?? 50000, curr),
+    moneyUnit: 'minor',
+  };
+  return JSON.stringify(payload);
+}
+
+export function getTenantCurrency(tenantId: string): string {
+  const row = db.prepare('SELECT settings_json FROM tenants WHERE id = ?').get(tenantId) as { settings_json: string } | undefined;
+  if (!row) return 'SAR';
+  try {
+    const parsed = JSON.parse(row.settings_json || '{}') as { currency?: string };
+    return (parsed.currency || 'SAR').trim().toUpperCase();
+  } catch {
+    return 'SAR';
+  }
+}
+
 export function seedTenantCore(tenantId: string, name: string, template: TenantSettings['activityTemplate'] = 'distribution', isDemo = false): void {
   const exists = db.prepare('SELECT id FROM tenants WHERE id = ?').get(tenantId);
   if (!exists) {
@@ -1294,7 +1345,7 @@ export function seedTenantCore(tenantId: string, name: string, template: TenantS
       tenantId,
       name,
       template === 'distribution' ? 'company' : template,
-      JSON.stringify(def),
+      dehydrateTenantSettingsForDb(def),
       isDemo ? 1 : 0,
       nowIso(),
     );
@@ -1373,13 +1424,14 @@ export function seedTenantCore(tenantId: string, name: string, template: TenantS
 
   const tierCount = (db.prepare('SELECT COUNT(*) as c FROM commission_tiers WHERE tenant_id = ?').get(tenantId) as { c: number }).c;
   if (tierCount === 0) {
+    const baseCurr = getTenantCurrency(tenantId);
     const insertTier = db.prepare(
       'INSERT INTO commission_tiers (id, tenant_id, name, min_pct, max_pct, rate_pct, bonus_fixed, bonus_rate_pct, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)',
     );
     insertTier.run(`${tenantId}:tier-1`, tenantId, 'الشريحة التمهيدية (أقل من 80%)', 0, 79.99, 1.5, 0, 0);
     insertTier.run(`${tenantId}:tier-2`, tenantId, 'الشريحة الأساسية (80% – 99.9%)', 80, 99.99, 2.5, 0, 0);
-    insertTier.run(`${tenantId}:tier-3`, tenantId, 'شريحة تحقيق الهدف (100% – 119.9%)', 100, 119.99, 3.5, 250, 0.5);
-    insertTier.run(`${tenantId}:tier-4`, tenantId, 'شريحة التميز والتجاوز (120%+)', 120, 9999, 4.5, 750, 1.0);
+    insertTier.run(`${tenantId}:tier-3`, tenantId, 'شريحة تحقيق الهدف (100% – 119.9%)', 100, 119.99, 3.5, toMinor(250, baseCurr), 0.5);
+    insertTier.run(`${tenantId}:tier-4`, tenantId, 'شريحة التميز والتجاوز (120%+)', 120, 9999, 4.5, toMinor(750, baseCurr), 1.0);
   }
 }
 

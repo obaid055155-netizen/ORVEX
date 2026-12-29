@@ -1,4 +1,29 @@
-import { canPerm, db, nextDocCode, nowIso, r2, seedTenantCore, todayIso, uid, writeAudit } from './db.js';
+import {
+  canPerm,
+  db,
+  getTenantCurrency,
+  hydrateTenantSettingsFromDb,
+  nextDocCode,
+  nowIso,
+  r2,
+  seedTenantCore,
+  todayIso,
+  uid,
+  writeAudit,
+} from './db.js';
+import {
+  allocateMinorProportionally,
+  convertMinorBaseToForeign,
+  convertMinorForeignToBase,
+  fromMinor,
+  getCurrencyScale,
+  lineTotalMinor,
+  mulDivRound,
+  percentOfMinor,
+  roundQty,
+  toMinor,
+} from './money.js';
+import { dehydrateDocLines, hydrateDocLines, hydrateDocRow } from './moneyHydration.js';
 import { evaluateTargetRecord, getCommissionTiers, resolvePeriodBounds } from './targets.js';
 import { DEFAULT_ROLE_PERMS } from '../src/shared/catalog.js';
 import type { DocLine, PermissionMap, RoleKey, TenantSettings } from '../src/shared/types.js';
@@ -52,24 +77,32 @@ export interface PostDocInput {
 }
 
 export function getTenantSettings(tenantId: string): TenantSettings {
-  const row = db.prepare('SELECT settings_json FROM tenants WHERE id = ?').get(tenantId) as { settings_json: string } | undefined;
+  const row = db.prepare('SELECT name, settings_json FROM tenants WHERE id = ?').get(tenantId) as
+    | { name: string; settings_json: string }
+    | undefined;
   if (!row) throw new Error('المنشأة غير موجودة');
-  return JSON.parse(row.settings_json) as TenantSettings;
+  return hydrateTenantSettingsFromDb(row.settings_json, row.name);
 }
 
 export function accId(tenantId: string, code: string): string {
   return `${tenantId}-${code}`;
 }
 
-export function getStockOf(tenantId: string, itemId: string, loc?: string | null): { qty: number; value: number } {
+export function getStockOfMinor(tenantId: string, itemId: string, loc?: string | null): { qty: number; valueMinor: number } {
   const sql = loc
     ? 'SELECT COALESCE(SUM(qty),0) as q, COALESCE(SUM(value),0) as v FROM moves WHERE tenant_id = ? AND item_id = ? AND loc = ?'
     : 'SELECT COALESCE(SUM(qty),0) as q, COALESCE(SUM(value),0) as v FROM moves WHERE tenant_id = ? AND item_id = ?';
   const row = (loc ? db.prepare(sql).get(tenantId, itemId, loc) : db.prepare(sql).get(tenantId, itemId)) as { q: number; v: number };
-  return { qty: r2(row.q), value: r2(row.v) };
+  return { qty: roundQty(row.q), valueMinor: Math.round(Number(row.v || 0)) };
 }
 
-export function getAccountBalance(tenantId: string, accountCode: string, partyId?: string, repId?: string): number {
+export function getStockOf(tenantId: string, itemId: string, loc?: string | null): { qty: number; value: number } {
+  const baseCurrency = getTenantCurrency(tenantId);
+  const st = getStockOfMinor(tenantId, itemId, loc);
+  return { qty: st.qty, value: fromMinor(st.valueMinor, baseCurrency) };
+}
+
+export function getAccountBalanceMinor(tenantId: string, accountCode: string, partyId?: string, repId?: string): number {
   const targetAcc = accId(tenantId, accountCode);
   const rows = db.prepare('SELECT lines_json FROM journals WHERE tenant_id = ?').all(tenantId) as Array<{ lines_json: string }>;
   let d = 0;
@@ -80,82 +113,157 @@ export function getAccountBalance(tenantId: string, accountCode: string, partyId
       if (l.acc !== targetAcc) continue;
       if (partyId !== undefined && (l.partyId || null) !== partyId) continue;
       if (repId !== undefined && (l.repId || null) !== repId) continue;
-      d += l.debit;
-      c += l.credit;
+      d += Math.round(Number(l.debit || 0));
+      c += Math.round(Number(l.credit || 0));
     }
   }
-  return r2(d - c);
+  return d - c;
 }
 
-export function computeTotals(input: PostDocInput, settings: TenantSettings) {
+export function getAccountBalance(tenantId: string, accountCode: string, partyId?: string, repId?: string): number {
+  const baseCurrency = getTenantCurrency(tenantId);
+  return fromMinor(getAccountBalanceMinor(tenantId, accountCode, partyId, repId), baseCurrency);
+}
+
+export interface ComputedTotalsMinor {
+  docCurrency: string;
+  baseCurrency: string;
+  grossSubMinor: number;
+  discountType: 'amount' | 'percent';
+  discountValueStored: number;
+  discountAmountMinor: number;
+  subMinor: number;
+  taxMinor: number;
+  totalMinor: number;
+  baseTotalMinor: number;
+  paidMinor: number;
+  remainingMinor: number;
+  rate: number;
+  mode: 'exclusive' | 'inclusive';
+  exchangeRate: number;
+}
+
+export function computeTotalsMinor(input: PostDocInput, settings: TenantSettings): ComputedTotalsMinor {
+  const baseCurrency = (settings.currency || 'SAR').toUpperCase();
+  const docCurrency = (input.currency || baseCurrency).toUpperCase();
   const lines = input.lines || [];
-  let grossSub = 0;
+
+  let grossSubMinor = 0;
   if (lines.length > 0) {
-    grossSub = r2(lines.reduce((acc, l) => acc + r2((l.qty || 0) * (l.price || 0) - (l.discount || 0)), 0));
+    grossSubMinor = lines.reduce((acc, l) => {
+      const qty = Number(l.qty || 0);
+      const priceMinor = toMinor(l.price || 0, docCurrency);
+      const discMinor = toMinor(l.discount || 0, docCurrency);
+      return acc + Math.max(0, lineTotalMinor(qty, priceMinor, 1) - discMinor);
+    }, 0);
   } else {
-    grossSub = r2(input.amount || 0);
+    grossSubMinor = toMinor(input.amount || 0, docCurrency);
   }
+
   const discountType: 'amount' | 'percent' = input.discountType === 'percent' ? 'percent' : 'amount';
   const rawDiscVal = Math.max(0, Number(input.discountValue ?? input.discountAmount ?? 0));
-  let discountAmount = 0;
-  let discountValue = rawDiscVal;
-  if (grossSub > 0 && rawDiscVal > 0 && ['sale', 'pos', 'purchase', 'sale_return', 'purchase_return', 'quote', 'order'].includes(input.kind)) {
+  let discountAmountMinor = 0;
+  let discountValueStored = 0;
+  if (grossSubMinor > 0 && rawDiscVal > 0 && ['sale', 'pos', 'purchase', 'sale_return', 'purchase_return', 'quote', 'order'].includes(input.kind)) {
     if (discountType === 'percent') {
       const pct = Math.min(100, rawDiscVal);
-      discountValue = r2(pct);
-      discountAmount = r2((grossSub * pct) / 100);
+      discountValueStored = r2(pct);
+      discountAmountMinor = percentOfMinor(grossSubMinor, pct);
     } else {
-      discountAmount = r2(Math.min(rawDiscVal, grossSub));
-      discountValue = discountAmount;
+      discountAmountMinor = Math.min(toMinor(rawDiscVal, docCurrency), grossSubMinor);
+      discountValueStored = discountAmountMinor;
     }
-  } else {
-    discountValue = 0;
-    discountAmount = 0;
   }
-  const sub = r2(Math.max(0, grossSub - discountAmount));
+
+  const subMinor = Math.max(0, grossSubMinor - discountAmountMinor);
   const baseRate = input.taxRate ?? settings.taxRate ?? 15;
   const extraRate = input.taxRate === undefined && settings.extraTaxEnabled ? Number(settings.extraTaxRate || 0) : 0;
   const rate = r2(baseRate + extraRate);
-  const mode = input.taxMode || settings.taxMode || 'exclusive';
-  const taxActive = settings.taxEnabled && input.taxKind !== 'zero' && input.taxKind !== 'exempt';
+  const mode: 'exclusive' | 'inclusive' = input.taxMode || settings.taxMode || 'exclusive';
+  const taxActive = Boolean(settings.taxEnabled) && input.taxKind !== 'zero' && input.taxKind !== 'exempt';
 
-  let tax = 0;
-  let total = sub;
-  if (!taxActive || ['receipt', 'payment', 'transfer', 'expense', 'custody_reinforce', 'custody_deliver', 'load', 'stock_transfer', 'isolate', 'stocktake', 'payroll', 'loan', 'depreciation', 'asset_buy', 'asset_disposal', 'installment_payment', 'shift_close', 'opening', 'period_close', 'manual_journal'].includes(input.kind)) {
-    tax = 0;
-    total = sub;
+  let taxMinor = 0;
+  let totalMinor = subMinor;
+  if (
+    !taxActive ||
+    [
+      'receipt',
+      'payment',
+      'transfer',
+      'expense',
+      'custody_reinforce',
+      'custody_deliver',
+      'load',
+      'stock_transfer',
+      'isolate',
+      'stocktake',
+      'payroll',
+      'loan',
+      'depreciation',
+      'asset_buy',
+      'asset_disposal',
+      'installment_payment',
+      'shift_close',
+      'opening',
+      'period_close',
+      'manual_journal',
+    ].includes(input.kind)
+  ) {
+    taxMinor = 0;
+    totalMinor = subMinor;
   } else if (mode === 'inclusive') {
-    tax = r2(sub - sub / (1 + rate / 100));
-    total = sub;
+    taxMinor = rate > 0 ? Math.max(0, subMinor - Math.round(subMinor / (1 + rate / 100))) : 0;
+    totalMinor = subMinor;
   } else {
-    tax = r2((sub * rate) / 100);
-    total = r2(sub + tax);
+    taxMinor = percentOfMinor(subMinor, rate);
+    totalMinor = subMinor + taxMinor;
   }
 
-  let paid = r2(input.paid ?? 0);
+  let paidMinor = toMinor(input.paid ?? 0, docCurrency);
   if (['sale', 'pos', 'purchase', 'sale_return', 'purchase_return'].includes(input.kind)) {
-    if (['cash', 'bank', 'card'].includes(input.payMethod || '')) paid = total;
-    else if (input.payMethod === 'credit') paid = 0;
-    else paid = r2(Math.min(Math.max(paid, 0), total));
+    if (['cash', 'bank', 'card'].includes(input.payMethod || '')) paidMinor = totalMinor;
+    else if (input.payMethod === 'credit') paidMinor = 0;
+    else paidMinor = Math.min(Math.max(paidMinor, 0), totalMinor);
   }
 
   const exchangeRate = Number(input.exchangeRate || 1);
-  const baseTotal = r2(total / (exchangeRate || 1));
+  const baseTotalMinor = convertMinorForeignToBase(totalMinor, exchangeRate, docCurrency, baseCurrency);
 
   return {
-    grossSub,
+    docCurrency,
+    baseCurrency,
+    grossSubMinor,
     discountType,
-    discountValue,
-    discountAmount,
-    sub,
-    tax,
-    total,
-    baseTotal,
-    paid,
-    remaining: r2(total - paid),
+    discountValueStored,
+    discountAmountMinor,
+    subMinor,
+    taxMinor,
+    totalMinor,
+    baseTotalMinor,
+    paidMinor,
+    remainingMinor: totalMinor - paidMinor,
     rate,
     mode,
     exchangeRate,
+  };
+}
+
+export function computeTotals(input: PostDocInput, settings: TenantSettings) {
+  const m = computeTotalsMinor(input, settings);
+  return {
+    grossSub: fromMinor(m.grossSubMinor, m.docCurrency),
+    discountType: m.discountType,
+    discountValue: m.discountType === 'percent' ? m.discountValueStored : fromMinor(m.discountValueStored, m.docCurrency),
+    discountAmount: fromMinor(m.discountAmountMinor, m.docCurrency),
+    sub: fromMinor(m.subMinor, m.docCurrency),
+    tax: fromMinor(m.taxMinor, m.docCurrency),
+    total: fromMinor(m.totalMinor, m.docCurrency),
+    baseTotal: fromMinor(m.baseTotalMinor, m.baseCurrency),
+    paid: fromMinor(m.paidMinor, m.docCurrency),
+    remaining: fromMinor(m.remainingMinor, m.docCurrency),
+    rate: m.rate,
+    mode: m.mode,
+    exchangeRate: m.exchangeRate,
   };
 }
 
@@ -191,12 +299,12 @@ export function validateDocAmountsAndLines(input: PostDocInput): void {
     }
   }
   if (POSITIVE_AMOUNT_KINDS.has(input.kind)) {
-    const amt = r2(Number(input.amount));
+    const amt = Number(input.amount);
     if (!Number.isFinite(amt) || amt <= 0) {
       throw new Error('المبلغ يجب أن يكون أكبر من صفر.');
     }
     if (input.kind === 'payroll' && input.deduct !== undefined && input.deduct !== null) {
-      const deduct = r2(Number(input.deduct));
+      const deduct = Number(input.deduct);
       if (!Number.isFinite(deduct) || deduct < 0 || deduct > amt) {
         throw new Error('قيمة الاستقطاع في الرواتب غير صالحة.');
       }
@@ -290,7 +398,7 @@ export function validateDocAmountsAndLines(input: PostDocInput): void {
           if (!Number.isFinite(discNum) || discNum < 0) {
             throw new Error('خصم البند لا يمكن أن يكون سالباً.');
           }
-          if (discNum > r2(qty * priceNum) + 0.01) {
+          if (discNum > qty * priceNum + 0.001) {
             throw new Error('خصم البند لا يمكن أن يتجاوز إجمالي قيمة البند.');
           }
         }
@@ -339,52 +447,79 @@ function resolveTenantAccount(tenantId: string, ref: string | null | undefined):
   return row || null;
 }
 
-function addStockMove(
+function recomputeItemWeightedAvgCostMinor(
+  tenantId: string,
+  itemId: string,
+  fallbackCostMinor?: number,
+): void {
+  const item = db.prepare('SELECT id, cost, is_service FROM items WHERE id = ? AND tenant_id = ?').get(itemId, tenantId) as
+    | { id: string; cost: number; is_service: number }
+    | undefined;
+  if (!item || item.is_service) return;
+  const st = getStockOfMinor(tenantId, itemId, null);
+  let nextCostMinor = Math.round(Number(item.cost || 0));
+  if (st.qty > 0 && st.valueMinor >= 0) {
+    nextCostMinor = Math.max(0, Math.round(st.valueMinor / st.qty));
+  } else if (fallbackCostMinor !== undefined) {
+    nextCostMinor = Math.max(0, Math.round(fallbackCostMinor));
+  } else {
+    const latestMove = db
+      .prepare(
+        `SELECT m.cost FROM moves m
+         INNER JOIN docs d ON d.id = m.doc_id
+         WHERE m.tenant_id = ? AND m.item_id = ? AND m.type IN ('purchase', 'opening_stock') AND m.qty > 0 AND d.status = 'posted'
+         ORDER BY m.created_at DESC LIMIT 1`,
+      )
+      .get(tenantId, itemId) as { cost: number } | undefined;
+    if (latestMove) {
+      nextCostMinor = Math.max(0, Math.round(Number(latestMove.cost || 0)));
+    }
+  }
+  db.prepare('UPDATE items SET cost = ? WHERE id = ? AND tenant_id = ?').run(nextCostMinor, itemId, tenantId);
+}
+
+function addStockMoveMinor(
   tenantId: string,
   itemId: string,
   loc: string,
   qtyBase: number,
-  unitCost: number,
+  unitCostMinor: number,
   docId: string,
   type: string,
   date: string,
-  overrideValue?: number,
+  overrideValueMinor?: number,
   autoUpdateCost = true,
 ): void {
-  const value = r2(overrideValue !== undefined ? overrideValue : qtyBase * unitCost);
+  const cleanQty = roundQty(qtyBase);
+  const cleanUnitCostMinor = Math.max(0, Math.round(unitCostMinor));
+  const valueMinor = Math.round(overrideValueMinor !== undefined ? overrideValueMinor : cleanQty * cleanUnitCostMinor);
   db.prepare(
     'INSERT INTO moves (id, tenant_id, item_id, loc, qty, cost, value, doc_id, type, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-  ).run(uid(), tenantId, itemId, loc, r2(qtyBase), r2(unitCost), value, docId, type, date, nowIso());
+  ).run(uid(), tenantId, itemId, loc, cleanQty, cleanUnitCostMinor, valueMinor, docId, type, date, nowIso());
 
-  // Update weighted average cost on main warehouse inward purchases when enabled in settings
-  if (autoUpdateCost && loc.startsWith('wh:') && qtyBase > 0 && type === 'purchase') {
-    const item = db.prepare('SELECT id, cost FROM items WHERE id = ? AND tenant_id = ?').get(itemId, tenantId) as
-      | { id: string; cost: number }
-      | undefined;
-    if (item) {
-      const st = getStockOf(tenantId, itemId, null);
-      const oldQty = r2(st.qty - qtyBase);
-      const oldVal = r2(st.value - value);
-      const newQty = r2(oldQty + qtyBase);
-      const newCost = newQty > 0 ? r2((oldVal + value) / newQty) : r2(unitCost);
-      db.prepare('UPDATE items SET cost = ? WHERE id = ? AND tenant_id = ?').run(newCost, itemId, tenantId);
-    }
+  // Weighted average cost on main warehouse inward (purchase, opening_stock) and outward purchase_return
+  if (
+    autoUpdateCost &&
+    loc.startsWith('wh:') &&
+    ((cleanQty > 0 && (type === 'purchase' || type === 'opening_stock')) || (cleanQty < 0 && type === 'purchase_return'))
+  ) {
+    recomputeItemWeightedAvgCostMinor(tenantId, itemId, cleanQty > 0 ? cleanUnitCostMinor : undefined);
   }
 
   // Low stock notification check (respects warnLowStock and avoids repeating alerts while item remains below threshold)
   const settingsForMove = getTenantSettings(tenantId);
-  if (settingsForMove.warnLowStock !== false && qtyBase < 0) {
+  if (settingsForMove.warnLowStock !== false && cleanQty < 0) {
     const it2 = db.prepare('SELECT name, min_stock, is_service FROM items WHERE id = ? AND tenant_id = ?').get(itemId, tenantId) as
       | { name: string; min_stock: number; is_service: number }
       | undefined;
     if (it2 && !it2.is_service) {
-      const stAll = getStockOf(tenantId, itemId, null);
+      const stAll = getStockOfMinor(tenantId, itemId, null);
       if (stAll.qty <= it2.min_stock) {
         const unreadExists = db
           .prepare("SELECT id FROM notifications WHERE tenant_id = ? AND kind = 'stock' AND read = 0 AND text LIKE ? LIMIT 1")
           .get(tenantId, `%"${it2.name}"%`);
         if (!unreadExists) {
-          const qtyBefore = r2(stAll.qty - qtyBase);
+          const qtyBefore = roundQty(stAll.qty - cleanQty);
           let alreadyNotifiedInStreak = false;
           if (qtyBefore <= it2.min_stock) {
             const lastRestock = db
@@ -425,17 +560,17 @@ function insertBalancedJournal(
   const clean = rawLines
     .map((l) => ({
       acc: l.acc,
-      debit: r2(l.debit || 0),
-      credit: r2(l.credit || 0),
+      debit: Math.round(Number(l.debit || 0)),
+      credit: Math.round(Number(l.credit || 0)),
       partyId: l.partyId || null,
       repId: l.repId || null,
     }))
     .filter((l) => l.debit > 0 || l.credit > 0);
 
-  const debitSum = r2(clean.reduce((s, l) => s + l.debit, 0));
-  const creditSum = r2(clean.reduce((s, l) => s + l.credit, 0));
-  if (Math.abs(debitSum - creditSum) > 0.01) {
-    throw new Error(`قيد غير متوازن: مدين (${debitSum}) ≠ دائن (${creditSum})`);
+  const debitSum = clean.reduce((s, l) => s + l.debit, 0);
+  const creditSum = clean.reduce((s, l) => s + l.credit, 0);
+  if (debitSum !== creditSum) {
+    throw new Error(`قيد غير متوازن بأصغر وحدة: مدين (${debitSum}) ≠ دائن (${creditSum})`);
   }
   if (debitSum === 0) return null;
 
@@ -583,36 +718,39 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       throw new Error('يجب تحديد صنف واحد على الأقل في المرتجع.');
     }
 
-    const origLines = JSON.parse(origDoc.lines_json || '[]') as DocLine[];
-    const origGrossSub = r2(
-      origLines.reduce((s, ol) => s + r2(Number(ol.qty || 0) * Number(ol.price || 0) - Number(ol.discount || 0)), 0),
+    const baseCurr = (settings.currency || 'SAR').toUpperCase();
+    const origCurr = (origDoc.currency || baseCurr).toUpperCase();
+    const origLines = hydrateDocLines(origDoc.lines_json || '[]', origCurr, baseCurr) as unknown as DocLine[];
+    const origGrossSubMinor = origLines.reduce(
+      (s, ol) => s + Math.max(0, lineTotalMinor(Number(ol.qty || 0), toMinor(ol.price || 0, origCurr), 1) - toMinor(ol.discount || 0, origCurr)),
+      0,
     );
-    const origSub = Number(origDoc.sub_total ?? origGrossSub);
-    const origInvDiscRatio = origGrossSub > 0 ? origSub / origGrossSub : 1;
+    const origSubMinor = Math.round(Number(origDoc.sub_total ?? origGrossSubMinor));
+    const origInvDiscRatio = origGrossSubMinor > 0 ? origSubMinor / origGrossSubMinor : 1;
 
-    const origItemStats = new Map<string, { qtyBase: number; effectiveTotal: number }>();
+    const origItemStats = new Map<string, { qtyBase: number; effectiveTotalMinor: number }>();
     for (const ol of origLines) {
       const f = Number(ol.unitFactor || 1);
-      const qBase = r2(Number(ol.qty || 0) * f);
-      const netLine = r2(Number(ol.qty || 0) * Number(ol.price || 0) - Number(ol.discount || 0));
-      const effTotal = netLine * origInvDiscRatio;
-      const cur = origItemStats.get(ol.itemId) || { qtyBase: 0, effectiveTotal: 0 };
-      cur.qtyBase = r2(cur.qtyBase + qBase);
-      cur.effectiveTotal += effTotal;
+      const qBase = roundQty(Number(ol.qty || 0) * f);
+      const netLineMinor = Math.max(0, lineTotalMinor(Number(ol.qty || 0), toMinor(ol.price || 0, origCurr), 1) - toMinor(ol.discount || 0, origCurr));
+      const effTotalMinor = netLineMinor * origInvDiscRatio;
+      const cur = origItemStats.get(ol.itemId) || { qtyBase: 0, effectiveTotalMinor: 0 };
+      cur.qtyBase = roundQty(cur.qtyBase + qBase);
+      cur.effectiveTotalMinor += effTotalMinor;
       origItemStats.set(ol.itemId, cur);
     }
 
     const origMoves = db
       .prepare('SELECT item_id, loc, qty, value FROM moves WHERE tenant_id = ? AND doc_id = ?')
       .all(tenantId, origDoc.id) as Array<{ item_id: string; loc: string; qty: number; value: number }>;
-    const origMoveCostStats = new Map<string, { qty: number; val: number; defaultLoc?: string }>();
+    const origMoveCostStats = new Map<string, { qty: number; valMinor: number; defaultLoc?: string }>();
     for (const m of origMoves) {
       const absQty = isSaleRet ? -Number(m.qty || 0) : Number(m.qty || 0);
-      const absVal = isSaleRet ? -Number(m.value || 0) : Number(m.value || 0);
+      const absValMinor = isSaleRet ? -Math.round(Number(m.value || 0)) : Math.round(Number(m.value || 0));
       if (absQty <= 0) continue;
-      const cur = origMoveCostStats.get(m.item_id) || { qty: 0, val: 0, defaultLoc: m.loc };
-      cur.qty = r2(cur.qty + absQty);
-      cur.val = r2(cur.val + absVal);
+      const cur = origMoveCostStats.get(m.item_id) || { qty: 0, valMinor: 0, defaultLoc: m.loc };
+      cur.qty = roundQty(cur.qty + absQty);
+      cur.valMinor += absValMinor;
       if (!cur.defaultLoc && m.loc) cur.defaultLoc = m.loc;
       origMoveCostStats.set(m.item_id, cur);
     }
@@ -622,10 +760,10 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       .all(tenantId, input.kind, origDoc.id) as Array<{ lines_json: string }>;
     const prevReturnedByItem = new Map<string, number>();
     for (const pr of prevReturns) {
-      const pLines = JSON.parse(pr.lines_json || '[]') as DocLine[];
+      const pLines = hydrateDocLines(pr.lines_json || '[]', origCurr, baseCurr) as unknown as DocLine[];
       for (const pl of pLines) {
-        const prevQ = r2(Number(pl.qty || 0) * Number(pl.unitFactor || 1));
-        prevReturnedByItem.set(pl.itemId, r2((prevReturnedByItem.get(pl.itemId) || 0) + prevQ));
+        const prevQ = roundQty(Number(pl.qty || 0) * Number(pl.unitFactor || 1));
+        prevReturnedByItem.set(pl.itemId, roundQty((prevReturnedByItem.get(pl.itemId) || 0) + prevQ));
       }
     }
 
@@ -651,22 +789,23 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
         throw new Error(`الصنف "${item.name}" غير موجود في الفاتورة الأصلية (${origDoc.code}).`);
       }
 
-      const qtyBase = r2(qty * factor);
+      const qtyBase = roundQty(qty * factor);
       const alreadyPrev = prevReturnedByItem.get(l.itemId) || 0;
       const alreadyThisDoc = requestedByItem.get(l.itemId) || 0;
-      if (r2(alreadyPrev + alreadyThisDoc + qtyBase) > r2(origStats.qtyBase + 0.0001)) {
-        const remainingReturnable = r2(Math.max(0, origStats.qtyBase - alreadyPrev - alreadyThisDoc));
+      if (alreadyPrev + alreadyThisDoc + qtyBase > origStats.qtyBase + 0.0001) {
+        const remainingReturnable = roundQty(Math.max(0, origStats.qtyBase - alreadyPrev - alreadyThisDoc));
         throw new Error(
           `الكمية المرتجعة للصنف "${item.name}" (${qtyBase}) تتجاوز المتبقي القابل للإرجاع من الفاتورة الأصلية (${remainingReturnable}).`,
         );
       }
-      requestedByItem.set(l.itemId, r2(alreadyThisDoc + qtyBase));
+      requestedByItem.set(l.itemId, roundQty(alreadyThisDoc + qtyBase));
 
-      const unitPricePerBase = origStats.qtyBase > 0 ? origStats.effectiveTotal / origStats.qtyBase : 0;
-      const enforcedPrice = r2(unitPricePerBase * factor);
+      const unitPriceMinorPerBase = origStats.qtyBase > 0 ? origStats.effectiveTotalMinor / origStats.qtyBase : 0;
+      const enforcedPrice = fromMinor(Math.round(unitPriceMinorPerBase * factor), origCurr);
       const moveStats = origMoveCostStats.get(l.itemId);
-      const enforcedUnitCost =
-        moveStats && moveStats.qty > 0 ? r2(moveStats.val / moveStats.qty) : Number(item.cost || 0);
+      const enforcedUnitCostMinor =
+        moveStats && moveStats.qty > 0 ? Math.max(0, Math.round(moveStats.valMinor / moveStats.qty)) : Math.round(Number(item.cost || 0));
+      const enforcedUnitCost = fromMinor(enforcedUnitCostMinor, baseCurr);
 
       let resolvedLoc = l.loc;
       if (!item.is_service && !isSaleRet) {
@@ -690,7 +829,7 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
     effectiveInput = {
       ...input,
       lines: normalizedLines,
-      currency: origDoc.currency || settings.currency || 'SAR',
+      currency: origCurr,
       exchangeRate: origDoc.exchange_rate || 1,
       taxMode: origDoc.tax_mode || 'exclusive',
       taxRate: origDoc.tax_rate ?? settings.taxRate ?? 15,
@@ -701,31 +840,36 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
     };
   }
 
-  const currency = effectiveInput.currency || settings.currency || 'SAR';
+  const baseCurrency = (settings.currency || 'SAR').toUpperCase();
+  const currency = (effectiveInput.currency || baseCurrency).toUpperCase();
   const rateRow = db.prepare('SELECT rate_to_base FROM exchange_rates WHERE tenant_id = ? AND currency = ?').get(tenantId, currency) as
     | { rate_to_base: number }
     | undefined;
   const exchangeRate = effectiveInput.exchangeRate || rateRow?.rate_to_base || 1;
-  const T = computeTotals({ ...effectiveInput, currency, exchangeRate }, settings);
+  const T = computeTotalsMinor({ ...effectiveInput, currency, exchangeRate }, settings);
 
-  // Convert amounts to tenant base currency for GL posting
-  const toBase = (v: number) => r2(v / (T.exchangeRate || 1));
+  // Convert doc-currency minor units to tenant base-currency minor units for GL posting
+  const toBaseMinor = (minorVal: number) => convertMinorForeignToBase(minorVal, T.exchangeRate, currency, baseCurrency);
+  const effectiveWarehouseId = input.warehouseId || defaultWh;
 
   // Quotes and Purchase Orders are non-financial
   if (input.kind === 'quote' || input.kind === 'order') {
     const expDate = input.expiresAt || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Riyadh' }).format(new Date(Date.now() + 14 * 86400000));
+    const storedLines = dehydrateDocLines(input.lines || [], currency, baseCurrency);
     db.prepare(
-      `INSERT OR REPLACE INTO docs (id, tenant_id, kind, code, date, party_id, rep_id, branch_id, cost_center_id, pay_method, currency, exchange_rate, tax_mode, tax_rate, tax_kind, sub_total, tax_amount, total, base_total, paid, remaining, memo, lines_json, status, order_status, quote_status, expires_at, created_by, created_at, posted_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'posted', ?, ?, ?, ?, ?, ?)`,
+      `INSERT OR REPLACE INTO docs (id, tenant_id, kind, code, date, due_date, party_id, rep_id, branch_id, warehouse_id, cost_center_id, pay_method, currency, exchange_rate, tax_mode, tax_rate, tax_kind, sub_total, tax_amount, total, base_total, paid, remaining, memo, lines_json, status, order_status, quote_status, expires_at, created_by, created_at, posted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'posted', ?, ?, ?, ?, ?, ?)`,
     ).run(
       docId,
       tenantId,
       input.kind,
       code,
       docDate,
+      input.dueDate || '',
       input.partyId || null,
       input.repId || null,
       input.branchId || null,
+      effectiveWarehouseId,
       input.costCenterId || null,
       input.payMethod || 'credit',
       currency,
@@ -733,13 +877,13 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       T.mode,
       T.rate,
       input.taxKind || 'standard',
-      T.sub,
-      T.tax,
-      T.total,
-      T.baseTotal,
-      T.total,
+      T.subMinor,
+      T.taxMinor,
+      T.totalMinor,
+      T.baseTotalMinor,
+      T.totalMinor,
       input.memo || '',
-      JSON.stringify(input.lines || []),
+      JSON.stringify(storedLines),
       input.kind === 'order' ? input.orderStatus || 'pending' : null,
       input.kind === 'quote' ? input.quoteStatus || 'open' : null,
       expDate,
@@ -747,7 +891,8 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       nowIso(),
       nowIso(),
     );
-    const saved = db.prepare('SELECT * FROM docs WHERE id = ?').get(docId);
+    const savedRaw = db.prepare('SELECT * FROM docs WHERE id = ?').get(docId) as Record<string, unknown>;
+    const saved = hydrateDocRow(savedRaw, baseCurrency);
     writeAudit(tenantId, 'post', 'docs', docId, null, saved, user);
     if (opId) db.prepare('INSERT OR REPLACE INTO idempotency_keys (op_id, tenant_id, result_json, created_at) VALUES (?, ?, ?, ?)').run(opId, tenantId, JSON.stringify(saved), nowIso());
     return saved;
@@ -761,21 +906,22 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
   const cashTarget = isCustody ? accId(tenantId, '1005') : cashAcc;
 
   const jLines: Array<{ acc: string; debit?: number; credit?: number; partyId?: string | null; repId?: string | null }> = [];
-  let cogsBase = 0;
+  let cogsBaseMinor = 0;
   let linkedInvoiceUpdate: { id: string; paid: number; remaining: number } | null = null;
 
   if (input.kind === 'sale' || input.kind === 'pos') {
-    if (settings.autoFillPaidAmount === false && ['cash', 'bank', 'card'].includes(input.payMethod || '') && T.total > 0) {
+    if (settings.autoFillPaidAmount === false && ['cash', 'bank', 'card'].includes(input.payMethod || '') && T.totalMinor > 0) {
       const rawPaid = (input as { paid?: unknown }).paid;
       if (rawPaid === undefined || rawPaid === null || String(rawPaid).trim() === '') {
         throw new Error('إعداد الملء التلقائي للمبلغ المدفوع معطل — أدخل المبلغ المدفوع قبل ترحيل الفاتورة النقدية أو البنكية.');
       }
-      const paidVal = r2(Number(rawPaid));
-      if (!Number.isFinite(paidVal) || paidVal <= 0) {
+      const paidVal = Number(rawPaid);
+      const paidValMinor = toMinor(paidVal, currency);
+      if (!Number.isFinite(paidVal) || paidValMinor <= 0) {
         throw new Error('المبلغ المدفوع للفاتورة النقدية أو البنكية يجب أن يكون أكبر من صفر ولا يُحوّل إلى آجل تلقائياً.');
       }
-      if (paidVal + 0.01 < T.total) {
-        throw new Error(`المبلغ المدفوع (${paidVal}) أقل من إجمالي الفاتورة النقدية (${T.total}) — عدّل المبلغ أو اختر سداداً جزئياً/آجلاً.`);
+      if (paidValMinor < T.totalMinor) {
+        throw new Error(`المبلغ المدفوع (${fromMinor(paidValMinor, currency)}) أقل من إجمالي الفاتورة النقدية (${fromMinor(T.totalMinor, currency)}) — عدّل المبلغ أو اختر سداداً جزئياً/آجلاً.`);
       }
     }
     const maxDiscPct = settings.maxDiscountPct !== undefined ? Number(settings.maxDiscountPct) : 100;
@@ -784,31 +930,31 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       if (T.discountType === 'percent' && rawDiscVal > maxDiscPct + 0.01) {
         throw new Error(`الخصم على الفاتورة يتجاوز الحد الأقصى المسموح به (${maxDiscPct}%).`);
       }
-      let grossBeforeLineDisc = 0;
-      let totalLineDisc = 0;
+      let grossBeforeLineDiscMinor = 0;
+      let totalLineDiscMinor = 0;
       for (const l of input.lines || []) {
-        const grossLine = r2(Number(l.qty || 0) * Number(l.price || 0));
-        const disc = r2(Number(l.discount || 0));
-        grossBeforeLineDisc = r2(grossBeforeLineDisc + grossLine);
-        totalLineDisc = r2(totalLineDisc + disc);
-        if (disc > 0 && grossLine <= 0) {
+        const grossLineMinor = lineTotalMinor(Number(l.qty || 0), toMinor(l.price || 0, currency), 1);
+        const discMinor = toMinor(l.discount || 0, currency);
+        grossBeforeLineDiscMinor += grossLineMinor;
+        totalLineDiscMinor += discMinor;
+        if (discMinor > 0 && grossLineMinor <= 0) {
           throw new Error(`لا يمكن منح خصم على بند قيمته صفر (الحد الأقصى للخصم ${maxDiscPct}%).`);
         }
-        if (grossLine > 0 && (disc / grossLine) * 100 > maxDiscPct + 0.01) {
+        if (grossLineMinor > 0 && (discMinor / grossLineMinor) * 100 > maxDiscPct + 0.01) {
           throw new Error(`الخصم على البند يتجاوز الحد الأقصى المسموح به (${maxDiscPct}%).`);
         }
       }
-      const totalAllDisc = r2(totalLineDisc + T.discountAmount);
-      if (totalAllDisc > 0 && grossBeforeLineDisc <= 0) {
+      const totalAllDiscMinor = totalLineDiscMinor + T.discountAmountMinor;
+      if (totalAllDiscMinor > 0 && grossBeforeLineDiscMinor <= 0) {
         throw new Error('لا يمكن منح خصم على فاتورة قيمتها صفر.');
       }
-      if (grossBeforeLineDisc > 0 && (totalAllDisc / grossBeforeLineDisc) * 100 > maxDiscPct + 0.01) {
+      if (grossBeforeLineDiscMinor > 0 && (totalAllDiscMinor / grossBeforeLineDiscMinor) * 100 > maxDiscPct + 0.01) {
         throw new Error(`إجمالي الخصم على البنود والفاتورة يتجاوز الحد الأقصى المسموح به (${maxDiscPct}%).`);
       }
     }
 
     // Credit limit validation and mandatory party check when selling on credit/partial
-    if (T.remaining > 0) {
+    if (T.remainingMinor > 0) {
       if (!input.partyId) {
         throw new Error('البيع الآجل أو الجزئي يتطلب تحديد العميل لربط الذمم المدينة.');
       }
@@ -816,35 +962,38 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
         | { credit_limit: number; name: string }
         | undefined;
       if (!cust) throw new Error('العميل غير موجود.');
-      if (cust.credit_limit > 0) {
-        const currentDebt = getAccountBalance(tenantId, '1100', input.partyId);
-        const nextDebt = r2(currentDebt + toBase(T.remaining));
-        if (nextDebt > cust.credit_limit) {
+      const creditLimitMinor = Math.round(Number(cust.credit_limit || 0));
+      if (creditLimitMinor > 0) {
+        const currentDebtMinor = getAccountBalanceMinor(tenantId, '1100', input.partyId);
+        const nextDebtMinor = currentDebtMinor + toBaseMinor(T.remainingMinor);
+        if (nextDebtMinor > creditLimitMinor) {
+          const limitMajor = fromMinor(creditLimitMinor, baseCurrency);
+          const nextMajor = fromMinor(nextDebtMinor, baseCurrency);
           if (settings.creditLimitMode === 'warn') {
             db.prepare('INSERT INTO notifications (id, tenant_id, kind, text, screen, read, at) VALUES (?, ?, ?, ?, ?, 0, ?)').run(
               uid(),
               tenantId,
               'credit',
-              `تنبيه ائتمان: تجاوز العميل "${cust.name}" الحد (${cust.credit_limit}) ليصل إلى ${nextDebt}`,
+              `تنبيه ائتمان: تجاوز العميل "${cust.name}" الحد (${limitMajor}) ليصل إلى ${nextMajor}`,
               'ORV-028',
               nowIso(),
             );
           } else {
-            throw new Error(`تجاوز حد الائتمان للعميل "${cust.name}" (الحد ${cust.credit_limit}، الرصيد بعد الفاتورة ${nextDebt})`);
+            throw new Error(`تجاوز حد الائتمان للعميل "${cust.name}" (الحد ${limitMajor}، الرصيد بعد الفاتورة ${nextMajor})`);
           }
         }
       }
     }
 
     const salesAccId = resolveTenantAccount(tenantId, settings.defaultSalesAccountCode)?.id || accId(tenantId, '4000');
-    const revNet = T.mode === 'inclusive' ? r2(T.sub - T.tax) : T.sub;
-    const paidBase = toBase(T.paid);
-    const remBase = T.remaining > 0 ? r2(T.baseTotal - paidBase) : 0;
-    if (paidBase > 0) jLines.push({ acc: cashTarget, debit: paidBase, repId: input.repId || null });
-    if (remBase > 0) jLines.push({ acc: accId(tenantId, '1100'), debit: remBase, partyId: input.partyId || null });
-    jLines.push({ acc: salesAccId, credit: r2(T.baseTotal - toBase(T.tax)) });
-    if (T.tax > 0) jLines.push({ acc: accId(tenantId, '2100'), credit: toBase(T.tax) });
-    void revNet;
+    const paidBaseMinor = toBaseMinor(T.paidMinor);
+    const remBaseMinor = T.remainingMinor > 0 ? T.baseTotalMinor - paidBaseMinor : 0;
+    const taxBaseMinor = toBaseMinor(T.taxMinor);
+    const revBaseMinor = T.baseTotalMinor - taxBaseMinor;
+    if (paidBaseMinor > 0) jLines.push({ acc: cashTarget, debit: paidBaseMinor, repId: input.repId || null });
+    if (remBaseMinor > 0) jLines.push({ acc: accId(tenantId, '1100'), debit: remBaseMinor, partyId: input.partyId || null });
+    jLines.push({ acc: salesAccId, credit: revBaseMinor });
+    if (taxBaseMinor > 0) jLines.push({ acc: accId(tenantId, '2100'), credit: taxBaseMinor });
 
     for (const l of input.lines || []) {
       const item = db.prepare('SELECT * FROM items WHERE id = ? AND tenant_id = ?').get(l.itemId, tenantId) as
@@ -855,25 +1004,31 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       const factor = Number(l.unitFactor || 1);
       if (!Number.isFinite(qty) || qty <= 0) throw new Error(`كمية الصنف "${item.name}" يجب أن تكون أكبر من صفر.`);
       if (!Number.isFinite(factor) || factor <= 0) throw new Error(`معامل الوحدة للصنف "${item.name}" غير صالح.`);
-      if (settings.preventBelowCost && !item.is_service && Number(item.cost || 0) > 0) {
-        const unitCostBase = Number(item.cost || 0) * factor;
-        const lineGross = Math.max(0, qty * Number(l.price || 0));
-        const lineAfterDisc = Math.max(0, lineGross - Number(l.discount || 0));
-        const afterInvDisc = T.grossSub > 0 && T.discountAmount > 0 ? lineAfterDisc * (T.sub / T.grossSub) : lineAfterDisc;
+      const itemCostMinor = Math.round(Number(item.cost || 0));
+      if (settings.preventBelowCost && !item.is_service && itemCostMinor > 0) {
+        const unitCostBaseMinor = Math.round(itemCostMinor * factor);
+        const lineGrossMinor = lineTotalMinor(qty, toMinor(l.price || 0, currency), 1);
+        const lineAfterDiscMinor = Math.max(0, lineGrossMinor - toMinor(l.discount || 0, currency));
+        const afterInvDiscMinor =
+          T.grossSubMinor > 0 && T.discountAmountMinor > 0
+            ? Math.round((lineAfterDiscMinor * T.subMinor) / T.grossSubMinor)
+            : lineAfterDiscMinor;
         const taxActiveOnDoc = settings.taxEnabled && input.taxKind !== 'zero' && input.taxKind !== 'exempt';
-        const netExTax = T.mode === 'inclusive' && T.rate > 0 && taxActiveOnDoc ? afterInvDisc / (1 + T.rate / 100) : afterInvDisc;
-        const effectiveUnitPriceBase = qty > 0 ? netExTax / (T.exchangeRate || 1) / qty : 0;
-        if (effectiveUnitPriceBase + 0.001 < unitCostBase) {
+        const netExTaxMinor =
+          T.mode === 'inclusive' && T.rate > 0 && taxActiveOnDoc ? Math.round(afterInvDiscMinor / (1 + T.rate / 100)) : afterInvDiscMinor;
+        const netExTaxBaseMinor = toBaseMinor(netExTaxMinor);
+        const effectiveUnitPriceBaseMinor = qty > 0 ? netExTaxBaseMinor / qty : 0;
+        if (effectiveUnitPriceBaseMinor + 0.5 < unitCostBaseMinor) {
           throw new Error(
-            `لا يُسمح بالبيع بأقل من سعر التكلفة للصنف "${item.name}" (التكلفة: ${r2(unitCostBase)}، الصافي: ${r2(effectiveUnitPriceBase)}).`,
+            `لا يُسمح بالبيع بأقل من سعر التكلفة للصنف "${item.name}" (التكلفة: ${fromMinor(unitCostBaseMinor, baseCurrency)}، الصافي: ${fromMinor(Math.round(effectiveUnitPriceBaseMinor), baseCurrency)}).`,
           );
         }
       }
       if (item.is_service) continue; // Service items skip stock moves and COGS
 
-      const qtyBase = r2(qty * factor);
+      const qtyBase = roundQty(qty * factor);
       const loc = input.repId ? `cust:${input.repId}` : l.loc || `wh:${defaultWh}`;
-      const st = getStockOf(tenantId, item.id, loc);
+      const st = getStockOfMinor(tenantId, item.id, loc);
       if (st.qty < qtyBase) {
         if (!settings.allowNegativeStock) {
           throw new Error(`المخزون غير كافٍ للصنف "${item.name}" في الموقع المطلوب (المتاح: ${st.qty}، المطلوب: ${qtyBase})`);
@@ -887,55 +1042,55 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
           nowIso(),
         );
       }
-      const lineCogs = r2(qtyBase * item.cost);
-      cogsBase = r2(cogsBase + lineCogs);
-      addStockMove(tenantId, item.id, loc, -qtyBase, item.cost, docId, input.kind, docDate, -lineCogs);
+      const lineCogsMinor = Math.round(qtyBase * itemCostMinor);
+      cogsBaseMinor += lineCogsMinor;
+      addStockMoveMinor(tenantId, item.id, loc, -qtyBase, itemCostMinor, docId, input.kind, docDate, -lineCogsMinor);
     }
 
-    if (cogsBase > 0) {
-      jLines.push({ acc: accId(tenantId, '5000'), debit: cogsBase });
-      jLines.push({ acc: accId(tenantId, input.repId ? '1260' : '1200'), credit: cogsBase, repId: input.repId || null });
+    if (cogsBaseMinor > 0) {
+      jLines.push({ acc: accId(tenantId, '5000'), debit: cogsBaseMinor });
+      jLines.push({ acc: accId(tenantId, input.repId ? '1260' : '1200'), credit: cogsBaseMinor, repId: input.repId || null });
     }
   } else if (input.kind === 'purchase') {
-    if (settings.autoFillPaidAmount === false && ['cash', 'bank', 'card'].includes(input.payMethod || '') && T.total > 0) {
+    if (settings.autoFillPaidAmount === false && ['cash', 'bank', 'card'].includes(input.payMethod || '') && T.totalMinor > 0) {
       const rawPaid = (input as { paid?: unknown }).paid;
       if (rawPaid === undefined || rawPaid === null || String(rawPaid).trim() === '') {
         throw new Error('إعداد الملء التلقائي للمبلغ المدفوع معطل — أدخل المبلغ المدفوع قبل ترحيل فاتورة الشراء النقدية أو البنكية.');
       }
-      const paidVal = r2(Number(rawPaid));
-      if (!Number.isFinite(paidVal) || paidVal <= 0 || paidVal + 0.01 < T.total) {
+      const paidVal = Number(rawPaid);
+      const paidValMinor = toMinor(paidVal, currency);
+      if (!Number.isFinite(paidVal) || paidValMinor <= 0 || paidValMinor < T.totalMinor) {
         throw new Error('المبلغ المدفوع لفاتورة الشراء النقدية أو البنكية غير مكتمل ولا يُحوّل إلى آجل تلقائياً.');
       }
     }
-    if (T.remaining > 0 && !input.partyId) {
+    if (T.remainingMinor > 0 && !input.partyId) {
       throw new Error('الشراء الآجل أو الجزئي يتطلب تحديد المورد لربط الذمم الدائنة.');
     }
     const purchaseAccId = resolveTenantAccount(tenantId, settings.defaultPurchaseAccountCode)?.id || accId(tenantId, '1200');
-    const net = T.mode === 'inclusive' ? r2(T.sub - T.tax) : T.sub;
-    const paidBase = toBase(T.paid);
-    const remBase = T.remaining > 0 ? r2(T.baseTotal - paidBase) : 0;
-    const netBase = r2(T.baseTotal - toBase(T.tax));
-    if (paidBase > 0) jLines.push({ acc: cashAcc, credit: paidBase });
-    if (remBase > 0) jLines.push({ acc: accId(tenantId, '2000'), credit: remBase, partyId: input.partyId || null });
-    jLines.push({ acc: purchaseAccId, debit: netBase });
-    if (T.tax > 0) jLines.push({ acc: accId(tenantId, '1150'), debit: toBase(T.tax) });
-    void net;
+    const paidBaseMinor = toBaseMinor(T.paidMinor);
+    const remBaseMinor = T.remainingMinor > 0 ? T.baseTotalMinor - paidBaseMinor : 0;
+    const taxBaseMinor = toBaseMinor(T.taxMinor);
+    const netBaseMinor = T.baseTotalMinor - taxBaseMinor;
+    if (paidBaseMinor > 0) jLines.push({ acc: cashAcc, credit: paidBaseMinor });
+    if (remBaseMinor > 0) jLines.push({ acc: accId(tenantId, '2000'), credit: remBaseMinor, partyId: input.partyId || null });
+    jLines.push({ acc: purchaseAccId, debit: netBaseMinor });
+    if (taxBaseMinor > 0) jLines.push({ acc: accId(tenantId, '1150'), debit: taxBaseMinor });
 
-    const lineValues: number[] = (input.lines || []).map((l) => {
+    const lineValuesMinor: number[] = (input.lines || []).map((l) => {
       const qty = Number(l.qty || 0);
       const factor = Number(l.unitFactor || 1);
       if (!Number.isFinite(qty) || qty <= 0) throw new Error('الكمية يجب أن تكون أكبر من صفر.');
       if (!Number.isFinite(factor) || factor <= 0) throw new Error('معامل الوحدة غير صالح.');
-      const rawLine = r2(qty * (l.price || 0) - (l.discount || 0));
-      const exTaxLine = T.mode === 'inclusive' && T.rate > 0 && settings.taxEnabled && input.taxKind !== 'zero' && input.taxKind !== 'exempt'
-        ? rawLine / (1 + T.rate / 100)
-        : rawLine;
-      return toBase(exTaxLine);
+      const rawLineMinor = Math.max(0, lineTotalMinor(qty, toMinor(l.price || 0, currency), 1) - toMinor(l.discount || 0, currency));
+      const exTaxLineMinor =
+        T.mode === 'inclusive' && T.rate > 0 && settings.taxEnabled && input.taxKind !== 'zero' && input.taxKind !== 'exempt'
+          ? Math.round(rawLineMinor / (1 + T.rate / 100))
+          : rawLineMinor;
+      return toBaseMinor(exTaxLineMinor);
     });
-    const rawLineSum = r2(lineValues.reduce((s, v) => s + v, 0));
-    // Proportionally distribute invoice-level discount across item stock values so avg cost matches netBase exactly
-    const scaleRatio = rawLineSum > 0 ? netBase / rawLineSum : 1;
-    const scaledLineValues = lineValues.map((v) => r2(v * scaleRatio));
+    const rawLineSumMinor = lineValuesMinor.reduce((s, v) => s + v, 0);
+    // Proportionally distribute netBaseMinor across lines without rounding drift
+    const allocatedLineValues = allocateMinorProportionally(netBaseMinor, lineValuesMinor);
     const autoCost = settings.autoUpdateCostOnPurchase !== false;
 
     (input.lines || []).forEach((l, idx) => {
@@ -945,14 +1100,11 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       if (!item) throw new Error('الصنف غير موجود');
       if (item.is_service) return;
       const factor = Number(l.unitFactor || 1);
-      const qtyBase = r2(Number(l.qty || 0) * factor);
-      const exactLineVal =
-        idx === scaledLineValues.length - 1
-          ? r2(netBase - scaledLineValues.slice(0, idx).reduce((s, v) => s + v, 0))
-          : scaledLineValues[idx];
-      const moveVal = rawLineSum > 0 ? exactLineVal : r2(qtyBase * toBase(l.price || 0));
-      const unitCostBase = qtyBase > 0 ? r2(moveVal / qtyBase) : 0;
-      addStockMove(tenantId, l.itemId, l.loc || `wh:${defaultWh}`, qtyBase, unitCostBase, docId, 'purchase', docDate, moveVal, autoCost);
+      const qtyBase = roundQty(Number(l.qty || 0) * factor);
+      const moveValMinor =
+        rawLineSumMinor > 0 ? allocatedLineValues[idx] : Math.round(qtyBase * toBaseMinor(toMinor(l.price || 0, currency)));
+      const unitCostBaseMinor = qtyBase > 0 ? Math.round(moveValMinor / qtyBase) : 0;
+      addStockMoveMinor(tenantId, l.itemId, l.loc || `wh:${defaultWh}`, qtyBase, unitCostBaseMinor, docId, 'purchase', docDate, moveValMinor, autoCost);
     });
   } else if (input.kind === 'load') {
     if (!input.repId) throw new Error('يجب تحديد المندوب لتحميل البضاعة.');
@@ -963,28 +1115,31 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       if (!item) throw new Error('الصنف غير موجود');
       const factor = Number(l.unitFactor || 1);
       if (!Number.isFinite(factor) || factor <= 0) throw new Error('معامل الوحدة غير صالح.');
-      const qtyBase = r2((l.qty || 0) * factor);
-      const unitCost = l.cost ?? item.cost ?? 0;
+      const qtyBase = roundQty((l.qty || 0) * factor);
+      const unitCostMinor = l.cost !== undefined && l.cost !== null ? toMinor(l.cost, baseCurrency) : Math.round(Number(item.cost || 0));
       const fromLoc = l.loc || `wh:${defaultWh}`;
-      const st = getStockOf(tenantId, item.id, fromLoc);
+      const st = getStockOfMinor(tenantId, item.id, fromLoc);
       if (st.qty < qtyBase) throw new Error(`المخزون غير كافٍ للتحميل: "${item.name}" (المتاح: ${st.qty})`);
-      addStockMove(tenantId, item.id, fromLoc, -qtyBase, unitCost, docId, 'load_out', docDate);
-      addStockMove(tenantId, item.id, `cust:${input.repId}`, qtyBase, unitCost, docId, 'load_in', docDate);
-      const val = r2(qtyBase * unitCost);
-      jLines.push({ acc: accId(tenantId, '1260'), debit: val, repId: input.repId });
-      jLines.push({ acc: accId(tenantId, '1200'), credit: val });
+      const valMinor = Math.round(qtyBase * unitCostMinor);
+      addStockMoveMinor(tenantId, item.id, fromLoc, -qtyBase, unitCostMinor, docId, 'load_out', docDate, -valMinor);
+      addStockMoveMinor(tenantId, item.id, `cust:${input.repId}`, qtyBase, unitCostMinor, docId, 'load_in', docDate, valMinor);
+      jLines.push({ acc: accId(tenantId, '1260'), debit: valMinor, repId: input.repId });
+      jLines.push({ acc: accId(tenantId, '1200'), credit: valMinor });
     }
   } else if (input.kind === 'receipt') {
-    const amt = r2(input.amount || T.total);
-    if (amt <= 0) throw new Error('المبلغ يجب أن يكون أكبر من صفر.');
+    const amtMinor = input.amount !== undefined && input.amount !== null ? toMinor(input.amount, currency) : T.totalMinor;
+    const amtBaseMinor = toBaseMinor(amtMinor);
+    if (amtMinor <= 0) throw new Error('المبلغ يجب أن يكون أكبر من صفر.');
     if (input.accountId && !resolveTenantAccount(tenantId, input.accountId)) {
       throw new Error('حساب الصندوق أو البنك المحدد غير صالح.');
     }
     if (input.partyId) {
       if (!settings.allowAdvanceCredit) {
-        const owed = getAccountBalance(tenantId, '1100', input.partyId);
-        if (toBase(amt) > r2(owed + 0.01)) {
-          throw new Error(`المبلغ المقبوض (${toBase(amt)}) يتجاوز المديونية المستحقة على العميل (${owed}).`);
+        const owedMinor = getAccountBalanceMinor(tenantId, '1100', input.partyId);
+        if (amtBaseMinor > owedMinor) {
+          throw new Error(
+            `المبلغ المقبوض (${fromMinor(amtBaseMinor, baseCurrency)}) يتجاوز المديونية المستحقة على العميل (${fromMinor(owedMinor, baseCurrency)}).`,
+          );
         }
       }
       if (input.origDocId) {
@@ -1010,36 +1165,44 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
         if (linked.party_id !== input.partyId) {
           throw new Error('فاتورة المبيعات المحددة لا تتبع لهذا العميل.');
         }
-        const appliedAmt = currency === linked.currency ? amt : r2(toBase(amt) * (linked.exchange_rate || 1));
-        if (appliedAmt > r2(Number(linked.remaining || 0) + 0.01)) {
-          throw new Error(`المبلغ (${appliedAmt}) يتجاوز المتبقي على الفاتورة ${linked.code} (${r2(linked.remaining)}).`);
+        const linkedCurr = (linked.currency || baseCurrency).toUpperCase();
+        const appliedAmtMinor =
+          currency === linkedCurr ? amtMinor : convertMinorBaseToForeign(amtBaseMinor, linked.exchange_rate || 1, linkedCurr, baseCurrency);
+        const linkedRemMinor = Math.round(Number(linked.remaining || 0));
+        if (appliedAmtMinor > linkedRemMinor) {
+          throw new Error(
+            `المبلغ (${fromMinor(appliedAmtMinor, linkedCurr)}) يتجاوز المتبقي على الفاتورة ${linked.code} (${fromMinor(linkedRemMinor, linkedCurr)}).`,
+          );
         }
         linkedInvoiceUpdate = {
           id: linked.id,
-          paid: r2(Math.min(Number(linked.total || 0), Number(linked.paid || 0) + appliedAmt)),
-          remaining: r2(Math.max(0, Number(linked.remaining || 0) - appliedAmt)),
+          paid: Math.min(Math.round(Number(linked.total || 0)), Math.round(Number(linked.paid || 0)) + appliedAmtMinor),
+          remaining: Math.max(0, linkedRemMinor - appliedAmtMinor),
         };
       }
-      jLines.push({ acc: cashTarget, debit: toBase(amt), repId: input.repId || null });
-      jLines.push({ acc: accId(tenantId, '1100'), credit: toBase(amt), partyId: input.partyId });
+      jLines.push({ acc: cashTarget, debit: amtBaseMinor, repId: input.repId || null });
+      jLines.push({ acc: accId(tenantId, '1100'), credit: amtBaseMinor, partyId: input.partyId });
     } else {
       const counterAcc = resolveTenantAccount(tenantId, input.toAccountId);
       if (!counterAcc || ['1100', '2000'].includes(counterAcc.code)) {
         throw new Error('سند القبض بدون تحديد عميل يتطلب اختيار حساب مقابل من دليل الحسابات (غير ذمم 1100/2000).');
       }
-      jLines.push({ acc: cashTarget, debit: toBase(amt), repId: input.repId || null });
-      jLines.push({ acc: counterAcc.id, credit: toBase(amt), repId: input.repId || null });
+      jLines.push({ acc: cashTarget, debit: amtBaseMinor, repId: input.repId || null });
+      jLines.push({ acc: counterAcc.id, credit: amtBaseMinor, repId: input.repId || null });
     }
   } else if (input.kind === 'payment') {
-    const amt = r2(input.amount || T.total);
-    if (amt <= 0) throw new Error('المبلغ يجب أن يكون أكبر من صفر.');
+    const amtMinor = input.amount !== undefined && input.amount !== null ? toMinor(input.amount, currency) : T.totalMinor;
+    const amtBaseMinor = toBaseMinor(amtMinor);
+    if (amtMinor <= 0) throw new Error('المبلغ يجب أن يكون أكبر من صفر.');
     if (input.accountId && !resolveTenantAccount(tenantId, input.accountId)) {
       throw new Error('حساب الصندوق أو البنك المحدد غير صالح.');
     }
     if (input.partyId) {
-      const owed = r2(-getAccountBalance(tenantId, '2000', input.partyId));
-      if (toBase(amt) > r2(owed + 0.01)) {
-        throw new Error(`الدفعة (${toBase(amt)}) تتجاوز الرصيد المستحق للمورد (${owed}).`);
+      const owedMinor = -getAccountBalanceMinor(tenantId, '2000', input.partyId);
+      if (amtBaseMinor > owedMinor) {
+        throw new Error(
+          `الدفعة (${fromMinor(amtBaseMinor, baseCurrency)}) تتجاوز الرصيد المستحق للمورد (${fromMinor(owedMinor, baseCurrency)}).`,
+        );
       }
       if (input.origDocId) {
         const linked = db
@@ -1064,29 +1227,35 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
         if (linked.party_id !== input.partyId) {
           throw new Error('فاتورة الشراء المحددة لا تتبع لهذا المورد.');
         }
-        const appliedAmt = currency === linked.currency ? amt : r2(toBase(amt) * (linked.exchange_rate || 1));
-        if (appliedAmt > r2(Number(linked.remaining || 0) + 0.01)) {
-          throw new Error(`المبلغ (${appliedAmt}) يتجاوز المتبقي على الفاتورة ${linked.code} (${r2(linked.remaining)}).`);
+        const linkedCurr = (linked.currency || baseCurrency).toUpperCase();
+        const appliedAmtMinor =
+          currency === linkedCurr ? amtMinor : convertMinorBaseToForeign(amtBaseMinor, linked.exchange_rate || 1, linkedCurr, baseCurrency);
+        const linkedRemMinor = Math.round(Number(linked.remaining || 0));
+        if (appliedAmtMinor > linkedRemMinor) {
+          throw new Error(
+            `المبلغ (${fromMinor(appliedAmtMinor, linkedCurr)}) يتجاوز المتبقي على الفاتورة ${linked.code} (${fromMinor(linkedRemMinor, linkedCurr)}).`,
+          );
         }
         linkedInvoiceUpdate = {
           id: linked.id,
-          paid: r2(Math.min(Number(linked.total || 0), Number(linked.paid || 0) + appliedAmt)),
-          remaining: r2(Math.max(0, Number(linked.remaining || 0) - appliedAmt)),
+          paid: Math.min(Math.round(Number(linked.total || 0)), Math.round(Number(linked.paid || 0)) + appliedAmtMinor),
+          remaining: Math.max(0, linkedRemMinor - appliedAmtMinor),
         };
       }
-      jLines.push({ acc: accId(tenantId, '2000'), debit: toBase(amt), partyId: input.partyId });
-      jLines.push({ acc: cashAcc, credit: toBase(amt) });
+      jLines.push({ acc: accId(tenantId, '2000'), debit: amtBaseMinor, partyId: input.partyId });
+      jLines.push({ acc: cashAcc, credit: amtBaseMinor });
     } else {
       const counterAcc = resolveTenantAccount(tenantId, input.toAccountId);
       if (!counterAcc || ['1100', '2000'].includes(counterAcc.code)) {
         throw new Error('سند الصرف بدون تحديد مورد يتطلب اختيار حساب مقابل من دليل الحسابات (غير ذمم 1100/2000).');
       }
-      jLines.push({ acc: counterAcc.id, debit: toBase(amt), repId: input.repId || null });
-      jLines.push({ acc: cashAcc, credit: toBase(amt) });
+      jLines.push({ acc: counterAcc.id, debit: amtBaseMinor, repId: input.repId || null });
+      jLines.push({ acc: cashAcc, credit: amtBaseMinor });
     }
   } else if (input.kind === 'transfer') {
-    const amt = r2(Number(input.amount));
-    if (!Number.isFinite(amt) || amt <= 0 || !input.accountId || !input.toAccountId) {
+    const amtNum = Number(input.amount);
+    const amtMinor = toMinor(amtNum, currency);
+    if (!Number.isFinite(amtNum) || amtMinor <= 0 || !input.accountId || !input.toAccountId) {
       throw new Error('بيانات التحويل بين الحسابات غير مكتملة.');
     }
     const fromAcc = resolveTenantAccount(tenantId, input.accountId);
@@ -1094,48 +1263,56 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
     if (!fromAcc || !toAcc || fromAcc.id === toAcc.id) {
       throw new Error('حساب المصدر أو الوجهة في التحويل غير صالح.');
     }
-    jLines.push({ acc: toAcc.id, debit: toBase(amt), repId: input.repId || null });
-    jLines.push({ acc: fromAcc.id, credit: toBase(amt), repId: input.repId || null });
+    const amtBaseMinor = toBaseMinor(amtMinor);
+    jLines.push({ acc: toAcc.id, debit: amtBaseMinor, repId: input.repId || null });
+    jLines.push({ acc: fromAcc.id, credit: amtBaseMinor, repId: input.repId || null });
   } else if (input.kind === 'expense') {
-    const amt = r2(Number(input.amount));
-    if (!Number.isFinite(amt) || amt <= 0) throw new Error('قيمة المصروف يجب أن تكون موجبة.');
+    const amtNum = Number(input.amount);
+    const amtMinor = toMinor(amtNum, currency);
+    if (!Number.isFinite(amtNum) || amtMinor <= 0) throw new Error('قيمة المصروف يجب أن تكون موجبة.');
     if (!input.source || !['custody', 'personal', 'rep_paid', 'cash', 'cashbox', 'bank'].includes(input.source)) {
       throw new Error('اختيار مصدر المصروف إلزامي (الصندوق / البنك / العهدة / شخصي / دفعه المندوب).');
     }
+    const amtBaseMinor = toBaseMinor(amtMinor);
     if (input.source === 'custody') {
       if (settings.allowRepExpenseFromCustody === false) {
         throw new Error('الصرف المباشر من العهدة النقدية معطل حالياً في إعدادات المنشأة.');
       }
-      jLines.push({ acc: accId(tenantId, '6000'), debit: toBase(amt) });
-      jLines.push({ acc: accId(tenantId, '1005'), credit: toBase(amt), repId: input.repId || null });
+      jLines.push({ acc: accId(tenantId, '6000'), debit: amtBaseMinor });
+      jLines.push({ acc: accId(tenantId, '1005'), credit: amtBaseMinor, repId: input.repId || null });
     } else if (input.source === 'rep_paid') {
-      jLines.push({ acc: accId(tenantId, '6000'), debit: toBase(amt) });
-      jLines.push({ acc: accId(tenantId, '2150'), credit: toBase(amt), partyId: input.repId || null, repId: input.repId || null });
+      jLines.push({ acc: accId(tenantId, '6000'), debit: amtBaseMinor });
+      jLines.push({ acc: accId(tenantId, '2150'), credit: amtBaseMinor, partyId: input.repId || null, repId: input.repId || null });
     } else if (input.source === 'cash' || input.source === 'cashbox' || input.source === 'bank') {
       const expenseCashAcc = input.source === 'bank' ? accId(tenantId, '1010') : cashAcc;
-      jLines.push({ acc: accId(tenantId, '6000'), debit: toBase(amt) });
-      jLines.push({ acc: expenseCashAcc, credit: toBase(amt) });
+      jLines.push({ acc: accId(tenantId, '6000'), debit: amtBaseMinor });
+      jLines.push({ acc: expenseCashAcc, credit: amtBaseMinor });
     }
     // source === 'personal': recorded for documentation only — zero financial/cash/GL impact
   } else if (input.kind === 'custody_reinforce') {
-    const amt = r2(input.amount || 0);
-    if (amt <= 0 || !input.repId) throw new Error('يجب تحديد المندوب ومبلغ التعزيز.');
-    jLines.push({ acc: accId(tenantId, '1005'), debit: toBase(amt), repId: input.repId });
-    jLines.push({ acc: cashAcc, credit: toBase(amt) });
+    const amtMinor = toMinor(input.amount || 0, currency);
+    if (amtMinor <= 0 || !input.repId) throw new Error('يجب تحديد المندوب ومبلغ التعزيز.');
+    const amtBaseMinor = toBaseMinor(amtMinor);
+    jLines.push({ acc: accId(tenantId, '1005'), debit: amtBaseMinor, repId: input.repId });
+    jLines.push({ acc: cashAcc, credit: amtBaseMinor });
   } else if (input.kind === 'custody_deliver') {
-    const amt = r2(input.amount || 0);
-    if (amt <= 0 || !input.repId) throw new Error('يجب تحديد المندوب ومبلغ التسليم.');
-    jLines.push({ acc: cashAcc, debit: toBase(amt) });
-    jLines.push({ acc: accId(tenantId, '1005'), credit: toBase(amt), repId: input.repId });
+    const amtMinor = toMinor(input.amount || 0, currency);
+    if (amtMinor <= 0 || !input.repId) throw new Error('يجب تحديد المندوب ومبلغ التسليم.');
+    const amtBaseMinor = toBaseMinor(amtMinor);
+    jLines.push({ acc: cashAcc, debit: amtBaseMinor });
+    jLines.push({ acc: accId(tenantId, '1005'), credit: amtBaseMinor, repId: input.repId });
   } else if (input.kind === 'sale_return') {
-    if (T.remaining > 0 && !effectiveInput.partyId) {
+    if (T.remainingMinor > 0 && !effectiveInput.partyId) {
       throw new Error('مرتجع المبيعات الآجل يتطلب تحديد العميل.');
     }
-    const revNet = T.mode === 'inclusive' ? r2(T.sub - T.tax) : T.sub;
-    if (T.paid > 0) jLines.push({ acc: cashTarget, credit: toBase(T.paid), repId: effectiveInput.repId || null });
-    if (T.remaining > 0) jLines.push({ acc: accId(tenantId, '1100'), credit: toBase(T.remaining), partyId: effectiveInput.partyId || null });
-    jLines.push({ acc: accId(tenantId, '4100'), debit: toBase(revNet) });
-    if (T.tax > 0) jLines.push({ acc: accId(tenantId, '2100'), debit: toBase(T.tax) });
+    const paidBaseMinor = toBaseMinor(T.paidMinor);
+    const remBaseMinor = T.remainingMinor > 0 ? T.baseTotalMinor - paidBaseMinor : 0;
+    const taxBaseMinor = toBaseMinor(T.taxMinor);
+    const revBaseMinor = T.baseTotalMinor - taxBaseMinor;
+    if (paidBaseMinor > 0) jLines.push({ acc: cashTarget, credit: paidBaseMinor, repId: effectiveInput.repId || null });
+    if (remBaseMinor > 0) jLines.push({ acc: accId(tenantId, '1100'), credit: remBaseMinor, partyId: effectiveInput.partyId || null });
+    jLines.push({ acc: accId(tenantId, '4100'), debit: revBaseMinor });
+    if (taxBaseMinor > 0) jLines.push({ acc: accId(tenantId, '2100'), debit: taxBaseMinor });
 
     for (const l of effectiveInput.lines || []) {
       const item = db.prepare('SELECT id, cost, is_service FROM items WHERE id = ? AND tenant_id = ?').get(l.itemId, tenantId) as
@@ -1143,39 +1320,39 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
         | undefined;
       if (!item || item.is_service) continue;
       const factor = Number(l.unitFactor || 1);
-      const qtyBase = r2(Number(l.qty || 0) * factor);
-      const cost = Number(l.cost ?? item.cost ?? 0);
+      const qtyBase = roundQty(Number(l.qty || 0) * factor);
+      const costMinor = l.cost !== undefined && l.cost !== null ? toMinor(l.cost, baseCurrency) : Math.round(Number(item.cost || 0));
       const isDamaged = l.condition === 'damaged';
       const loc = isDamaged
         ? `damaged:${defaultWh}`
         : effectiveInput.repId
           ? `cust:${effectiveInput.repId}`
           : l.loc || `wh:${defaultWh}`;
-      const val = r2(qtyBase * cost);
-      addStockMove(tenantId, item.id, loc, qtyBase, cost, docId, isDamaged ? 'return_damaged' : 'return', docDate, val);
-      if (val > 0) {
+      const valMinor = Math.round(qtyBase * costMinor);
+      addStockMoveMinor(tenantId, item.id, loc, qtyBase, costMinor, docId, isDamaged ? 'return_damaged' : 'return', docDate, valMinor);
+      if (valMinor > 0) {
         if (isDamaged) {
-          jLines.push({ acc: accId(tenantId, '1270'), debit: val });
-          jLines.push({ acc: accId(tenantId, '5000'), credit: val });
+          jLines.push({ acc: accId(tenantId, '1270'), debit: valMinor });
+          jLines.push({ acc: accId(tenantId, '5000'), credit: valMinor });
         } else {
-          jLines.push({ acc: accId(tenantId, effectiveInput.repId ? '1260' : '1200'), debit: val, repId: effectiveInput.repId || null });
-          jLines.push({ acc: accId(tenantId, '5000'), credit: val });
+          jLines.push({ acc: accId(tenantId, effectiveInput.repId ? '1260' : '1200'), debit: valMinor, repId: effectiveInput.repId || null });
+          jLines.push({ acc: accId(tenantId, '5000'), credit: valMinor });
         }
       }
     }
   } else if (input.kind === 'purchase_return') {
-    if (T.remaining > 0 && !effectiveInput.partyId) {
+    if (T.remainingMinor > 0 && !effectiveInput.partyId) {
       throw new Error('مرتجع المشتريات الآجل يتطلب تحديد المورد.');
     }
-    const paidBase = toBase(T.paid);
-    const remBase = T.remaining > 0 ? r2(T.baseTotal - paidBase) : 0;
-    const taxBase = T.tax > 0 ? toBase(T.tax) : 0;
-    const netBase = r2(T.baseTotal - taxBase);
+    const paidBaseMinor = toBaseMinor(T.paidMinor);
+    const remBaseMinor = T.remainingMinor > 0 ? T.baseTotalMinor - paidBaseMinor : 0;
+    const taxBaseMinor = T.taxMinor > 0 ? toBaseMinor(T.taxMinor) : 0;
+    const netBaseMinor = T.baseTotalMinor - taxBaseMinor;
 
-    if (paidBase > 0) jLines.push({ acc: cashAcc, debit: paidBase });
-    if (remBase > 0) jLines.push({ acc: accId(tenantId, '2000'), debit: remBase, partyId: effectiveInput.partyId || null });
+    if (paidBaseMinor > 0) jLines.push({ acc: cashAcc, debit: paidBaseMinor });
+    if (remBaseMinor > 0) jLines.push({ acc: accId(tenantId, '2000'), debit: remBaseMinor, partyId: effectiveInput.partyId || null });
 
-    let totalInvMoveVal = 0;
+    let totalInvMoveValMinor = 0;
     for (const l of effectiveInput.lines || []) {
       const qty = Number(l.qty || 0);
       const factor = Number(l.unitFactor || 1);
@@ -1188,30 +1365,30 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       if (!item) throw new Error('الصنف غير موجود.');
       if (item.is_service) continue;
 
-      const qtyBase = r2(qty * factor);
+      const qtyBase = roundQty(qty * factor);
       const loc = l.loc || `wh:${defaultWh}`;
-      const st = getStockOf(tenantId, item.id, loc);
+      const st = getStockOfMinor(tenantId, item.id, loc);
       if (st.qty < qtyBase) {
         throw new Error(`المخزون غير كافٍ لمرتجع الشراء للصنف "${item.name}" (المتاح: ${st.qty}، المطلوب: ${qtyBase}).`);
       }
 
-      const moveUnitCost = Number(l.cost ?? item.cost ?? 0);
-      const moveVal = r2(qtyBase * moveUnitCost);
-      totalInvMoveVal = r2(totalInvMoveVal + moveVal);
-      addStockMove(tenantId, l.itemId, loc, -qtyBase, moveUnitCost, docId, 'purchase_return', docDate, -moveVal);
+      const moveUnitCostMinor = l.cost !== undefined && l.cost !== null ? toMinor(l.cost, baseCurrency) : Math.round(Number(item.cost || 0));
+      const moveValMinor = Math.round(qtyBase * moveUnitCostMinor);
+      totalInvMoveValMinor += moveValMinor;
+      addStockMoveMinor(tenantId, l.itemId, loc, -qtyBase, moveUnitCostMinor, docId, 'purchase_return', docDate, -moveValMinor, true);
     }
 
-    if (totalInvMoveVal > 0) {
-      jLines.push({ acc: accId(tenantId, '1200'), credit: totalInvMoveVal });
+    if (totalInvMoveValMinor > 0) {
+      jLines.push({ acc: accId(tenantId, '1200'), credit: totalInvMoveValMinor });
     }
-    if (taxBase > 0) {
-      jLines.push({ acc: accId(tenantId, '1150'), credit: taxBase });
+    if (taxBaseMinor > 0) {
+      jLines.push({ acc: accId(tenantId, '1150'), credit: taxBaseMinor });
     }
-    const variance = r2(netBase - totalInvMoveVal);
-    if (variance > 0) {
-      jLines.push({ acc: accId(tenantId, '6100'), credit: variance });
-    } else if (variance < 0) {
-      jLines.push({ acc: accId(tenantId, '6100'), debit: -variance });
+    const varianceMinor = netBaseMinor - totalInvMoveValMinor;
+    if (varianceMinor > 0) {
+      jLines.push({ acc: accId(tenantId, '6100'), credit: varianceMinor });
+    } else if (varianceMinor < 0) {
+      jLines.push({ acc: accId(tenantId, '6100'), debit: -varianceMinor });
     }
   } else if (input.kind === 'stock_transfer') {
     if (!Array.isArray(input.lines) || input.lines.length === 0) {
@@ -1235,12 +1412,13 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       if (!item) throw new Error('الصنف غير موجود');
       if (item.is_service) throw new Error('لا يمكن تحويل صنف خدمي بين المستودعات.');
 
-      const qtyBase = r2(qty * factor);
-      const st = getStockOf(tenantId, l.itemId, fromValid.loc);
+      const qtyBase = roundQty(qty * factor);
+      const st = getStockOfMinor(tenantId, l.itemId, fromValid.loc);
       if (st.qty < qtyBase) throw new Error(`المخزون غير كافٍ للتحويل: "${item.name}"`);
-      const val = r2(qtyBase * item.cost);
-      addStockMove(tenantId, l.itemId, fromValid.loc, -qtyBase, item.cost, docId, 'transfer_out', docDate, -val);
-      addStockMove(tenantId, l.itemId, toValid.loc, qtyBase, item.cost, docId, 'transfer_in', docDate, val);
+      const costMinor = Math.round(Number(item.cost || 0));
+      const valMinor = Math.round(qtyBase * costMinor);
+      addStockMoveMinor(tenantId, l.itemId, fromValid.loc, -qtyBase, costMinor, docId, 'transfer_out', docDate, -valMinor);
+      addStockMoveMinor(tenantId, l.itemId, toValid.loc, qtyBase, costMinor, docId, 'transfer_in', docDate, valMinor);
     }
   } else if (input.kind === 'isolate') {
     if (!Array.isArray(input.lines) || input.lines.length === 0) {
@@ -1262,15 +1440,16 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       if (!item) throw new Error('الصنف غير موجود');
       if (item.is_service) throw new Error('لا يمكن عزل صنف خدمي.');
 
-      const qtyBase = r2(qty * factor);
-      const st = getStockOf(tenantId, l.itemId, fromValid.loc);
+      const qtyBase = roundQty(qty * factor);
+      const st = getStockOfMinor(tenantId, l.itemId, fromValid.loc);
       if (st.qty < qtyBase) throw new Error(`الكمية المتاحة غير كافية للعزل: "${item.name}"`);
-      const val = r2(qtyBase * item.cost);
-      addStockMove(tenantId, l.itemId, fromValid.loc, -qtyBase, item.cost, docId, 'isolate_out', docDate, -val);
-      addStockMove(tenantId, l.itemId, toDamagedLoc, qtyBase, item.cost, docId, 'isolate_in', docDate, val);
-      if (val > 0) {
-        jLines.push({ acc: accId(tenantId, '1270'), debit: val });
-        jLines.push({ acc: accId(tenantId, '1200'), credit: val });
+      const costMinor = Math.round(Number(item.cost || 0));
+      const valMinor = Math.round(qtyBase * costMinor);
+      addStockMoveMinor(tenantId, l.itemId, fromValid.loc, -qtyBase, costMinor, docId, 'isolate_out', docDate, -valMinor);
+      addStockMoveMinor(tenantId, l.itemId, toDamagedLoc, qtyBase, costMinor, docId, 'isolate_in', docDate, valMinor);
+      if (valMinor > 0) {
+        jLines.push({ acc: accId(tenantId, '1270'), debit: valMinor });
+        jLines.push({ acc: accId(tenantId, '1200'), credit: valMinor });
       }
     }
   } else if (input.kind === 'stocktake') {
@@ -1297,9 +1476,9 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
       if (item.is_service) throw new Error('لا يمكن جرد صنف خدمي.');
 
       const validLoc = resolveValidWarehouseLoc(tenantId, l.loc || `wh:${defaultWh}`, 'wh');
-      const serverSystemQty = getStockOf(tenantId, item.id, validLoc.loc).qty;
-      const countedBase = r2(counted * factor);
-      const diff = r2(countedBase - serverSystemQty);
+      const serverSystemQty = getStockOfMinor(tenantId, item.id, validLoc.loc).qty;
+      const countedBase = roundQty(counted * factor);
+      const diff = roundQty(countedBase - serverSystemQty);
 
       normalizedStocktakeLines.push({
         ...l,
@@ -1310,66 +1489,73 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
 
       if (diff === 0) continue;
       if (!l.reason && !input.reason) throw new Error('يجب توثيق سبب الفرق في محضر الجرد.');
-      const cost = item.cost || 0;
-      const val = r2(Math.abs(diff) * cost);
-      addStockMove(tenantId, l.itemId, validLoc.loc, diff, cost, docId, 'stocktake', docDate, diff < 0 ? -val : val);
-      if (val > 0) {
+      const costMinor = Math.round(Number(item.cost || 0));
+      const valMinor = Math.round(Math.abs(diff) * costMinor);
+      addStockMoveMinor(tenantId, l.itemId, validLoc.loc, diff, costMinor, docId, 'stocktake', docDate, diff < 0 ? -valMinor : valMinor);
+      if (valMinor > 0) {
         if (diff < 0) {
-          jLines.push({ acc: accId(tenantId, '6100'), debit: val });
-          jLines.push({ acc: accId(tenantId, '1200'), credit: val });
+          jLines.push({ acc: accId(tenantId, '6100'), debit: valMinor });
+          jLines.push({ acc: accId(tenantId, '1200'), credit: valMinor });
         } else {
-          jLines.push({ acc: accId(tenantId, '1200'), debit: val });
-          jLines.push({ acc: accId(tenantId, '6100'), credit: val });
+          jLines.push({ acc: accId(tenantId, '1200'), debit: valMinor });
+          jLines.push({ acc: accId(tenantId, '6100'), credit: valMinor });
         }
       }
     }
     effectiveInput = { ...effectiveInput, lines: normalizedStocktakeLines };
   } else if (input.kind === 'payroll') {
-    const gross = r2(Number(input.amount));
-    if (!Number.isFinite(gross) || gross <= 0) throw new Error('قيمة الراتب يجب أن تكون أكبر من صفر.');
-    const deduct = r2(Number(input.deduct || 0));
-    if (!Number.isFinite(deduct) || deduct < 0 || deduct > gross) {
+    const grossNum = Number(input.amount);
+    const grossMinor = toBaseMinor(toMinor(grossNum, currency));
+    if (!Number.isFinite(grossNum) || grossMinor <= 0) throw new Error('قيمة الراتب يجب أن تكون أكبر من صفر.');
+    const deductNum = Number(input.deduct || 0);
+    const deductMinor = toBaseMinor(toMinor(deductNum, currency));
+    if (!Number.isFinite(deductNum) || deductMinor < 0 || deductMinor > grossMinor) {
       throw new Error('قيمة الاستقطاع في الرواتب غير صالحة.');
     }
-    jLines.push({ acc: accId(tenantId, '6300'), debit: gross });
-    jLines.push({ acc: cashAcc, credit: r2(gross - deduct) });
-    if (deduct > 0) jLines.push({ acc: accId(tenantId, '2150'), credit: deduct, partyId: input.employeeId || null });
+    jLines.push({ acc: accId(tenantId, '6300'), debit: grossMinor });
+    jLines.push({ acc: cashAcc, credit: grossMinor - deductMinor });
+    if (deductMinor > 0) jLines.push({ acc: accId(tenantId, '2150'), credit: deductMinor, partyId: input.employeeId || null });
   } else if (input.kind === 'loan') {
-    const amt = r2(Number(input.amount));
-    if (!Number.isFinite(amt) || amt <= 0) throw new Error('مبلغ السلفة يجب أن يكون أكبر من صفر.');
-    jLines.push({ acc: accId(tenantId, '2150'), debit: amt, partyId: input.employeeId || null });
-    jLines.push({ acc: cashAcc, credit: amt });
+    const amtNum = Number(input.amount);
+    const amtMinor = toBaseMinor(toMinor(amtNum, currency));
+    if (!Number.isFinite(amtNum) || amtMinor <= 0) throw new Error('مبلغ السلفة يجب أن يكون أكبر من صفر.');
+    jLines.push({ acc: accId(tenantId, '2150'), debit: amtMinor, partyId: input.employeeId || null });
+    jLines.push({ acc: cashAcc, credit: amtMinor });
   } else if (input.kind === 'asset_buy') {
-    const amt = r2(Number(input.amount));
-    if (!Number.isFinite(amt) || amt <= 0) throw new Error('قيمة شراء الأصل يجب أن تكون أكبر من صفر.');
-    jLines.push({ acc: accId(tenantId, '1500'), debit: amt });
-    jLines.push({ acc: cashAcc, credit: amt });
+    const amtNum = Number(input.amount);
+    const amtMinor = toBaseMinor(toMinor(amtNum, currency));
+    if (!Number.isFinite(amtNum) || amtMinor <= 0) throw new Error('قيمة شراء الأصل يجب أن تكون أكبر من صفر.');
+    jLines.push({ acc: accId(tenantId, '1500'), debit: amtMinor });
+    jLines.push({ acc: cashAcc, credit: amtMinor });
   } else if (input.kind === 'depreciation') {
-    const amt = r2(Number(input.amount));
-    if (!Number.isFinite(amt) || amt <= 0) throw new Error('قيمة الإهلاك يجب أن تكون أكبر من صفر.');
-    jLines.push({ acc: accId(tenantId, '6200'), debit: amt });
-    jLines.push({ acc: accId(tenantId, '1590'), credit: amt });
+    const amtNum = Number(input.amount);
+    const amtMinor = toBaseMinor(toMinor(amtNum, currency));
+    if (!Number.isFinite(amtNum) || amtMinor <= 0) throw new Error('قيمة الإهلاك يجب أن تكون أكبر من صفر.');
+    jLines.push({ acc: accId(tenantId, '6200'), debit: amtMinor });
+    jLines.push({ acc: accId(tenantId, '1590'), credit: amtMinor });
     if (input.assetId) {
-      db.prepare('UPDATE assets SET accum = accum + ? WHERE id = ? AND tenant_id = ?').run(amt, input.assetId, tenantId);
+      db.prepare('UPDATE assets SET accum = accum + ? WHERE id = ? AND tenant_id = ?').run(amtMinor, input.assetId, tenantId);
     }
   } else if (input.kind === 'asset_disposal') {
     const asset = db.prepare('SELECT * FROM assets WHERE id = ? AND tenant_id = ?').get(input.assetId, tenantId) as
       | { id: string; cost: number; accum: number }
       | undefined;
     if (!asset) throw new Error('الأصل غير موجود');
-    const salePrice = r2(input.salePrice || 0);
-    const bv = r2(asset.cost - asset.accum);
-    if (salePrice > 0) jLines.push({ acc: cashAcc, debit: salePrice });
-    if (asset.accum > 0) jLines.push({ acc: accId(tenantId, '1590'), debit: asset.accum });
-    jLines.push({ acc: accId(tenantId, '1500'), credit: asset.cost });
-    const diff = r2(salePrice - bv);
-    if (diff > 0) jLines.push({ acc: accId(tenantId, '6100'), credit: diff });
-    else if (diff < 0) jLines.push({ acc: accId(tenantId, '6100'), debit: -diff });
+    const salePriceMinor = toBaseMinor(toMinor(input.salePrice || 0, currency));
+    const assetCostMinor = Math.round(Number(asset.cost || 0));
+    const assetAccumMinor = Math.round(Number(asset.accum || 0));
+    const bvMinor = assetCostMinor - assetAccumMinor;
+    if (salePriceMinor > 0) jLines.push({ acc: cashAcc, debit: salePriceMinor });
+    if (assetAccumMinor > 0) jLines.push({ acc: accId(tenantId, '1590'), debit: assetAccumMinor });
+    jLines.push({ acc: accId(tenantId, '1500'), credit: assetCostMinor });
+    const diffMinor = salePriceMinor - bvMinor;
+    if (diffMinor > 0) jLines.push({ acc: accId(tenantId, '6100'), credit: diffMinor });
+    else if (diffMinor < 0) jLines.push({ acc: accId(tenantId, '6100'), debit: -diffMinor });
     db.prepare("UPDATE assets SET status = 'disposed' WHERE id = ? AND tenant_id = ?").run(asset.id, tenantId);
   } else if (input.kind === 'installment_payment') {
-    const amt = r2(input.amount || 0);
-    jLines.push({ acc: cashTarget, debit: amt, repId: input.repId || null });
-    jLines.push({ acc: accId(tenantId, '1100'), credit: amt, partyId: input.partyId || null });
+    const amtMinor = toBaseMinor(toMinor(input.amount || 0, currency));
+    jLines.push({ acc: cashTarget, debit: amtMinor, repId: input.repId || null });
+    jLines.push({ acc: accId(tenantId, '1100'), credit: amtMinor, partyId: input.partyId || null });
     if (input.planId && input.scheduleId) {
       const plan = db.prepare('SELECT * FROM installments WHERE id = ? AND tenant_id = ?').get(input.planId, tenantId) as
         | { id: string; schedule_json: string }
@@ -1378,92 +1564,123 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
         const sched = JSON.parse(plan.schedule_json) as Array<{ id: string; amount: number; paid: number; status: string }>;
         const row = sched.find((s) => s.id === input.scheduleId);
         if (row) {
-          row.paid = r2((row.paid || 0) + amt);
-          row.status = row.paid >= row.amount ? 'paid' : 'partial';
+          row.paid = Math.round(Number(row.paid || 0)) + amtMinor;
+          row.status = row.paid >= Math.round(Number(row.amount || 0)) ? 'paid' : 'partial';
         }
         db.prepare('UPDATE installments SET schedule_json = ? WHERE id = ?').run(JSON.stringify(sched), plan.id);
       }
     }
   } else if (input.kind === 'shift_close') {
-    const diff = r2((input.actual || 0) - (input.expected || 0));
-    if (diff < 0) {
-      jLines.push({ acc: accId(tenantId, '6100'), debit: -diff });
-      jLines.push({ acc: accId(tenantId, '1000'), credit: -diff });
-    } else if (diff > 0) {
-      jLines.push({ acc: accId(tenantId, '1000'), debit: diff });
-      jLines.push({ acc: accId(tenantId, '6100'), credit: diff });
+    const diffMinor = toBaseMinor(toMinor(input.actual || 0, currency)) - toBaseMinor(toMinor(input.expected || 0, currency));
+    if (diffMinor < 0) {
+      jLines.push({ acc: accId(tenantId, '6100'), debit: -diffMinor });
+      jLines.push({ acc: accId(tenantId, '1000'), credit: -diffMinor });
+    } else if (diffMinor > 0) {
+      jLines.push({ acc: accId(tenantId, '1000'), debit: diffMinor });
+      jLines.push({ acc: accId(tenantId, '6100'), credit: diffMinor });
     }
   } else if (input.kind === 'opening') {
-    const amt = r2(input.amount || 0);
-    if (amt > 0 && input.accountId) {
+    const amtMinor = toBaseMinor(toMinor(input.amount || 0, currency));
+    if (amtMinor > 0 && input.accountId) {
       if (input.accountId.endsWith('-2000')) {
-        jLines.push({ acc: accId(tenantId, '3000'), debit: amt });
-        jLines.push({ acc: input.accountId, credit: amt, partyId: input.partyId || null });
+        jLines.push({ acc: accId(tenantId, '3000'), debit: amtMinor });
+        jLines.push({ acc: input.accountId, credit: amtMinor, partyId: input.partyId || null });
       } else {
-        jLines.push({ acc: input.accountId, debit: amt, partyId: input.partyId || null });
-        jLines.push({ acc: accId(tenantId, '3000'), credit: amt });
+        jLines.push({ acc: input.accountId, debit: amtMinor, partyId: input.partyId || null });
+        jLines.push({ acc: accId(tenantId, '3000'), credit: amtMinor });
       }
-    } else if (amt < 0 && input.accountId) {
-      const absAmt = r2(-amt);
+    } else if (amtMinor < 0 && input.accountId) {
+      const absAmtMinor = -amtMinor;
       if (input.accountId.endsWith('-2000')) {
-        jLines.push({ acc: input.accountId, debit: absAmt, partyId: input.partyId || null });
-        jLines.push({ acc: accId(tenantId, '3000'), credit: absAmt });
+        jLines.push({ acc: input.accountId, debit: absAmtMinor, partyId: input.partyId || null });
+        jLines.push({ acc: accId(tenantId, '3000'), credit: absAmtMinor });
       } else {
-        jLines.push({ acc: accId(tenantId, '3000'), debit: absAmt });
-        jLines.push({ acc: input.accountId, credit: absAmt, partyId: input.partyId || null });
+        jLines.push({ acc: accId(tenantId, '3000'), debit: absAmtMinor });
+        jLines.push({ acc: input.accountId, credit: absAmtMinor, partyId: input.partyId || null });
       }
     }
   } else if (input.kind === 'opening_stock') {
     const normalizedOpeningLines: DocLine[] = [];
     for (const l of input.lines || []) {
       const factor = Number(l.unitFactor || 1);
-      const qtyBase = r2(Number(l.qty) * factor);
+      const qtyBase = roundQty(Number(l.qty) * factor);
       const item = db.prepare('SELECT id, name, cost, is_service FROM items WHERE id = ? AND tenant_id = ?').get(l.itemId, tenantId) as
         | { id: string; name: string; cost: number; is_service: number }
         | undefined;
       if (!item) throw new Error('الصنف غير موجود');
       if (item.is_service) throw new Error('لا يمكن تسجيل رصيد افتتاحي لصنف خدمي.');
       const validLoc = resolveValidWarehouseLoc(tenantId, l.loc || `wh:${defaultWh}`, 'wh');
-      const unitCost = r2(l.cost !== undefined && l.cost !== null ? Number(l.cost) : Number(item.cost || 0));
-      const val = r2(qtyBase * unitCost);
-      addStockMove(tenantId, item.id, validLoc.loc, qtyBase, unitCost, docId, 'opening_stock', docDate, val, false);
+      const unitCostMinor = l.cost !== undefined && l.cost !== null ? toMinor(l.cost, baseCurrency) : Math.round(Number(item.cost || 0));
+      const valMinor = Math.round(qtyBase * unitCostMinor);
+      addStockMoveMinor(tenantId, item.id, validLoc.loc, qtyBase, unitCostMinor, docId, 'opening_stock', docDate, valMinor, true);
       normalizedOpeningLines.push({
         ...l,
         itemName: item.name,
         loc: validLoc.loc,
         qty: Number(l.qty),
         unitFactor: factor,
-        cost: unitCost,
+        cost: fromMinor(unitCostMinor, baseCurrency),
         reason: l.reason || input.reason || 'رصيد افتتاحي للمخزون',
       });
-      if (val > 0) {
-        jLines.push({ acc: accId(tenantId, '1200'), debit: val });
-        jLines.push({ acc: accId(tenantId, '3000'), credit: val });
+      if (valMinor > 0) {
+        jLines.push({ acc: accId(tenantId, '1200'), debit: valMinor });
+        jLines.push({ acc: accId(tenantId, '3000'), credit: valMinor });
       }
     }
     effectiveInput = { ...effectiveInput, lines: normalizedOpeningLines };
   } else if (input.kind === 'manual_journal') {
     for (const l of input.journalLines || []) {
       const target = l.accountId || accId(tenantId, l.accountCode || '1000');
-      jLines.push({ acc: target, debit: l.debit, credit: l.credit, partyId: l.partyId || null, repId: l.repId || null });
+      jLines.push({
+        acc: target,
+        debit: toMinor(l.debit || 0, baseCurrency),
+        credit: toMinor(l.credit || 0, baseCurrency),
+        partyId: l.partyId || null,
+        repId: l.repId || null,
+      });
     }
   } else if (input.kind === 'period_close') {
     const period = input.period || ym;
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) {
+      throw new Error('صيغة الفترة المحاسبية غير صالحة (المطلوب YYYY-MM).');
+    }
     const alreadyClosed = db
       .prepare("SELECT period FROM closed_periods WHERE tenant_id = ? AND period = ? AND status = 'closed'")
       .get(tenantId, period);
     if (alreadyClosed) {
       throw new Error(`الفترة المحاسبية (${period}) مقفلة مسبقاً.`);
     }
-    const inc = getIncomeStatement(tenantId, `${period}-01`, `${period}-31`);
-    if (inc.profit !== 0) {
-      if (inc.profit > 0) {
-        jLines.push({ acc: accId(tenantId, '4000'), debit: inc.profit });
-        jLines.push({ acc: accId(tenantId, '3100'), credit: inc.profit });
-      } else {
-        jLines.push({ acc: accId(tenantId, '3100'), debit: -inc.profit });
-        jLines.push({ acc: accId(tenantId, '6000'), credit: -inc.profit });
+    const [py, pm] = period.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(py, pm, 0)).getUTCDate();
+    const periodEnd = `${period}-${String(lastDay).padStart(2, '0')}`;
+
+    const jRows = db
+      .prepare('SELECT lines_json FROM journals WHERE tenant_id = ? AND date <= ?')
+      .all(tenantId, periodEnd) as Array<{ lines_json: string }>;
+    const tempNetByAcc = new Map<string, number>();
+    for (const jr of jRows) {
+      const lines = JSON.parse(jr.lines_json) as Array<{ acc: string; debit: number; credit: number }>;
+      for (const l of lines) {
+        const code = l.acc.split('-').pop() || '';
+        if (!code.startsWith('4') && !code.startsWith('5') && !code.startsWith('6')) continue;
+        const net = Math.round(Number(l.credit || 0)) - Math.round(Number(l.debit || 0));
+        tempNetByAcc.set(l.acc, (tempNetByAcc.get(l.acc) || 0) + net);
       }
+    }
+    let totalNetProfitMinor = 0;
+    for (const [acc, netMinor] of tempNetByAcc.entries()) {
+      if (netMinor === 0) continue;
+      if (netMinor > 0) {
+        jLines.push({ acc, debit: netMinor });
+      } else {
+        jLines.push({ acc, credit: -netMinor });
+      }
+      totalNetProfitMinor += netMinor;
+    }
+    if (totalNetProfitMinor > 0) {
+      jLines.push({ acc: accId(tenantId, '3100'), credit: totalNetProfitMinor });
+    } else if (totalNetProfitMinor < 0) {
+      jLines.push({ acc: accId(tenantId, '3100'), debit: -totalNetProfitMinor });
     }
     db.prepare('INSERT OR REPLACE INTO closed_periods (id, tenant_id, period, status, closed_by, reason, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
       `${tenantId}:${period}`,
@@ -1476,35 +1693,46 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
     );
   }
 
+  const effectivePostDate =
+    input.kind === 'period_close' && !input.date && input.period && /^\d{4}-(0[1-9]|1[0-2])$/.test(input.period)
+      ? (() => {
+          const [py, pm] = input.period.split('-').map(Number);
+          return `${input.period}-${String(new Date(Date.UTC(py, pm, 0)).getUTCDate()).padStart(2, '0')}`;
+        })()
+      : docDate;
+
   const journalId = insertBalancedJournal(
     tenantId,
     docId,
     input.kind,
     code,
-    docDate,
+    effectivePostDate,
     input.memo || `${input.kind} ${code}`,
     input.costCenterId || null,
     jLines,
   );
 
+  const storedLines = dehydrateDocLines(effectiveInput.lines || [], currency, baseCurrency);
+
   db.prepare(
     `INSERT OR REPLACE INTO docs (
-      id, tenant_id, kind, code, date, due_date, party_id, rep_id, branch_id, cost_center_id, orig_doc_id, shift_id,
+      id, tenant_id, kind, code, date, due_date, party_id, rep_id, branch_id, warehouse_id, cost_center_id, orig_doc_id, shift_id,
       account_id, to_account_id, custody_cash, pay_method, currency, exchange_rate, tax_mode, tax_rate, tax_kind,
       sub_total, tax_amount, total, base_total, paid, remaining, cogs, source, expense_item, reason, memo,
       lines_json, status, journal_id, supplier_invoice_no, discount_type, discount_value, discount_amount,
       created_by, approved_by, created_at, posted_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     docId,
     tenantId,
     input.kind,
     code,
-    docDate,
+    effectivePostDate,
     input.dueDate || '',
     input.partyId || null,
     input.repId || null,
     input.branchId || null,
+    effectiveWarehouseId,
     input.costCenterId || null,
     input.origDocId || null,
     input.shiftId || null,
@@ -1517,23 +1745,23 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
     T.mode,
     T.rate,
     effectiveInput.taxKind || 'standard',
-    T.sub,
-    T.tax,
-    T.total,
-    T.baseTotal,
-    T.paid,
-    T.remaining,
-    cogsBase,
+    T.subMinor,
+    T.taxMinor,
+    T.totalMinor,
+    T.baseTotalMinor,
+    T.paidMinor,
+    T.remainingMinor,
+    cogsBaseMinor,
     input.source || null,
     input.expenseItem || null,
     input.reason || null,
     input.memo || '',
-    JSON.stringify(effectiveInput.lines || []),
+    JSON.stringify(storedLines),
     journalId,
     String(input.supplierInvoiceNo || '').trim(),
     T.discountType,
-    T.discountValue,
-    T.discountAmount,
+    T.discountValueStored,
+    T.discountAmountMinor,
     user.id,
     user.id,
     nowIso(),
@@ -1556,7 +1784,8 @@ export const postDocumentTx = db.transaction((tenantId: string, user: { id: stri
     }
   }
 
-  const saved = db.prepare('SELECT * FROM docs WHERE id = ?').get(docId);
+  const savedRaw = db.prepare('SELECT * FROM docs WHERE id = ?').get(docId) as Record<string, unknown>;
+  const saved = hydrateDocRow(savedRaw, baseCurrency);
   writeAudit(tenantId, 'post', 'docs', docId, null, saved, user, input.reason);
   if (opId) {
     db.prepare('INSERT OR REPLACE INTO idempotency_keys (op_id, tenant_id, result_json, created_at) VALUES (?, ?, ?, ?)').run(
@@ -1576,6 +1805,8 @@ export const voidDocumentTx = db.transaction((tenantId: string, user: { id: stri
     | undefined;
   if (!doc) throw new Error('المستند غير موجود');
   if (doc.status !== 'posted') throw new Error('المستند غير مرحل أو ملغى مسبقاً.');
+
+  const baseCurrency = getTenantCurrency(tenantId);
 
   const docYm = String(doc.date || '').slice(0, 7);
   const revYm = todayIso().slice(0, 7);
@@ -1613,12 +1844,12 @@ export const voidDocumentTx = db.transaction((tenantId: string, user: { id: stri
       if (Number(m.qty || 0) <= 0) continue;
       const key = `${m.item_id}::${m.loc}`;
       const cur = inwardByKey.get(key) || { itemId: m.item_id, loc: m.loc, qty: 0 };
-      cur.qty = r2(cur.qty + Number(m.qty || 0));
+      cur.qty = roundQty(cur.qty + Number(m.qty || 0));
       inwardByKey.set(key, cur);
     }
     for (const entry of inwardByKey.values()) {
-      const currentStock = getStockOf(tenantId, entry.itemId, entry.loc).qty;
-      if (r2(currentStock - entry.qty) < -0.0001) {
+      const currentStock = getStockOfMinor(tenantId, entry.itemId, entry.loc).qty;
+      if (currentStock - entry.qty < -0.0001) {
         throw new Error(
           `لا يمكن إلغاء فاتورة الشراء (${doc.code}) لأن رصيد المخزون في ${entry.loc} سيصبح سالباً (المتاح: ${currentStock}، المطلوب عكسه: ${entry.qty}).`,
         );
@@ -1638,15 +1869,17 @@ export const voidDocumentTx = db.transaction((tenantId: string, user: { id: stri
     insertBalancedJournal(tenantId, docId, doc.kind, doc.code, todayIso(), `قيد عكسي (${reason}) · ${j.memo || ''}`, doc.cost_center_id, revLines, j.id);
   }
 
+  const affectedCostItems = new Set<string>();
   for (const m of moves) {
+    if (m.loc.startsWith('wh:')) affectedCostItems.add(m.item_id);
     db.prepare('INSERT INTO moves (id, tenant_id, item_id, loc, qty, cost, value, doc_id, type, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
       uid(),
       tenantId,
       m.item_id,
       m.loc,
-      r2(-m.qty),
-      m.cost,
-      r2(-m.value),
+      roundQty(-m.qty),
+      Math.round(Number(m.cost || 0)),
+      Math.round(-Number(m.value || 0)),
       docId,
       'reversal',
       todayIso(),
@@ -1668,15 +1901,28 @@ export const voidDocumentTx = db.transaction((tenantId: string, user: { id: stri
       | { id: string; currency: string; exchange_rate: number; total: number; paid: number; remaining: number }
       | undefined;
     if (linked) {
-      const revertAmt = fullDoc.currency === linked.currency ? Number(fullDoc.total || 0) : r2(Number(fullDoc.base_total || 0) * (linked.exchange_rate || 1));
-      const nextPaid = r2(Math.max(0, Number(linked.paid || 0) - revertAmt));
-      const nextRem = r2(Math.min(Number(linked.total || 0), Number(linked.remaining || 0) + revertAmt));
-      db.prepare('UPDATE docs SET paid = ?, remaining = ? WHERE id = ? AND tenant_id = ?').run(nextPaid, nextRem, linked.id, tenantId);
+      const fullCurr = (fullDoc.currency || baseCurrency).toUpperCase();
+      const linkedCurr = (linked.currency || baseCurrency).toUpperCase();
+      const revertAmtMinor =
+        fullCurr === linkedCurr
+          ? Math.round(Number(fullDoc.total || 0))
+          : convertMinorBaseToForeign(Math.round(Number(fullDoc.base_total || 0)), linked.exchange_rate || 1, linkedCurr, baseCurrency);
+      const nextPaidMinor = Math.max(0, Math.round(Number(linked.paid || 0)) - revertAmtMinor);
+      const nextRemMinor = Math.min(Math.round(Number(linked.total || 0)), Math.round(Number(linked.remaining || 0)) + revertAmtMinor);
+      db.prepare('UPDATE docs SET paid = ?, remaining = ? WHERE id = ? AND tenant_id = ?').run(nextPaidMinor, nextRemMinor, linked.id, tenantId);
     }
   }
 
   db.prepare("UPDATE docs SET status = 'void', void_reason = ? WHERE id = ? AND tenant_id = ?").run(reason, docId, tenantId);
-  const updated = db.prepare('SELECT * FROM docs WHERE id = ?').get(docId);
+
+  if (['purchase', 'opening_stock', 'purchase_return'].includes(doc.kind)) {
+    for (const itemId of affectedCostItems) {
+      recomputeItemWeightedAvgCostMinor(tenantId, itemId);
+    }
+  }
+
+  const updatedRaw = db.prepare('SELECT * FROM docs WHERE id = ?').get(docId) as Record<string, unknown>;
+  const updated = hydrateDocRow(updatedRaw, baseCurrency);
   writeAudit(tenantId, 'void', 'docs', docId, doc, updated, user, reason);
   return updated;
 });
@@ -1696,37 +1942,47 @@ export const saveDraftTx = db.transaction((tenantId: string, user: { id: string;
   validateDocAmountsAndLines({ ...input, kind: input.kind || 'sale' });
 
   const settings = getTenantSettings(tenantId);
+  const baseCurrency = (settings.currency || 'SAR').toUpperCase();
   const docDate = input.date || todayIso();
   const ym = docDate.slice(0, 7);
   const closed = db.prepare("SELECT period FROM closed_periods WHERE tenant_id = ? AND period = ? AND status = 'closed'").get(tenantId, ym);
   if (closed) {
     throw new Error(`الفترة المحاسبية (${ym}) مقفلة — لا يمكن حفظ أو تعديل مسودة داخل فترة مقفلة.`);
   }
+  if (input.warehouseId) {
+    const whValid = db.prepare('SELECT id FROM warehouses WHERE id = ? AND tenant_id = ?').get(input.warehouseId, tenantId);
+    if (!whValid) {
+      throw new Error('المستودع المحدد غير موجود أو لا يتبع للمنشأة.');
+    }
+  }
   const code = existing?.code || input.code || nextDocCode(tenantId, 'DRF');
-  const currency = input.currency || settings.currency || 'SAR';
+  const currency = (input.currency || baseCurrency).toUpperCase();
   const rateRow = db.prepare('SELECT rate_to_base FROM exchange_rates WHERE tenant_id = ? AND currency = ?').get(tenantId, currency) as
     | { rate_to_base: number }
     | undefined;
   const exchangeRate = input.exchangeRate || rateRow?.rate_to_base || 1;
-  const T = computeTotals({ ...input, currency, exchangeRate }, settings);
+  const T = computeTotalsMinor({ ...input, currency, exchangeRate }, settings);
+  const storedLines = dehydrateDocLines(input.lines || [], currency, baseCurrency);
 
   db.prepare(
     `INSERT OR REPLACE INTO docs (
-      id, tenant_id, kind, code, date, party_id, rep_id, branch_id, cost_center_id, orig_doc_id, shift_id,
+      id, tenant_id, kind, code, date, due_date, party_id, rep_id, branch_id, warehouse_id, cost_center_id, orig_doc_id, shift_id,
       account_id, to_account_id, custody_cash, pay_method, currency, exchange_rate, tax_mode, tax_rate, tax_kind,
       sub_total, tax_amount, total, base_total, paid, remaining, cogs, source, expense_item, reason, memo,
       lines_json, status, journal_id, supplier_invoice_no, discount_type, discount_value, discount_amount,
       created_by, approved_by, created_at, posted_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'draft', NULL, ?, ?, ?, ?, ?, NULL, ?, NULL)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'draft', NULL, ?, ?, ?, ?, ?, NULL, ?, NULL)`,
   ).run(
     docId,
     tenantId,
     input.kind || 'sale',
     code,
     docDate,
+    input.dueDate || '',
     input.partyId || null,
     input.repId || null,
     input.branchId || null,
+    input.warehouseId || null,
     input.costCenterId || null,
     input.origDocId || null,
     input.shiftId || null,
@@ -1739,26 +1995,27 @@ export const saveDraftTx = db.transaction((tenantId: string, user: { id: string;
     T.mode,
     T.rate,
     input.taxKind || 'standard',
-    T.sub,
-    T.tax,
-    T.total,
-    T.baseTotal,
-    T.paid,
-    T.remaining,
+    T.subMinor,
+    T.taxMinor,
+    T.totalMinor,
+    T.baseTotalMinor,
+    T.paidMinor,
+    T.remainingMinor,
     input.source || null,
     input.expenseItem || null,
     input.reason || null,
     input.memo || '',
-    JSON.stringify(input.lines || []),
+    JSON.stringify(storedLines),
     String(input.supplierInvoiceNo || '').trim(),
     T.discountType,
-    T.discountValue,
-    T.discountAmount,
+    T.discountValueStored,
+    T.discountAmountMinor,
     user.id,
     existing?.created_at || nowIso(),
   );
 
-  const saved = db.prepare('SELECT * FROM docs WHERE id = ?').get(docId);
+  const savedRaw = db.prepare('SELECT * FROM docs WHERE id = ?').get(docId) as Record<string, unknown>;
+  const saved = hydrateDocRow(savedRaw, baseCurrency);
   writeAudit(tenantId, existing ? 'edit_draft' : 'save_draft', 'docs', docId, existing || null, saved, user);
   return saved;
 });
@@ -1777,6 +2034,7 @@ export const deleteDraftTx = db.transaction((tenantId: string, user: { id: strin
 });
 
 export function getTrialBalance(tenantId: string) {
+  const baseCurrency = getTenantCurrency(tenantId);
   const accounts = db.prepare('SELECT * FROM accounts WHERE tenant_id = ? ORDER BY code').all(tenantId) as Array<{
     id: string;
     code: string;
@@ -1791,35 +2049,52 @@ export function getTrialBalance(tenantId: string) {
     const lines = JSON.parse(j.lines_json) as Array<{ acc: string; debit: number; credit: number }>;
     for (const l of lines) {
       if (!sums[l.acc]) sums[l.acc] = { debit: 0, credit: 0 };
-      sums[l.acc].debit += l.debit;
-      sums[l.acc].credit += l.credit;
+      sums[l.acc].debit += Math.round(Number(l.debit || 0));
+      sums[l.acc].credit += Math.round(Number(l.credit || 0));
     }
   }
 
+  let totalDrMinor = 0;
+  let totalCrMinor = 0;
   const rows = accounts
     .map((a) => {
       const s = sums[a.id] || { debit: 0, credit: 0 };
-      const net = r2(s.debit - s.credit);
+      const netMinor = s.debit - s.credit;
+      const drBalMinor = netMinor > 0 ? netMinor : 0;
+      const crBalMinor = netMinor < 0 ? -netMinor : 0;
+      if (s.debit > 0 || s.credit > 0) {
+        totalDrMinor += drBalMinor;
+        totalCrMinor += crBalMinor;
+      }
       return {
         code: a.code,
         nameAr: a.name_ar,
         nameEn: a.name_en,
         type: a.type,
-        debit: r2(s.debit),
-        credit: r2(s.credit),
-        drBal: net > 0 ? net : 0,
-        crBal: net < 0 ? -net : 0,
+        debit: fromMinor(s.debit, baseCurrency),
+        credit: fromMinor(s.credit, baseCurrency),
+        drBal: fromMinor(drBalMinor, baseCurrency),
+        crBal: fromMinor(crBalMinor, baseCurrency),
       };
     })
     .filter((r) => r.debit > 0 || r.credit > 0);
 
-  const totalDr = r2(rows.reduce((s, r) => s + r.drBal, 0));
-  const totalCr = r2(rows.reduce((s, r) => s + r.crBal, 0));
-  return { rows, totalDr, totalCr, balanced: Math.abs(totalDr - totalCr) < 0.01, diff: r2(totalDr - totalCr) };
+  const totalDr = fromMinor(totalDrMinor, baseCurrency);
+  const totalCr = fromMinor(totalCrMinor, baseCurrency);
+  const diff = fromMinor(totalDrMinor - totalCrMinor, baseCurrency);
+  return { rows, totalDr, totalCr, balanced: totalDrMinor === totalCrMinor, diff };
 }
 
-export function getIncomeStatement(tenantId: string, from?: string, to?: string) {
-  const rows = db.prepare('SELECT date, lines_json FROM journals WHERE tenant_id = ?').all(tenantId) as Array<{ date: string; lines_json: string }>;
+export function getIncomeStatement(
+  tenantId: string,
+  from?: string,
+  to?: string,
+  options?: { includeClosingEntries?: boolean },
+) {
+  const baseCurrency = getTenantCurrency(tenantId);
+  const rows = options?.includeClosingEntries
+    ? (db.prepare('SELECT date, lines_json FROM journals WHERE tenant_id = ?').all(tenantId) as Array<{ date: string; lines_json: string }>)
+    : (db.prepare("SELECT date, lines_json FROM journals WHERE tenant_id = ? AND doc_kind != 'period_close'").all(tenantId) as Array<{ date: string; lines_json: string }>);
   const byCode: Record<string, number> = {};
   for (const row of rows) {
     if (from && row.date < from) continue;
@@ -1827,46 +2102,53 @@ export function getIncomeStatement(tenantId: string, from?: string, to?: string)
     const lines = JSON.parse(row.lines_json) as Array<{ acc: string; debit: number; credit: number }>;
     for (const l of lines) {
       const code = l.acc.split('-').pop() || '';
-      byCode[code] = (byCode[code] || 0) + (l.credit - l.debit);
+      const creditMinor = Math.round(Number(l.credit || 0));
+      const debitMinor = Math.round(Number(l.debit || 0));
+      byCode[code] = (byCode[code] || 0) + (creditMinor - debitMinor);
     }
   }
 
-  // Dynamic aggregation of 4xxx, 5xxx, 6xxx
-  let totalRevenue = 0;
-  let totalCogs = 0;
-  let totalOpex = 0;
+  let totalRevenueMinor = 0;
+  let totalCogsMinor = 0;
+  let totalOpexMinor = 0;
 
   for (const [code, val] of Object.entries(byCode)) {
     if (code.startsWith('4')) {
-      totalRevenue += val;
+      totalRevenueMinor += val;
     } else if (code.startsWith('5')) {
-      totalCogs += -val;
+      totalCogsMinor += -val;
     } else if (code.startsWith('6')) {
-      totalOpex += -val;
+      totalOpexMinor += -val;
     }
   }
 
-  const sales = r2(byCode['4000'] || 0);
-  const returns = r2(-(byCode['4100'] || 0));
-  const netSales = r2(totalRevenue);
-  const cogs = r2(totalCogs);
-  const grossProfit = r2(netSales - cogs);
-  const opex = r2(-(byCode['6000'] || 0));
-  const adjustments = r2(byCode['6100'] || 0);
-  const depreciation = r2(-(byCode['6200'] || 0));
-  const payroll = r2(-(byCode['6300'] || 0));
-  const profit = r2(grossProfit - totalOpex);
+  const grossProfitMinor = totalRevenueMinor - totalCogsMinor;
+  const profitMinor = grossProfitMinor - totalOpexMinor;
 
-  return { sales, returns, netSales, cogs, grossProfit, opex, depreciation, payroll, adjustments, profit, totalRevenue: netSales, totalExpenses: r2(cogs + totalOpex) };
+  return {
+    sales: fromMinor(byCode['4000'] || 0, baseCurrency),
+    returns: fromMinor(-(byCode['4100'] || 0), baseCurrency),
+    netSales: fromMinor(totalRevenueMinor, baseCurrency),
+    cogs: fromMinor(totalCogsMinor, baseCurrency),
+    grossProfit: fromMinor(grossProfitMinor, baseCurrency),
+    opex: fromMinor(-(byCode['6000'] || 0), baseCurrency),
+    depreciation: fromMinor(-(byCode['6200'] || 0), baseCurrency),
+    payroll: fromMinor(-(byCode['6300'] || 0), baseCurrency),
+    adjustments: fromMinor(byCode['6100'] || 0, baseCurrency),
+    profit: fromMinor(profitMinor, baseCurrency),
+    totalRevenue: fromMinor(totalRevenueMinor, baseCurrency),
+    totalExpenses: fromMinor(totalCogsMinor + totalOpexMinor, baseCurrency),
+  };
 }
 
 export function getBalanceSheet(tenantId: string) {
+  const baseCurrency = getTenantCurrency(tenantId);
   const allAccounts = db.prepare('SELECT code FROM accounts WHERE tenant_id = ?').all(tenantId) as Array<{ code: string }>;
-  const bal = (c: string) => getAccountBalance(tenantId, c);
+  const balMinor = (c: string) => getAccountBalanceMinor(tenantId, c);
 
-  let customAssets = 0;
-  let customLiabilities = 0;
-  let customEquity = 0;
+  let customAssetsMinor = 0;
+  let customLiabilitiesMinor = 0;
+  let customEquityMinor = 0;
 
   const standardCodes = new Set([
     '1000', '1005', '1010', '1100', '1150', '1160', '1200', '1260', '1270', '1500', '1590',
@@ -1875,99 +2157,112 @@ export function getBalanceSheet(tenantId: string) {
 
   for (const a of allAccounts) {
     if (standardCodes.has(a.code)) continue;
-    const b = bal(a.code);
-    if (a.code.startsWith('1')) customAssets += b;
-    else if (a.code.startsWith('2')) customLiabilities += -b;
-    else if (a.code.startsWith('3')) customEquity += -b;
+    const b = balMinor(a.code);
+    if (a.code.startsWith('1')) customAssetsMinor += b;
+    else if (a.code.startsWith('2')) customLiabilitiesMinor += -b;
+    else if (a.code.startsWith('3')) customEquityMinor += -b;
   }
 
-  const cash = bal('1000');
-  const custodyCash = bal('1005');
-  const bank = bal('1010');
-  const ar = bal('1100');
-  const taxIn = bal('1150');
-  const inv = bal('1200');
-  const custodyGoods = bal('1260');
-  const damagedInv = bal('1270');
-  const fixedAssets = bal('1500');
-  const accDep = bal('1590');
+  const cashMinor = balMinor('1000');
+  const custodyCashMinor = balMinor('1005');
+  const bankMinor = balMinor('1010');
+  const arMinor = balMinor('1100');
+  const taxInMinor = balMinor('1150');
+  const invMinor = balMinor('1200');
+  const custodyGoodsMinor = balMinor('1260');
+  const damagedInvMinor = balMinor('1270');
+  const fixedAssetsMinor = balMinor('1500');
+  const accDepMinor = balMinor('1590');
 
-  const ap = r2(-bal('2000'));
-  const taxOut = r2(-bal('2100'));
-  const empPayable = r2(-bal('2150'));
-  const capital = r2(-bal('3000'));
-  const retained = r2(-bal('3100'));
-  const inc = getIncomeStatement(tenantId);
+  const apMinor = -balMinor('2000');
+  const taxOutMinor = -balMinor('2100');
+  const empPayableMinor = -balMinor('2150');
+  const capitalMinor = -balMinor('3000');
+  const retainedMinor = -balMinor('3100');
+  const inc = getIncomeStatement(tenantId, undefined, undefined, { includeClosingEntries: true });
+  const profitMinor = toMinor(inc.profit, baseCurrency);
 
-  const totalAssets = r2(cash + custodyCash + bank + ar + taxIn + inv + custodyGoods + damagedInv + fixedAssets + accDep + customAssets);
-  const totalLiabilities = r2(ap + taxOut + empPayable + customLiabilities);
-  const totalEquity = r2(capital + retained + customEquity + inc.profit);
+  const totalAssetsMinor =
+    cashMinor + custodyCashMinor + bankMinor + arMinor + taxInMinor + invMinor + custodyGoodsMinor + damagedInvMinor + fixedAssetsMinor + accDepMinor + customAssetsMinor;
+  const totalLiabilitiesMinor = apMinor + taxOutMinor + empPayableMinor + customLiabilitiesMinor;
+  const totalEquityMinor = capitalMinor + retainedMinor + customEquityMinor + profitMinor;
 
   return {
-    cash,
-    custodyCash,
-    bank,
-    ar,
-    taxIn,
-    inv,
-    custodyGoods,
-    damagedInv,
-    fixedAssets,
-    accDep,
-    totalAssets,
-    ap,
-    taxOut,
-    empPayable,
-    totalLiabilities,
-    capital,
-    retained,
+    cash: fromMinor(cashMinor, baseCurrency),
+    custodyCash: fromMinor(custodyCashMinor, baseCurrency),
+    bank: fromMinor(bankMinor, baseCurrency),
+    ar: fromMinor(arMinor, baseCurrency),
+    taxIn: fromMinor(taxInMinor, baseCurrency),
+    inv: fromMinor(invMinor, baseCurrency),
+    custodyGoods: fromMinor(custodyGoodsMinor, baseCurrency),
+    damagedInv: fromMinor(damagedInvMinor, baseCurrency),
+    fixedAssets: fromMinor(fixedAssetsMinor, baseCurrency),
+    accDep: fromMinor(accDepMinor, baseCurrency),
+    totalAssets: fromMinor(totalAssetsMinor, baseCurrency),
+    ap: fromMinor(apMinor, baseCurrency),
+    taxOut: fromMinor(taxOutMinor, baseCurrency),
+    empPayable: fromMinor(empPayableMinor, baseCurrency),
+    totalLiabilities: fromMinor(totalLiabilitiesMinor, baseCurrency),
+    capital: fromMinor(capitalMinor, baseCurrency),
+    retained: fromMinor(retainedMinor, baseCurrency),
     currentProfit: inc.profit,
-    totalEquity,
-    check: r2(totalAssets - (totalLiabilities + totalEquity)),
+    totalEquity: fromMinor(totalEquityMinor, baseCurrency),
+    check: fromMinor(totalAssetsMinor - (totalLiabilitiesMinor + totalEquityMinor), baseCurrency),
   };
 }
 
 export function getCashFlowStatement(tenantId: string) {
-  const inc = getIncomeStatement(tenantId);
+  const baseCurrency = getTenantCurrency(tenantId);
+  const inc = getIncomeStatement(tenantId, undefined, undefined, { includeClosingEntries: true });
   const bal = getBalanceSheet(tenantId);
-  const netIncome = inc.profit;
-  const depreciation = Math.abs(inc.depreciation || 0);
+  const netIncomeMinor = toMinor(inc.profit, baseCurrency);
+  const depreciationMinor = Math.abs(toMinor(inc.depreciation || 0, baseCurrency));
+  const arMinor = toMinor(bal.ar, baseCurrency);
+  const apMinor = toMinor(bal.ap, baseCurrency);
+  const invMinor = toMinor(bal.inv, baseCurrency) + toMinor(bal.custodyGoods, baseCurrency);
+  const fixedAssetsMinor = toMinor(bal.fixedAssets, baseCurrency);
+  const capitalMinor = toMinor(bal.capital, baseCurrency);
+  const retainedMinor = toMinor(bal.retained, baseCurrency);
+  const cashMinor = toMinor(bal.cash, baseCurrency);
+  const custodyCashMinor = toMinor(bal.custodyCash, baseCurrency);
+  const bankMinor = toMinor(bal.bank, baseCurrency);
 
-  const operatingCashFlow = r2(netIncome + depreciation - bal.ar + bal.ap - (bal.inv + bal.custodyGoods));
-  const investingCashFlow = r2(-bal.fixedAssets);
-  const financingCashFlow = r2(bal.capital + bal.retained);
-  const netCashFlow = r2(operatingCashFlow + investingCashFlow + financingCashFlow);
-  const cashAtEnd = r2(bal.cash + bal.custodyCash + bal.bank);
+  const operatingMinor = netIncomeMinor + depreciationMinor - arMinor + apMinor - invMinor;
+  const investingMinor = -fixedAssetsMinor;
+  const financingMinor = capitalMinor + retainedMinor;
+  const netCashFlowMinor = operatingMinor + investingMinor + financingMinor;
+  const cashAtEndMinor = cashMinor + custodyCashMinor + bankMinor;
 
   return {
     operatingActivities: {
-      netIncome,
-      depreciation,
-      arChange: -bal.ar,
+      netIncome: inc.profit,
+      depreciation: fromMinor(depreciationMinor, baseCurrency),
+      arChange: fromMinor(-arMinor, baseCurrency),
       apChange: bal.ap,
-      inventoryChange: -(bal.inv + bal.custodyGoods),
-      netOperating: operatingCashFlow,
+      inventoryChange: fromMinor(-invMinor, baseCurrency),
+      netOperating: fromMinor(operatingMinor, baseCurrency),
     },
     investingActivities: {
-      capex: -bal.fixedAssets,
-      netInvesting: investingCashFlow,
+      capex: fromMinor(-fixedAssetsMinor, baseCurrency),
+      netInvesting: fromMinor(investingMinor, baseCurrency),
     },
     financingActivities: {
       capital: bal.capital,
       retained: bal.retained,
-      netFinancing: financingCashFlow,
+      netFinancing: fromMinor(financingMinor, baseCurrency),
     },
-    netCashFlow,
-    cashAtEnd,
+    netCashFlow: fromMinor(netCashFlowMinor, baseCurrency),
+    cashAtEnd: fromMinor(cashAtEndMinor, baseCurrency),
   };
 }
 
 export function getAgingBuckets(tenantId: string, type: 'receivable' | 'payable' = 'receivable') {
+  const baseCurrency = getTenantCurrency(tenantId);
   const kind = type === 'receivable' ? 'sale' : 'purchase';
   const now = new Date();
 
   const docs = db.prepare(`
-    SELECT d.id, d.code, d.date, d.due_date, d.party_id, d.total, d.paid, d.remaining, p.name as party_name, p.phone as party_phone
+    SELECT d.id, d.code, d.date, d.due_date, d.party_id, d.currency, d.exchange_rate, d.total, d.paid, d.remaining, p.name as party_name, p.phone as party_phone
     FROM docs d
     LEFT JOIN parties p ON p.id = d.party_id
     WHERE d.tenant_id = ? AND d.kind = ? AND d.status = 'posted' AND d.remaining > 0
@@ -1978,6 +2273,8 @@ export function getAgingBuckets(tenantId: string, type: 'receivable' | 'payable'
     date: string;
     due_date: string | null;
     party_id: string;
+    currency: string | null;
+    exchange_rate: number | null;
     total: number;
     paid: number;
     remaining: number;
@@ -1985,7 +2282,7 @@ export function getAgingBuckets(tenantId: string, type: 'receivable' | 'payable'
     party_phone: string | null;
   }>;
 
-  const buckets = {
+  const bucketsMinor = {
     current: 0,
     d31_60: 0,
     d61_90: 0,
@@ -1993,16 +2290,18 @@ export function getAgingBuckets(tenantId: string, type: 'receivable' | 'payable'
     total: 0,
   };
 
-  const byParty: Record<string, { partyId: string; partyName: string; current: number; d31_60: number; d61_90: number; d90_plus: number; total: number }> = {};
+  const byPartyMinor: Record<string, { partyId: string; partyName: string; current: number; d31_60: number; d61_90: number; d90_plus: number; total: number }> = {};
 
   for (const d of docs) {
     const refDate = d.due_date && d.due_date.trim() ? new Date(d.due_date) : new Date(d.date);
     const diffDays = Math.max(0, Math.floor((now.getTime() - refDate.getTime()) / (1000 * 60 * 60 * 24)));
-    const rem = r2(d.remaining);
+    const docCurr = d.currency || baseCurrency;
+    const fx = Number(d.exchange_rate || 1) || 1;
+    const remMinor = convertMinorForeignToBase(Math.round(Number(d.remaining || 0)), fx, docCurr, baseCurrency);
 
     const partyKey = d.party_id || 'unknown';
-    if (!byParty[partyKey]) {
-      byParty[partyKey] = {
+    if (!byPartyMinor[partyKey]) {
+      byPartyMinor[partyKey] = {
         partyId: partyKey,
         partyName: d.party_name || 'غير محدد',
         current: 0,
@@ -2014,79 +2313,103 @@ export function getAgingBuckets(tenantId: string, type: 'receivable' | 'payable'
     }
 
     if (diffDays <= 30) {
-      buckets.current = r2(buckets.current + rem);
-      byParty[partyKey].current = r2(byParty[partyKey].current + rem);
+      bucketsMinor.current += remMinor;
+      byPartyMinor[partyKey].current += remMinor;
     } else if (diffDays <= 60) {
-      buckets.d31_60 = r2(buckets.d31_60 + rem);
-      byParty[partyKey].d31_60 = r2(byParty[partyKey].d31_60 + rem);
+      bucketsMinor.d31_60 += remMinor;
+      byPartyMinor[partyKey].d31_60 += remMinor;
     } else if (diffDays <= 90) {
-      buckets.d61_90 = r2(buckets.d61_90 + rem);
-      byParty[partyKey].d61_90 = r2(byParty[partyKey].d61_90 + rem);
+      bucketsMinor.d61_90 += remMinor;
+      byPartyMinor[partyKey].d61_90 += remMinor;
     } else {
-      buckets.d90_plus = r2(buckets.d90_plus + rem);
-      byParty[partyKey].d90_plus = r2(byParty[partyKey].d90_plus + rem);
+      bucketsMinor.d90_plus += remMinor;
+      byPartyMinor[partyKey].d90_plus += remMinor;
     }
-    buckets.total = r2(buckets.total + rem);
-    byParty[partyKey].total = r2(byParty[partyKey].total + rem);
+    bucketsMinor.total += remMinor;
+    byPartyMinor[partyKey].total += remMinor;
   }
 
   return {
     type,
-    buckets,
-    parties: Object.values(byParty).sort((a, b) => b.total - a.total),
+    buckets: {
+      current: fromMinor(bucketsMinor.current, baseCurrency),
+      d31_60: fromMinor(bucketsMinor.d31_60, baseCurrency),
+      d61_90: fromMinor(bucketsMinor.d61_90, baseCurrency),
+      d90_plus: fromMinor(bucketsMinor.d90_plus, baseCurrency),
+      total: fromMinor(bucketsMinor.total, baseCurrency),
+    },
+    parties: Object.values(byPartyMinor)
+      .map((p) => ({
+        partyId: p.partyId,
+        partyName: p.partyName,
+        current: fromMinor(p.current, baseCurrency),
+        d31_60: fromMinor(p.d31_60, baseCurrency),
+        d61_90: fromMinor(p.d61_90, baseCurrency),
+        d90_plus: fromMinor(p.d90_plus, baseCurrency),
+        total: fromMinor(p.total, baseCurrency),
+      }))
+      .sort((a, b) => b.total - a.total),
     docsCount: docs.length,
   };
 }
 
 // Fixed Custody Summary separating the 4 non-mixable balances accurately
 export function getCustodySummary(tenantId: string, repId: string) {
-  const cash = getAccountBalance(tenantId, '1005', undefined, repId);
+  const baseCurrency = getTenantCurrency(tenantId);
+  const cashMinor = getAccountBalanceMinor(tenantId, '1005', undefined, repId);
   const goodsMove = db.prepare('SELECT COALESCE(SUM(value),0) as v FROM moves WHERE tenant_id = ? AND loc = ?').get(tenantId, `cust:${repId}`) as {
     v: number;
   };
-  const docs = db.prepare("SELECT kind, party_id, paid, remaining, total, source FROM docs WHERE tenant_id = ? AND rep_id = ? AND status = 'posted'").all(
+  const goodsMoveMinor = Math.round(Number(goodsMove.v || 0));
+  const docs = db.prepare("SELECT kind, party_id, paid, remaining, total, source, currency, exchange_rate FROM docs WHERE tenant_id = ? AND rep_id = ? AND status = 'posted'").all(
     tenantId,
     repId,
-  ) as Array<{ kind: string; party_id: string | null; paid: number; remaining: number; total: number; source: string | null }>;
+  ) as Array<{ kind: string; party_id: string | null; paid: number; remaining: number; total: number; source: string | null; currency: string | null; exchange_rate: number | null }>;
 
-  let invoiceCashPaid = 0;
-  let repSalesCredit = 0;
-  let repReceipts = 0;
-  let repReturnsCredit = 0;
-  let expenses = 0;
-  let deliveries = 0;
-  let reinforcements = 0;
+  let invoiceCashPaidMinor = 0;
+  let repSalesCreditMinor = 0;
+  let repReceiptsMinor = 0;
+  let repReturnsCreditMinor = 0;
+  let expensesMinor = 0;
+  let deliveriesMinor = 0;
+  let reinforcementsMinor = 0;
 
   for (const d of docs) {
+    const docCurr = d.currency || baseCurrency;
+    const fx = Number(d.exchange_rate || 1) || 1;
+    const paidBaseMinor = convertMinorForeignToBase(Math.round(Number(d.paid || 0)), fx, docCurr, baseCurrency);
+    const remBaseMinor = convertMinorForeignToBase(Math.round(Number(d.remaining || 0)), fx, docCurr, baseCurrency);
+    const totalBaseMinor = convertMinorForeignToBase(Math.round(Number(d.total || 0)), fx, docCurr, baseCurrency);
+
     if (d.kind === 'sale' || d.kind === 'pos') {
-      invoiceCashPaid += d.paid || 0;
-      repSalesCredit += d.remaining || 0;
+      invoiceCashPaidMinor += paidBaseMinor;
+      repSalesCreditMinor += remBaseMinor;
     } else if ((d.kind === 'receipt' && d.party_id) || d.kind === 'installment_payment') {
-      repReceipts += d.total || 0;
+      repReceiptsMinor += totalBaseMinor;
     } else if (d.kind === 'sale_return') {
-      repReturnsCredit += d.remaining || 0;
+      repReturnsCreditMinor += remBaseMinor;
     } else if (d.kind === 'expense' && d.source === 'custody') {
-      expenses += d.total || 0;
+      expensesMinor += totalBaseMinor;
     } else if (d.kind === 'custody_deliver') {
-      deliveries += d.total || 0;
+      deliveriesMinor += totalBaseMinor;
     } else if (d.kind === 'custody_reinforce') {
-      reinforcements += d.total || 0;
+      reinforcementsMinor += totalBaseMinor;
     }
   }
 
-  const netReceivables = r2(Math.max(0, repSalesCredit - repReceipts - repReturnsCredit));
-  const owedToRep = r2(-getAccountBalance(tenantId, '2150', repId, repId));
+  const netReceivablesMinor = Math.max(0, repSalesCreditMinor - repReceiptsMinor - repReturnsCreditMinor);
+  const owedToRepMinor = -getAccountBalanceMinor(tenantId, '2150', repId, repId);
 
   return {
     repId,
-    cash: r2(cash),
-    goods: r2(goodsMove.v),
-    ar: netReceivables,
-    reinforcements: r2(reinforcements),
-    collectedTotal: r2(invoiceCashPaid + repReceipts),
-    expenses: r2(expenses),
-    deliveries: r2(deliveries),
-    owedToRep,
+    cash: fromMinor(cashMinor, baseCurrency),
+    goods: fromMinor(goodsMoveMinor, baseCurrency),
+    ar: fromMinor(netReceivablesMinor, baseCurrency),
+    reinforcements: fromMinor(reinforcementsMinor, baseCurrency),
+    collectedTotal: fromMinor(invoiceCashPaidMinor + repReceiptsMinor, baseCurrency),
+    expenses: fromMinor(expensesMinor, baseCurrency),
+    deliveries: fromMinor(deliveriesMinor, baseCurrency),
+    owedToRep: fromMinor(owedToRepMinor, baseCurrency),
   };
 }
 
@@ -2103,8 +2426,8 @@ export function runAccountingQA(): Array<{ name: string; pass: boolean; detail: 
 
     const itemId = uid();
     db.prepare(
-      'INSERT INTO items (id, tenant_id, name, unit_name, unit_factor, is_service, price, cost, min_stock, active, created_at) VALUES (?, ?, ?, ?, 1, 0, 100, 60, 5, 1, ?)',
-    ).run(itemId, qt, 'صنف اختباري', 'حبة', nowIso());
+      'INSERT INTO items (id, tenant_id, name, unit_name, unit_factor, is_service, price, cost, min_stock, active, created_at) VALUES (?, ?, ?, ?, 1, 0, ?, ?, 5, 1, ?)',
+    ).run(itemId, qt, 'صنف اختباري', 'حبة', toMinor(100, 'SAR'), toMinor(60, 'SAR'), nowIso());
 
     const custId = uid();
     db.prepare('INSERT INTO parties (id, tenant_id, type, name, credit_limit, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
@@ -2112,7 +2435,7 @@ export function runAccountingQA(): Array<{ name: string; pass: boolean; detail: 
       qt,
       'customer',
       'عميل اختباري',
-      5000,
+      toMinor(5000, 'SAR'),
       nowIso(),
     );
 
@@ -2299,12 +2622,12 @@ export function runAccountingQA(): Array<{ name: string; pass: boolean; detail: 
       period_key: repBounds.periodKey,
       start_date: repBounds.startDate,
       end_date: repBounds.endDate,
-      target_value: 300,
+      target_value: toMinor(300, 'SAR'),
       commission_rate: 2.5,
       return_policy: 'net_ex_tax' as const,
       notes: '',
     };
-    const collTargetRow = { ...salesTargetRow, id: `${qt}:t-coll`, metric_type: 'collection_amount' as const, target_value: 500 };
+    const collTargetRow = { ...salesTargetRow, id: `${qt}:t-coll`, metric_type: 'collection_amount' as const, target_value: toMinor(500, 'SAR') };
     const evSales = evaluateTargetRecord(qt, salesTargetRow, qaSettings, tiers);
     const evColl = evaluateTargetRecord(qt, collTargetRow, qaSettings, tiers);
     assertTest('20. فصل هدف المبيعات (400 صافي دون ضريبة) عن التحصيل (200) واستبعاد المسودة', evSales.achievedValue === 400 && evColl.achievedValue === 200);
@@ -2323,10 +2646,10 @@ export function runAccountingQA(): Array<{ name: string; pass: boolean; detail: 
     // 17. Target revision audit log
     const tgtId = uid();
     db.prepare('INSERT INTO sales_targets (id, tenant_id, scope_type, rep_id, period_type, metric_type, period_key, start_date, end_date, target_value, commission_rate, return_policy, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
-      tgtId, qt, 'rep', repId, 'monthly', 'sales_amount', repBounds.periodKey, repBounds.startDate, repBounds.endDate, 1000, 2.5, 'net_ex_tax', 'active', nowIso(), nowIso(),
+      tgtId, qt, 'rep', repId, 'monthly', 'sales_amount', repBounds.periodKey, repBounds.startDate, repBounds.endDate, toMinor(1000, 'SAR'), 2.5, 'net_ex_tax', 'active', nowIso(), nowIso(),
     );
     db.prepare('INSERT INTO target_revisions (id, tenant_id, target_id, old_value, new_value, old_commission_rate, new_commission_rate, reason, changed_by, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
-      uid(), qt, tgtId, 1000, 1500, 2.5, 3.0, 'رفع هدف الموسم', 'QA Runner', nowIso(),
+      uid(), qt, tgtId, toMinor(1000, 'SAR'), toMinor(1500, 'SAR'), 2.5, 3.0, 'رفع هدف الموسم', 'QA Runner', nowIso(),
     );
     const revRow = db.prepare('SELECT reason FROM target_revisions WHERE target_id = ?').get(tgtId) as { reason: string } | undefined;
     assertTest('23. توثيق تعديل الهدف والسبب في سجل التعديلات', revRow?.reason === 'رفع هدف الموسم');
@@ -2431,9 +2754,10 @@ export function runAccountingQA(): Array<{ name: string; pass: boolean; detail: 
     });
     const cashAfterPurRet = getAccountBalance(qt, '1000');
     const apAfterPurRet = r2(-getAccountBalance(qt, '2000', supId));
-    const whMovesSum = (
+    const whMovesSumRaw = (
       db.prepare("SELECT COALESCE(SUM(value), 0) as v FROM moves WHERE tenant_id = ? AND loc LIKE 'wh:%'").get(qt) as { v: number }
     ).v;
+    const whMovesSum = fromMinor(whMovesSumRaw, 'SAR');
     const invGlBal = getAccountBalance(qt, '1200');
     assertTest(
       '30. مرتجع المشتريات النقدي والآجل ومطابقة المخزون (1200) مع حركات المخازن',

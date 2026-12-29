@@ -50,12 +50,13 @@ import {
 import { apiFetch } from '../lib/api';
 import type { AppCtx, DocRow, ItemRow, PartyRow } from '../lib/appTypes';
 import { openDocShare } from '../lib/docShareBus';
-import { exportInvoicePDF, exportReportTablePDF, exportRowsXLSX, printInvoiceHtml } from '../lib/exportPdfExcel';
+import { exportInvoicePDF, exportReportTablePDF, exportRowsXLSX, printBarcodeLabelHtml, printInvoiceHtml, shareBarcodeLabelPDF } from '../lib/exportPdfExcel';
 import { formatDateAr, formatMoney, formatNum, getLocalDateOffset, getLocalToday, labelKind } from '../lib/i18n';
 import { getCustomersHubConfig } from '../lib/customersHub';
 import { getInventoryHubConfig } from '../lib/inventoryHub';
 import { canOpenScreen, getScreenDisplayName, useDraftState } from '../lib/navContext';
 import { buildDebtReminderWhatsAppText, buildInvoiceWhatsAppText, buildStatementWhatsAppText } from '../lib/whatsapp';
+import { encodeStandardBarcode } from '../shared/barcode';
 import { generateZatcaTlv } from '../shared/zatca';
 import { BarcodeScannerSheet } from './BarcodeScannerSheet';
 import {
@@ -5376,12 +5377,44 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
         )
       : null;
     const labelItem = matchedItem || ctx.items.find((i) => i.id === labelItemId) || ctx.items[0];
-    const barcodeCode = labelItem?.barcode || labelItem?.sku || '628000000000';
-    // Deterministic crisp barcode bar pattern from ASCII codes
-    const barWidths = Array.from(barcodeCode).flatMap((ch, idx) => {
-      const code = ch.charCodeAt(0) + idx;
-      return [(code % 3) + 1, ((code >> 1) % 2) + 1, ((code >> 2) % 3) + 1, 1];
-    });
+    const barcodeCode = (labelItem?.barcode || labelItem?.sku || '').trim();
+    const encodedBarcode = encodeStandardBarcode(barcodeCode);
+    const labelPriceText = labelItem ? formatMoney(labelItem.price, curr, ctx.lang) : '';
+
+    const handlePrintLabel = async () => {
+      if (!labelItem || !encodedBarcode.ok) {
+        ctx.notify(encodedBarcode.ok ? 'اختر صنفاً أولاً.' : encodedBarcode.error, 'warn');
+        return;
+      }
+      const ok = await printBarcodeLabelHtml({
+        orgName: ctx.settings.name || '',
+        itemName: labelItem.name,
+        code: encodedBarcode.value,
+        priceText: labelPriceText,
+      });
+      if (!ok) {
+        ctx.notify('تعذر فتح نافذة الطباعة. استخدم خيار مشاركة PDF.', 'warn');
+      }
+    };
+
+    const handleShareLabelPdf = async () => {
+      if (!labelItem || !encodedBarcode.ok) {
+        ctx.notify(encodedBarcode.ok ? 'اختر صنفاً أولاً.' : encodedBarcode.error, 'warn');
+        return;
+      }
+      try {
+        const res = await shareBarcodeLabelPDF({
+          orgName: ctx.settings.name || '',
+          itemName: labelItem.name,
+          code: encodedBarcode.value,
+          priceText: labelPriceText,
+        });
+        if (res === 'shared') ctx.notify('تمت مشاركة ملصق الباركود (PDF).', 'ok');
+        else if (res === 'downloaded') ctx.notify('تم حفظ ملصق الباركود (PDF).', 'ok');
+      } catch (err) {
+        ctx.notify(err instanceof Error ? err.message : 'تعذر تصدير ملصق الباركود.', 'err');
+      }
+    };
 
     return (
       <div className="space-y-3">
@@ -5394,7 +5427,14 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
                 <Camera className="w-4 h-4" />
                 <span>مسح بالكاميرا</span>
               </button>
-              <PrintButton />
+              <button type="button" onClick={() => void handlePrintLabel()} className={btnSecondary} disabled={!labelItem || !encodedBarcode.ok}>
+                <Printer className="w-4 h-4" />
+                <span>طباعة الملصق</span>
+              </button>
+              <button type="button" onClick={() => void handleShareLabelPdf()} className={btnSecondary} disabled={!labelItem || !encodedBarcode.ok}>
+                <Share2 className="w-4 h-4" />
+                <span>PDF / مشاركة</span>
+              </button>
             </div>
           }
         />
@@ -5460,22 +5500,40 @@ export function PartiesInventoryViews({ ctx }: { ctx: AppCtx }) {
           <div className={`${cardCls} p-4 flex flex-col items-center justify-center text-center space-y-2.5`}>
             <div className="text-[12.5px] font-semibold text-[var(--text-muted)] no-print">معاينة ملصق الباركود الحراري</div>
             {labelItem ? (
-              <div className="bg-[var(--paper-bg)] text-[var(--paper-ink)] rounded-[var(--r-tile)] p-4 border border-[var(--paper-border)] w-full max-w-[280px] space-y-1.5 shadow-[var(--shadow-sm)]">
-                <div className="text-[12px] font-bold text-[var(--paper-muted)]">{ctx.settings.name}</div>
-                <div className="font-bold text-[15px]">{labelItem.name}</div>
-                <svg viewBox={`0 0 ${barWidths.reduce((a, b) => a + b, 0) + 12} 46`} className="w-full h-11 mx-auto" role="img" aria-label={barcodeCode}>
-                  {(() => {
-                    let x = 6;
-                    return barWidths.map((w, i) => {
-                      const el = i % 2 === 0 ? <rect key={i} x={x} y={2} width={w} height={42} fill="var(--paper-ink)" /> : null;
-                      x += w;
-                      return el;
-                    });
-                  })()}
-                </svg>
-                <div className="tabular-nums text-[12px] tracking-widest font-bold">{barcodeCode}</div>
-                <div className="tabular-nums font-extrabold text-[15.5px] text-[var(--primary)] pt-1 border-t border-[var(--paper-border)]">
-                  {formatMoney(labelItem.price, curr, ctx.lang)}
+              <div className="bg-white text-black rounded-[var(--r-tile)] p-4 border border-neutral-300 w-full max-w-[300px] space-y-1.5 shadow-[var(--shadow-sm)]">
+                <div className="text-[12px] font-bold text-neutral-600">{ctx.settings.name}</div>
+                <div className="font-bold text-[15px] text-black">{labelItem.name}</div>
+                {encodedBarcode.ok ? (
+                  <>
+                    <svg
+                      viewBox={`0 0 ${encodedBarcode.totalModules} 52`}
+                      className="w-full h-14 mx-auto bg-white"
+                      shapeRendering="crispEdges"
+                      role="img"
+                      aria-label={`${encodedBarcode.format} ${encodedBarcode.value}`}
+                    >
+                      <rect x={0} y={0} width={encodedBarcode.totalModules} height={52} fill="#ffffff" />
+                      {(() => {
+                        let x = encodedBarcode.quietZone;
+                        return encodedBarcode.runs.map((run, i) => {
+                          const el = run.isBar ? (
+                            <rect key={i} x={x} y={2} width={run.width} height={48} fill="#000000" />
+                          ) : null;
+                          x += run.width;
+                          return el;
+                        });
+                      })()}
+                    </svg>
+                    <div className="tabular-nums text-[12.5px] tracking-widest font-bold text-black">{encodedBarcode.value}</div>
+                    <div className="text-[10.5px] font-semibold text-neutral-500">النوع القياسي: {encodedBarcode.format}</div>
+                  </>
+                ) : (
+                  <div className="p-2.5 rounded-[var(--r-sm)] border border-red-300 bg-red-50 text-red-700 text-[12px] font-semibold">
+                    {encodedBarcode.error}
+                  </div>
+                )}
+                <div className="tabular-nums font-extrabold text-[15.5px] text-black pt-1 border-t border-neutral-300">
+                  {labelPriceText}
                 </div>
               </div>
             ) : (

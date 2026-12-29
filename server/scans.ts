@@ -1,4 +1,4 @@
-import { canPerm, db, nowIso, r2, todayIso, uid, writeAudit } from './db.js';
+import { canPerm, db, getTenantCurrency, nowIso, todayIso, uid, writeAudit } from './db.js';
 import {
   branchFilterSql,
   canAccessBranchRow,
@@ -7,6 +7,7 @@ import {
   isMainBranchUser,
   resolveTargetBranchId,
 } from './authPolicy.js';
+import { fromMinor, roundMoneyMajor, toMinor } from './money.js';
 import type { UserSession } from '../src/shared/types.js';
 
 const ALLOWED_CATEGORIES = new Set(['sale', 'purchase', 'expense', 'inventory', 'archive']);
@@ -132,11 +133,13 @@ export function findDuplicateCandidates(u: UserSession, input: DuplicateCheckInp
   const requestedKinds = allKinds.includes(rawKind) ? [rawKind] : allKinds;
   const allowedDocKinds = requestedKinds.filter((k) => canViewDocKind(u, k));
 
+  const baseCurrency = getTenantCurrency(u.tenantId);
+
   if (allowedDocKinds.length > 0) {
     const bf = branchFilterSql('d.branch_id', u);
     const kindPlaceholders = allowedDocKinds.map(() => '?').join(', ');
     let baseSql = `
-      SELECT d.id, d.kind, d.code, d.date, d.supplier_invoice_no, d.party_id,
+      SELECT d.id, d.kind, d.code, d.date, d.supplier_invoice_no, d.party_id, d.currency,
              COALESCE(p.name, '') AS party_name,
              COALESCE(d.total, d.base_total, 0) AS doc_total
       FROM docs d
@@ -173,6 +176,7 @@ export function findDuplicateCandidates(u: UserSession, input: DuplicateCheckInp
         const storedInv = String(r.supplier_invoice_no || '').trim();
         const storedCode = String(r.code || '').trim();
         const rowParty = String(r.party_name || '').trim();
+        const rowCurr = String(r.currency || baseCurrency);
         const matchedRef = storedInv && normalizeInvoiceNo(storedInv) === invNo ? storedInv : storedCode;
         pushMatch({
           source: 'doc',
@@ -181,7 +185,7 @@ export function findDuplicateCandidates(u: UserSession, input: DuplicateCheckInp
           invoiceNumber: storedInv,
           partyName: rowParty,
           date: String(r.date || ''),
-          total: r2(Number(r.doc_total || 0)),
+          total: fromMinor(Math.round(Number(r.doc_total || 0)), rowCurr),
           confidence: 'high',
           reason: `تطابق رقم الفاتورة (${matchedRef}) مع مستند مسجل`,
         });
@@ -189,18 +193,26 @@ export function findDuplicateCandidates(u: UserSession, input: DuplicateCheckInp
     }
 
     if (docDate && hasValidTotal) {
-      const amtRows = db
+      const amtRowsRaw = db
         .prepare(
           `${baseSql}
            AND d.date = ?
-           AND ABS(COALESCE(d.total, d.base_total, 0) - ?) <= 0.05
            ORDER BY d.date DESC
-           LIMIT 5`,
+           LIMIT 50`,
         )
-        .all(...baseParams, docDate, r2(totalNum)) as Array<Record<string, unknown>>;
+        .all(...baseParams, docDate) as Array<Record<string, unknown>>;
+
+      const amtRows = amtRowsRaw
+        .filter((r) => {
+          const rowCurr = String(r.currency || baseCurrency);
+          const rowMajor = fromMinor(Math.round(Number(r.doc_total || 0)), rowCurr);
+          return Math.abs(rowMajor - totalNum) <= 0.05;
+        })
+        .slice(0, 5);
 
       for (const r of amtRows) {
         const rowParty = String(r.party_name || '').trim();
+        const rowCurr = String(r.currency || baseCurrency);
         const sameParty =
           Boolean(partyNameNorm && rowParty && normalizePartyName(rowParty) === partyNameNorm) ||
           Boolean(input.partyId && r.party_id && String(r.party_id) === String(input.partyId));
@@ -211,7 +223,7 @@ export function findDuplicateCandidates(u: UserSession, input: DuplicateCheckInp
           invoiceNumber: String(r.supplier_invoice_no || ''),
           partyName: rowParty,
           date: String(r.date || ''),
-          total: r2(Number(r.doc_total || 0)),
+          total: fromMinor(Math.round(Number(r.doc_total || 0)), rowCurr),
           confidence: sameParty ? 'high' : 'medium',
           reason: sameParty
             ? 'نفس التاريخ والمبلغ والجهة لمستند مسجل'
@@ -224,7 +236,7 @@ export function findDuplicateCandidates(u: UserSession, input: DuplicateCheckInp
   // 2) Check `scanned_docs` respecting tenant, branch filter, and category/creator permission
   const sbf = scansBranchFilter(u);
   let scanSql = `
-    SELECT id, category, created_by, title, doc_code, vendor_or_party, invoice_number, doc_date, total
+    SELECT id, category, created_by, title, doc_code, vendor_or_party, invoice_number, doc_date, total, currency
     FROM scanned_docs
     WHERE tenant_id = ?
       ${sbf.clause}
@@ -248,6 +260,7 @@ export function findDuplicateCandidates(u: UserSession, input: DuplicateCheckInp
     for (const r of scanInvRows) {
       if (!canAccessScanCategory(r.category, r.created_by, u)) continue;
       const storedInv = String(r.invoice_number || '').trim();
+      const scanCurr = String(r.currency || baseCurrency);
       pushMatch({
         source: 'scan',
         id: String(r.id),
@@ -255,7 +268,7 @@ export function findDuplicateCandidates(u: UserSession, input: DuplicateCheckInp
         invoiceNumber: storedInv,
         partyName: String(r.vendor_or_party || '').trim(),
         date: String(r.doc_date || ''),
-        total: r2(Number(r.total || 0)),
+        total: fromMinor(Math.round(Number(r.total || 0)), scanCurr),
         confidence: 'high',
         reason: `تطابق رقم الفاتورة (${storedInv}) مع ملف في أرشيف السكان`,
       });
@@ -263,19 +276,27 @@ export function findDuplicateCandidates(u: UserSession, input: DuplicateCheckInp
   }
 
   if (docDate && hasValidTotal) {
-    const scanAmtRows = db
+    const scanAmtRowsRaw = db
       .prepare(
         `${scanSql}
          AND doc_date = ?
-         AND ABS(COALESCE(total, 0) - ?) <= 0.05
          ORDER BY created_at DESC
-         LIMIT 8`,
+         LIMIT 50`,
       )
-      .all(...scanParams, docDate, r2(totalNum)) as Array<Record<string, unknown>>;
+      .all(...scanParams, docDate) as Array<Record<string, unknown>>;
+
+    const scanAmtRows = scanAmtRowsRaw
+      .filter((r) => {
+        const scanCurr = String(r.currency || baseCurrency);
+        const rowMajor = fromMinor(Math.round(Number(r.total || 0)), scanCurr);
+        return Math.abs(rowMajor - totalNum) <= 0.05;
+      })
+      .slice(0, 8);
 
     for (const r of scanAmtRows) {
       if (!canAccessScanCategory(r.category, r.created_by, u)) continue;
       const rowParty = String(r.vendor_or_party || '').trim();
+      const scanCurr = String(r.currency || baseCurrency);
       const sameParty = Boolean(partyNameNorm && rowParty && normalizePartyName(rowParty) === partyNameNorm);
       pushMatch({
         source: 'scan',
@@ -284,7 +305,7 @@ export function findDuplicateCandidates(u: UserSession, input: DuplicateCheckInp
         invoiceNumber: String(r.invoice_number || '').trim(),
         partyName: rowParty,
         date: String(r.doc_date || ''),
-        total: r2(Number(r.total || 0)),
+        total: fromMinor(Math.round(Number(r.total || 0)), scanCurr),
         confidence: sameParty ? 'high' : 'medium',
         reason: sameParty
           ? 'نفس التاريخ والمبلغ والجهة لملف في أرشيف السكان'
@@ -348,28 +369,32 @@ export function listScannedDocs(u: UserSession, category?: string) {
           )
           .all(u.tenantId, ...bf.params);
 
+  const baseCurrency = getTenantCurrency(u.tenantId);
   return (rows as Array<Record<string, unknown>>)
     .filter((r) => canAccessScanCategory(r.category, r.created_by, u))
-    .map((r) => ({
-      id: r.id,
-      branchId: r.branch_id,
-      createdBy: r.created_by,
-      createdByName: r.created_by_name,
-      title: r.title,
-      category: r.category,
-      docId: r.doc_id || null,
-      docCode: r.doc_code || null,
-      vendorOrParty: r.vendor_or_party || '',
-      invoiceNumber: r.invoice_number || '',
-      docDate: r.doc_date,
-      subtotal: Number(r.subtotal || 0),
-      taxAmount: Number(r.tax_amount || 0),
-      total: Number(r.total || 0),
-      currency: r.currency || 'SAR',
-      mimeType: r.mime_type || 'image/jpeg',
-      extracted: safeParseJson(r.extracted_json),
-      createdAt: r.created_at,
-    }));
+    .map((r) => {
+      const scanCurr = String(r.currency || baseCurrency);
+      return {
+        id: r.id,
+        branchId: r.branch_id,
+        createdBy: r.created_by,
+        createdByName: r.created_by_name,
+        title: r.title,
+        category: r.category,
+        docId: r.doc_id || null,
+        docCode: r.doc_code || null,
+        vendorOrParty: r.vendor_or_party || '',
+        invoiceNumber: r.invoice_number || '',
+        docDate: r.doc_date,
+        subtotal: fromMinor(Math.round(Number(r.subtotal || 0)), scanCurr),
+        taxAmount: fromMinor(Math.round(Number(r.tax_amount || 0)), scanCurr),
+        total: fromMinor(Math.round(Number(r.total || 0)), scanCurr),
+        currency: scanCurr,
+        mimeType: r.mime_type || 'image/jpeg',
+        extracted: safeParseJson(r.extracted_json),
+        createdAt: r.created_at,
+      };
+    });
 }
 
 function safeParseJson(raw: unknown): Record<string, unknown> {
@@ -401,6 +426,7 @@ export function getScannedDocById(u: UserSession, id: string) {
     err.status = 403;
     throw err;
   }
+  const scanCurr = String(row.currency || getTenantCurrency(u.tenantId));
   return {
     id: row.id,
     branchId: row.branch_id,
@@ -413,10 +439,10 @@ export function getScannedDocById(u: UserSession, id: string) {
     vendorOrParty: row.vendor_or_party || '',
     invoiceNumber: row.invoice_number || '',
     docDate: row.doc_date,
-    subtotal: Number(row.subtotal || 0),
-    taxAmount: Number(row.tax_amount || 0),
-    total: Number(row.total || 0),
-    currency: row.currency || 'SAR',
+    subtotal: fromMinor(Math.round(Number(row.subtotal || 0)), scanCurr),
+    taxAmount: fromMinor(Math.round(Number(row.tax_amount || 0)), scanCurr),
+    total: fromMinor(Math.round(Number(row.total || 0)), scanCurr),
+    currency: scanCurr,
     mimeType: row.mime_type || 'image/jpeg',
     fileBase64: String(row.file_base64 || ''),
     extracted: safeParseJson(row.extracted_json),
@@ -434,10 +460,10 @@ export function createScannedDoc(u: UserSession, rawBody: unknown) {
   const vendorOrParty = String(b.vendorOrParty || '').trim().slice(0, 120);
   const invoiceNumber = String(b.invoiceNumber || '').trim().slice(0, 60);
   const docDate = sanitizeIsoDate(b.docDate);
-  const subtotal = r2(Math.max(0, Number(b.subtotal || 0) || 0));
-  const taxAmount = r2(Math.max(0, Number(b.taxAmount || 0) || 0));
-  const total = r2(Math.max(0, Number(b.total || 0) || 0));
-  const currency = String(b.currency || 'SAR').trim().slice(0, 10) || 'SAR';
+  const currency = String(b.currency || getTenantCurrency(u.tenantId)).trim().slice(0, 10) || 'SAR';
+  const subtotal = roundMoneyMajor(Math.max(0, Number(b.subtotal || 0) || 0), currency);
+  const taxAmount = roundMoneyMajor(Math.max(0, Number(b.taxAmount || 0) || 0), currency);
+  const total = roundMoneyMajor(Math.max(0, Number(b.total || 0) || 0), currency);
   const requestedDocId = b.docId ? String(b.docId).trim().slice(0, 80) : null;
   let docId: string | null = null;
   let docCode: string | null = b.docCode ? String(b.docCode).trim().slice(0, 60) : null;
@@ -488,9 +514,9 @@ export function createScannedDoc(u: UserSession, rawBody: unknown) {
     vendorOrParty,
     invoiceNumber,
     docDate,
-    subtotal,
-    taxAmount,
-    total,
+    toMinor(subtotal, currency),
+    toMinor(taxAmount, currency),
+    toMinor(total, currency),
     currency,
     mimeType,
     data,

@@ -1,5 +1,6 @@
 import { CURRENCIES } from '../shared/catalog';
 
+import { saveTextToDevice } from './nativeFiles';
 export type Lang = 'ar' | 'en';
 export type DateFormatPref = 'YYYY/MM/DD' | 'DD/MM/YYYY' | 'YYYY-MM-DD';
 export type TimeFormatPref = '24h' | '12h';
@@ -177,15 +178,10 @@ export function labelPayMethod(method?: string | null): string {
 }
 
 export function downloadFile(filename: string, content: string, mime = 'text/plain;charset=utf-8'): void {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  void saveTextToDevice(filename, content, mime, {
+    title: filename,
+    shareAfter: true,
+  });
 }
 
 export function exportRowsCSV(filename: string, headers: string[], rows: Array<Array<string | number | null | undefined>>): void {

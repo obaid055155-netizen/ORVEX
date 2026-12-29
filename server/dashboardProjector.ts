@@ -16,6 +16,7 @@ import {
   isFieldRepUser,
 } from './authPolicy.js';
 import { canPerm, db, nowIso, r2, todayIso } from './db.js';
+import { convertMinorForeignToBase, fromMinor, getCurrencyDecimals, roundMoneyMajor, roundQty } from './money.js';
 import { getTenantTargetsBundle } from './targets.js';
 import type {
   DashboardActivityItem,
@@ -65,9 +66,10 @@ function formatCurrencyLabel(currency: string): string {
 }
 
 function formatMoneyVal(n: number, currency: string): string {
-  const v = r2(n);
-  const safe = Math.abs(v) < 0.005 ? 0 : v;
-  return `${new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(safe)} ${formatCurrencyLabel(currency)}`;
+  const dec = getCurrencyDecimals(currency);
+  const v = roundMoneyMajor(n, currency);
+  const safe = Math.abs(v) < Math.pow(10, -dec) / 2 ? 0 : v;
+  return `${new Intl.NumberFormat('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec }).format(safe)} ${formatCurrencyLabel(currency)}`;
 }
 
 export function getDashboardRoleLayout(tenantId: string, roleKey: RoleKey): DashboardRoleLayout {
@@ -274,7 +276,7 @@ export function buildDashboardPayloadForRole(
   docsSql += docsBf.clause;
   docsParams.push(...docsBf.params);
   docsSql += ' ORDER BY date DESC, created_at DESC';
-  const allDocs = db.prepare(docsSql).all(...docsParams) as Array<{
+  const allDocsRaw = db.prepare(docsSql).all(...docsParams) as Array<{
     id: string;
     kind: string;
     code: string;
@@ -295,6 +297,26 @@ export function buildDashboardPayloadForRole(
     memo: string | null;
     created_at: string;
   }>;
+
+  const allDocs = allDocsRaw.map((d) => {
+    const docCurr = d.currency || curr;
+    const fx = Number(d.exchange_rate || 1) || 1;
+    const totalMinor = Math.round(Number(d.total || 0));
+    const baseTotalMinorRaw = Math.round(Number(d.base_total || 0));
+    const baseTotalMinor = baseTotalMinorRaw !== 0 ? baseTotalMinorRaw : convertMinorForeignToBase(totalMinor, fx, docCurr, curr);
+    const paidMinor = Math.round(Number(d.paid || 0));
+    const paidBaseMinor = convertMinorForeignToBase(paidMinor, fx, docCurr, curr);
+    return {
+      ...d,
+      currency: docCurr,
+      total: fromMinor(totalMinor, docCurr),
+      base_total: fromMinor(baseTotalMinor, curr),
+      base_total_minor: baseTotalMinor,
+      paid: fromMinor(paidMinor, docCurr),
+      paid_base_minor: paidBaseMinor,
+      remaining: fromMinor(Math.round(Number(d.remaining || 0)), docCurr),
+    };
+  });
 
   const partyNamesMap = new Map<string, string>();
   const partyBf = branchFilterSql('branch_id', u);
@@ -324,22 +346,20 @@ export function buildDashboardPayloadForRole(
   const voidDocs = allDocs.filter((d) => d.status === 'void');
 
   // Prevent double-counting linked receipts: postDocumentTx increments sale.paid when a linked receipt is posted
-  const linkedReceiptsBySale = new Map<string, number>();
+  const linkedReceiptsBySaleMinor = new Map<string, number>();
   for (const d of allDocs) {
     if (d.status !== 'posted' || d.kind !== 'receipt' || !d.orig_doc_id) continue;
-    linkedReceiptsBySale.set(d.orig_doc_id, r2((linkedReceiptsBySale.get(d.orig_doc_id) || 0) + Number(d.base_total || 0)));
+    linkedReceiptsBySaleMinor.set(d.orig_doc_id, (linkedReceiptsBySaleMinor.get(d.orig_doc_id) || 0) + d.base_total_minor);
   }
-  const atSaleCashTotal = salesDocs.reduce((s, x) => {
-    const fx = Number(x.exchange_rate || 1) || 1;
-    const paidBase = r2(Number(x.paid || 0) / fx);
-    const linkedBase = linkedReceiptsBySale.get(x.id) || 0;
-    return s + Math.max(0, r2(paidBase - linkedBase));
+  const atSaleCashMinor = salesDocs.reduce((s, x) => {
+    const linkedMinor = linkedReceiptsBySaleMinor.get(x.id) || 0;
+    return s + Math.max(0, x.paid_base_minor - linkedMinor);
   }, 0);
 
-  const salesTotal = r2(salesDocs.reduce((s, x) => s + x.base_total, 0));
-  const purchasesTotal = r2(purchaseDocs.reduce((s, x) => s + x.base_total, 0));
-  const collectionsTotal = r2(receiptDocs.reduce((s, x) => s + x.base_total, 0) + atSaleCashTotal);
-  const expensesTotal = r2(expenseDocs.reduce((s, x) => s + x.base_total, 0));
+  const salesTotal = fromMinor(salesDocs.reduce((s, x) => s + x.base_total_minor, 0), curr);
+  const purchasesTotal = fromMinor(purchaseDocs.reduce((s, x) => s + x.base_total_minor, 0), curr);
+  const collectionsTotal = fromMinor(receiptDocs.reduce((s, x) => s + x.base_total_minor, 0) + atSaleCashMinor, curr);
+  const expensesTotal = fromMinor(expenseDocs.reduce((s, x) => s + x.base_total_minor, 0), curr);
 
   const items = db.prepare('SELECT id, name, min_stock, is_service FROM items WHERE tenant_id = ? AND active = 1').all(tId) as Array<{
     id: string;
@@ -366,8 +386,8 @@ export function buildDashboardPayloadForRole(
       const st = getStockOf(tId, it.id, null);
       const dmg = getStockOf(tId, it.id, `${tId}:wh-damaged`);
       const dmgMain = getStockOf(tId, it.id, `damaged:${tId}:wh-main`);
-      inventoryValue = r2(inventoryValue + st.value);
-      damagedQtyTotal = r2(damagedQtyTotal + Math.max(0, dmg.qty) + Math.max(0, dmgMain.qty));
+      inventoryValue = roundMoneyMajor(inventoryValue + st.value, curr);
+      damagedQtyTotal = roundQty(damagedQtyTotal + Math.max(0, dmg.qty) + Math.max(0, dmgMain.qty));
       if (st.qty <= it.min_stock) lowStockCount += 1;
     } else {
       let qtySum = 0;
@@ -375,19 +395,19 @@ export function buildDashboardPayloadForRole(
       let dmgSum = 0;
       for (const whId of scopedWhIds) {
         const st = getStockOf(tId, it.id, `wh:${whId}`);
-        qtySum = r2(qtySum + st.qty);
-        valSum = r2(valSum + st.value);
+        qtySum = roundQty(qtySum + st.qty);
+        valSum = roundMoneyMajor(valSum + st.value, curr);
         const dmg = getStockOf(tId, it.id, `damaged:wh:${whId}`);
         const dmgLegacy = getStockOf(tId, it.id, `damaged:${whId}`);
-        dmgSum = r2(dmgSum + Math.max(0, dmg.qty) + Math.max(0, dmgLegacy.qty));
+        dmgSum = roundQty(dmgSum + Math.max(0, dmg.qty) + Math.max(0, dmgLegacy.qty));
       }
       if (isRep && u.repId) {
         const custSt = getStockOf(tId, it.id, `cust:${u.repId}`);
-        qtySum = r2(qtySum + custSt.qty);
-        valSum = r2(valSum + custSt.value);
+        qtySum = roundQty(qtySum + custSt.qty);
+        valSum = roundMoneyMajor(valSum + custSt.value, curr);
       }
-      inventoryValue = r2(inventoryValue + valSum);
-      damagedQtyTotal = r2(damagedQtyTotal + dmgSum);
+      inventoryValue = roundMoneyMajor(inventoryValue + valSum, curr);
+      damagedQtyTotal = roundQty(damagedQtyTotal + dmgSum);
       if (qtySum <= it.min_stock) lowStockCount += 1;
     }
   }
@@ -639,7 +659,7 @@ export function buildDashboardPayloadForRole(
   });
   const salesChartDays = last7Days.map((dayStr) => ({
     date: dayStr.slice(5),
-    total: r2(salesDocs.filter((x) => x.date === dayStr).reduce((s, x) => s + x.base_total, 0)),
+    total: fromMinor(salesDocs.filter((x) => x.date === dayStr).reduce((s, x) => s + x.base_total_minor, 0), curr),
   }));
 
   let chartConfig: DashboardProjection['chartConfig'] = {
@@ -658,7 +678,7 @@ export function buildDashboardPayloadForRole(
       subtitle: `إجمالي فواتير الشراء المرحلة (${curr})`,
       points: last7Days.map((dayStr) => ({
         label: dayStr.slice(5),
-        value: r2(purchaseDocs.filter((x) => x.date === dayStr).reduce((s, x) => s + x.base_total, 0)),
+        value: fromMinor(purchaseDocs.filter((x) => x.date === dayStr).reduce((s, x) => s + x.base_total_minor, 0), curr),
       })),
     };
   } else if (rk === 'stock') {
@@ -672,7 +692,7 @@ export function buildDashboardPayloadForRole(
       subtitle: 'إجمالي الوحدات المتداولة في المستودعات',
       points: last7Days.map((dayStr) => ({
         label: dayStr.slice(5),
-        value: r2(recentMoves.filter((m) => m.date === dayStr).reduce((s, m) => s + m.q, 0)),
+        value: roundQty(recentMoves.filter((m) => m.date === dayStr).reduce((s, m) => s + m.q, 0)),
       })),
     };
   } else if (rk === 'supervisor') {
@@ -699,7 +719,7 @@ export function buildDashboardPayloadForRole(
       subtitle: `تغطية عمليات البيع والتوريد (${curr})`,
       points: last7Days.map((dayStr) => ({
         label: dayStr.slice(5),
-        value: r2(periodPosted.filter((x) => x.date === dayStr).reduce((s, x) => s + x.base_total, 0)),
+        value: fromMinor(periodPosted.filter((x) => x.date === dayStr).reduce((s, x) => s + x.base_total_minor, 0), curr),
       })),
     };
   } else if (!canSeeSales) {
@@ -969,18 +989,18 @@ export function buildDashboardPayloadForRole(
   }
   if (canSeePurchases) filteredMetrics.purchasesTotal = purchasesTotal;
   if (canSeeExpenses) filteredMetrics.expensesTotal = expensesTotal;
-  if (canSeeAR && bs) filteredMetrics.receivablesTotal = r2(bs.ar);
-  if (canSeeAP && bs) filteredMetrics.payablesTotal = r2(bs.ap);
+  if (canSeeAR && bs) filteredMetrics.receivablesTotal = roundMoneyMajor(bs.ar, curr);
+  if (canSeeAP && bs) filteredMetrics.payablesTotal = roundMoneyMajor(bs.ap, curr);
   if (canSeeCash && bs) {
-    filteredMetrics.cashTotal = r2(bs.cash + bs.bank);
-    filteredMetrics.custodyCashTotal = r2(bs.custodyCash);
+    filteredMetrics.cashTotal = roundMoneyMajor(bs.cash + bs.bank, curr);
+    filteredMetrics.custodyCashTotal = roundMoneyMajor(bs.custodyCash, curr);
   }
   if (canSeeProfit && inc) {
     filteredMetrics.netProfit = inc.profit;
     filteredMetrics.cogs = inc.cogs;
   }
   if (canSeeLedger && bs && tb) {
-    filteredMetrics.taxDue = r2(bs.taxOut - bs.taxIn);
+    filteredMetrics.taxDue = roundMoneyMajor(bs.taxOut - bs.taxIn, curr);
     filteredMetrics.trialBalanced = tb.balanced;
     filteredMetrics.trialDiff = tb.diff;
   }
