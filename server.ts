@@ -44,16 +44,20 @@ import {
   checkPasswordResetAttemptLimit,
   checkPasswordResetRequestLimit,
   clearLoginFailures,
+  detectAndValidateAuthSources,
   DOC_POST_PERM_MAP,
   getAllowedOrigin,
   getBranchWarehouseIds,
   getUserWarehouseScopeIds,
   hashToken,
+  isApiKeyRouteAllowed,
   isBranchScopedRole,
   isDemoModeEnabled,
   isFieldRepUser,
   isPasswordResetDeliveryAvailable,
   parseAllowedWarehouses,
+  parseApiKeyRoleScope,
+  readApiKeyMeta,
   recordLoginFailure,
   recordPasswordResetFailure,
   recordPasswordResetRequest,
@@ -265,42 +269,49 @@ app.get('/api/health', (_req: Request, res: Response) => {
   res.json({ ok: true, service: 'orvex', version: '3.7.0', apiCompat: 1, timestamp: nowIso() });
 });
 
-function attachSession(req: AuthRequest, _res: Response, next: NextFunction): void {
-  const authHeader = req.headers.authorization;
-  const xApiKey = typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'].trim() : '';
-  let token = '';
-  let viaCookie = false;
+const PUBLIC_AUTH_SESSION_RESET_PATHS = new Set([
+  '/auth/login',
+  '/auth/register',
+  '/auth/logout',
+  '/auth/forgot-password',
+  '/auth/reset-password',
+]);
 
-  if (xApiKey) {
-    const apiSess = buildApiKeySession(xApiKey);
+function attachSession(req: AuthRequest, res: Response, next: NextFunction): void {
+  const cookies = parseCookies(req.headers.cookie);
+  const authResolution = detectAndValidateAuthSources(req.headers, cookies.orvex_sid, {
+    allowMismatchedSessionOnPublicAuth: PUBLIC_AUTH_SESSION_RESET_PATHS.has(req.path),
+  });
+
+  if (authResolution.kind === 'conflict') {
+    res.status(403).json({ error: authResolution.error });
+    return;
+  }
+
+  if (authResolution.kind === 'api_key') {
+    // P2: Deny-by-default central route allowlist for ANY API key request
+    if (!isApiKeyRouteAllowed(req.method, req.path)) {
+      res.status(403).json({ error: 'مفتاح الربط البرمجي غير مصرح له باستخدام هذا المسار.' });
+      return;
+    }
+    const apiSess = buildApiKeySession(authResolution.apiKey);
     if (apiSess) {
       req.sessionUser = apiSess.user;
       req.apiKeyScopes = apiSess.scopes;
       req.authViaCookie = false;
     }
+    // Never fall back to any other auth source if API key validation fails
     next();
     return;
   }
 
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    token = authHeader.slice(7).trim();
-    if (token.startsWith('orvex_live_')) {
-      const apiSess = buildApiKeySession(token);
-      if (apiSess) {
-        req.sessionUser = apiSess.user;
-        req.apiKeyScopes = apiSess.scopes;
-        req.authViaCookie = false;
-      }
-      next();
-      return;
-    }
-  } else {
-    const cookies = parseCookies(req.headers.cookie);
-    if (cookies.orvex_sid) {
-      token = cookies.orvex_sid;
-      viaCookie = true;
-    }
+  if (authResolution.kind === 'none') {
+    next();
+    return;
   }
+
+  const token = authResolution.sessionToken;
+  const viaCookie = authResolution.viaCookie;
 
   if (token) {
     const sess = db.prepare('SELECT user_id, tenant_id, expires_at FROM sessions WHERE token_hash = ?').get(hashToken(token)) as
@@ -395,11 +406,17 @@ app.use('/api', (req: AuthRequest, res: Response, next: NextFunction) => {
   next();
 });
 
-// API Key HTTP method scope guard
+// API Key route allowlist & HTTP method scope guard (defense in depth)
 app.use('/api', (req: AuthRequest, res: Response, next: NextFunction) => {
-  if (req.apiKeyScopes && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !req.apiKeyScopes.has('write')) {
-    res.status(403).json({ error: 'مفتاح الربط البرمجي الحالي يملك صلاحية القراءة فقط (read).' });
-    return;
+  if (req.apiKeyScopes) {
+    if (!isApiKeyRouteAllowed(req.method, req.path)) {
+      res.status(403).json({ error: 'مفتاح الربط البرمجي غير مصرح له باستخدام هذا المسار.' });
+      return;
+    }
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !req.apiKeyScopes.has('write')) {
+      res.status(403).json({ error: 'مفتاح الربط البرمجي الحالي يملك صلاحية القراءة فقط (read).' });
+      return;
+    }
   }
   next();
 });
@@ -495,7 +512,19 @@ function requireActiveSubscription(req: AuthRequest, res: Response, next: NextFu
   next();
 }
 
+function rejectApiKeyAuth(req: AuthRequest, res: Response, next: NextFunction): void {
+  if (req.apiKeyScopes || req.sessionUser?.id?.startsWith('apikey:')) {
+    res.status(403).json({ error: 'لا يُسمح لمفاتيح الربط البرمجي بالوصول إلى هذه العملية.' });
+    return;
+  }
+  next();
+}
+
 function requirePlatformAdmin(req: AuthRequest, res: Response, next: NextFunction): void {
+  if (req.apiKeyScopes || req.sessionUser?.id?.startsWith('apikey:')) {
+    res.status(403).json({ error: 'لا يُسمح لمفاتيح الربط البرمجي بالوصول إلى لوحة المنصة.' });
+    return;
+  }
   if (!req.sessionUser || req.sessionUser.roleKey !== 'platform') {
     res.status(403).json({ error: 'هذا القسم مخصص لمسؤول المنصة فقط.' });
     return;
@@ -528,7 +557,18 @@ app.get('/api/auth/test-accounts', (_req: Request, res: Response) => {
         .all() as Array<{ email: string }>
     ).map((r) => r.email),
   );
-  res.json({ accounts: TEST_ACCOUNTS.filter((a) => a.roleKey !== 'platform' && demoEmails.has(a.email.toLowerCase())) });
+  res.json({
+    accounts: TEST_ACCOUNTS
+      .filter((a) => a.roleKey !== 'platform' && demoEmails.has(a.email.toLowerCase()))
+      .map(({ roleKey, labelAr, labelEn, email, taglineAr, descAr }) => ({
+        roleKey,
+        labelAr,
+        labelEn,
+        email,
+        taglineAr,
+        descAr,
+      })),
+  });
 });
 
 app.get('/api/auth/me', (req: AuthRequest, res: Response) => {
@@ -1178,16 +1218,87 @@ app.get(
   '/api/parties',
   requireAuth,
   forbidPlatformFinancial,
-  requireAnyPerm([['ORV-022', 'view'], ['ORV-030', 'view'], ['ORV-013', 'add'], ['ORV-037', 'add'], ['ORV-098', 'view'], ['ORV-106', 'view']]),
+  requireAnyPerm([
+    ['ORV-022', 'view'],
+    ['ORV-025', 'view'],
+    ['ORV-026', 'view'],
+    ['ORV-026', 'add'],
+    ['ORV-027', 'view'],
+    ['ORV-028', 'view'],
+    ['ORV-029', 'view'],
+    ['ORV-030', 'view'],
+    ['ORV-033', 'view'],
+    ['ORV-034', 'view'],
+    ['ORV-035', 'view'],
+    ['ORV-036', 'view'],
+    ['ORV-013', 'add'],
+    ['ORV-037', 'add'],
+    ['ORV-098', 'view'],
+    ['ORV-099', 'view'],
+    ['ORV-100', 'view'],
+    ['ORV-106', 'view'],
+    ['ORV-147', 'view'],
+    ['ORV-147', 'add'],
+  ]),
   (req: AuthRequest, res: Response) => {
     const u = req.sessionUser!;
     const tId = u.tenantId;
-    const type = req.query.type as string | undefined;
+    const rawType = typeof req.query.type === 'string' ? req.query.type.trim() : '';
+    const canSeeCustomers =
+      u.roleKey === 'owner' ||
+      canPerm(u.perms, 'ORV-022', 'view') ||
+      canPerm(u.perms, 'ORV-025', 'view') ||
+      canPerm(u.perms, 'ORV-026', 'view') ||
+      canPerm(u.perms, 'ORV-026', 'add') ||
+      canPerm(u.perms, 'ORV-027', 'view') ||
+      canPerm(u.perms, 'ORV-028', 'view') ||
+      canPerm(u.perms, 'ORV-029', 'view') ||
+      canPerm(u.perms, 'ORV-013', 'add') ||
+      canPerm(u.perms, 'ORV-098', 'view') ||
+      canPerm(u.perms, 'ORV-099', 'view') ||
+      canPerm(u.perms, 'ORV-100', 'view') ||
+      canPerm(u.perms, 'ORV-106', 'view') ||
+      canPerm(u.perms, 'ORV-147', 'view') ||
+      canPerm(u.perms, 'ORV-147', 'add');
+    const canSeeSuppliers =
+      u.roleKey === 'owner' ||
+      canPerm(u.perms, 'ORV-030', 'view') ||
+      canPerm(u.perms, 'ORV-033', 'view') ||
+      canPerm(u.perms, 'ORV-034', 'view') ||
+      canPerm(u.perms, 'ORV-035', 'view') ||
+      canPerm(u.perms, 'ORV-036', 'view') ||
+      canPerm(u.perms, 'ORV-037', 'add') ||
+      canPerm(u.perms, 'ORV-098', 'view') ||
+      canPerm(u.perms, 'ORV-099', 'view') ||
+      canPerm(u.perms, 'ORV-100', 'view') ||
+      canPerm(u.perms, 'ORV-147', 'view') ||
+      canPerm(u.perms, 'ORV-147', 'add');
+
+    if (rawType && rawType !== 'customer' && rawType !== 'supplier') {
+      res.status(400).json({ error: 'نوع الطرف غير صالح.' });
+      return;
+    }
+    if (rawType === 'customer' && !canSeeCustomers) {
+      res.status(403).json({ error: 'لا تملك صلاحية عرض العملاء.' });
+      return;
+    }
+    if (rawType === 'supplier' && !canSeeSuppliers) {
+      res.status(403).json({ error: 'لا تملك صلاحية عرض الموردين.' });
+      return;
+    }
+
     let sql = 'SELECT * FROM parties WHERE tenant_id = ?';
     const params: unknown[] = [tId];
-    if (type) {
+    if (rawType) {
       sql += ' AND type = ?';
-      params.push(type);
+      params.push(rawType);
+    } else if (canSeeCustomers && !canSeeSuppliers) {
+      sql += " AND type = 'customer'";
+    } else if (canSeeSuppliers && !canSeeCustomers) {
+      sql += " AND type = 'supplier'";
+    } else if (!canSeeCustomers && !canSeeSuppliers) {
+      res.json({ parties: [] });
+      return;
     }
     if (isBranchScopedRole(u)) {
       sql += ' AND (branch_id IS NULL OR branch_id = ?)';
@@ -1275,19 +1386,60 @@ const upsertAuthorizedPartyTx = db.transaction(
     }
 
     const rawType = rawBody.type !== undefined ? String(rawBody.type) : undefined;
-    const type: 'customer' | 'supplier' =
-      rawType !== undefined
-        ? rawType === 'supplier'
-          ? 'supplier'
-          : 'customer'
-        : existing && String(existing.type) === 'supplier'
-          ? 'supplier'
-          : 'customer';
+    if (rawType !== undefined && rawType !== 'customer' && rawType !== 'supplier') {
+      throw createHttpError(400, 'نوع الطرف غير صالح.');
+    }
+    if (existing && rawType !== undefined && rawType !== String(existing.type)) {
+      throw createHttpError(400, 'لا يمكن تغيير نوع طرف مسجل بين عميل ومورد.');
+    }
+    const type: 'customer' | 'supplier' = existing
+      ? String(existing.type) === 'supplier'
+        ? 'supplier'
+        : 'customer'
+      : rawType === 'supplier'
+        ? 'supplier'
+        : 'customer';
 
     const permScreen = type === 'supplier' ? 'ORV-031' : 'ORV-023';
     const permAction: PermissionAction = existing ? 'edit' : 'add';
-    if (!canPerm(u.perms, permScreen, permAction)) {
-      throw createHttpError(403, `لا تملك صلاحية (${permAction}) على ${type === 'supplier' ? 'الموردين' : 'العملاء'}.`);
+    const hasFullPartyPerm = canPerm(u.perms, permScreen, permAction);
+    if (!hasFullPartyPerm) {
+      const canCreditOnlyEdit =
+        Boolean(existing) &&
+        type === 'customer' &&
+        canPerm(u.perms, 'ORV-028', 'edit');
+      if (!canCreditOnlyEdit) {
+        throw createHttpError(403, `لا تملك صلاحية (${permAction}) على ${type === 'supplier' ? 'الموردين' : 'العملاء'}.`);
+      }
+      const strDiff = (val: unknown, prev: unknown) => val !== undefined && String(val ?? '') !== String(prev ?? '');
+      const numDiff = (val: unknown, prev: unknown) =>
+        val !== undefined &&
+        ((val === null || val === '') !== (prev === null || prev === undefined) ||
+          (val !== null && val !== '' && Number(val) !== Number(prev)));
+      const activeChanged =
+        rawBody.active !== undefined &&
+        (rawBody.active === false || rawBody.active === 0 ? 0 : 1) !== Number(existing!.active ?? 1);
+      const branchChanged =
+        rawBody.branchId !== undefined && String(rawBody.branchId ?? '') !== String(existing!.branch_id ?? '');
+      const repChanged =
+        rawBody.repId !== undefined && String(rawBody.repId ?? '') !== String(existing!.rep_id ?? '');
+      const nonCreditChanged =
+        strDiff(rawBody.name, existing!.name) ||
+        strDiff(rawBody.shopName, existing!.shop_name) ||
+        strDiff(rawBody.phone, existing!.phone) ||
+        strDiff(rawBody.altPhone, existing!.alt_phone) ||
+        strDiff(rawBody.email, existing!.email) ||
+        strDiff(rawBody.address, existing!.address) ||
+        strDiff(rawBody.city, existing!.city) ||
+        strDiff(rawBody.entityKind, existing!.entity_kind || 'external') ||
+        numDiff(rawBody.lat, existing!.lat) ||
+        numDiff(rawBody.lng, existing!.lng) ||
+        activeChanged ||
+        branchChanged ||
+        repChanged;
+      if (nonCreditChanged) {
+        throw createHttpError(403, 'صلاحيتك تقتصر على تعديل المجموعة والحد الائتماني للعميل فقط.');
+      }
     }
 
     const nameProvided = rawBody.name !== undefined;
@@ -1378,6 +1530,9 @@ const upsertAuthorizedPartyTx = db.transaction(
       rawBody.lat !== undefined ? (rawBody.lat != null && rawBody.lat !== '' ? Number(rawBody.lat) : null) : (existing?.lat ?? null);
     const nextLng =
       rawBody.lng !== undefined ? (rawBody.lng != null && rawBody.lng !== '' ? Number(rawBody.lng) : null) : (existing?.lng ?? null);
+    if ((nextLat !== null && !Number.isFinite(nextLat)) || (nextLng !== null && !Number.isFinite(nextLng))) {
+      throw createHttpError(400, 'إحداثيات الموقع غير صالحة.');
+    }
     const nextGroupName = rawBody.groupName !== undefined ? String(rawBody.groupName || '') : String(existing?.group_name || '');
     const nextActive = rawBody.active !== undefined ? (rawBody.active === false || rawBody.active === 0 ? 0 : 1) : existing ? Number(existing.active ?? 1) : 1;
 
@@ -1528,6 +1683,13 @@ app.get(
       res.status(404).json({ error: 'الطرف غير موجود' });
       return;
     }
+    const stmtPermScreen = party.type === 'supplier' ? 'ORV-033' : 'ORV-025';
+    if (u.roleKey !== 'owner' && !canPerm(u.perms, stmtPermScreen, 'view')) {
+      res.status(403).json({
+        error: party.type === 'supplier' ? 'لا تملك صلاحية عرض كشف حساب المورد.' : 'لا تملك صلاحية عرض كشف حساب العميل.',
+      });
+      return;
+    }
     if (party.branch_id && !canAccessBranchRow(party.branch_id, u)) {
       res.status(403).json({ error: 'لا يمكنك عرض كشف حساب طرف مخصص لفرع آخر.' });
       return;
@@ -1645,7 +1807,19 @@ app.get(
   '/api/inventory/items',
   requireAuth,
   forbidPlatformFinancial,
-  requireAnyPerm([['ORV-042', 'view'], ['ORV-013', 'add'], ['ORV-037', 'add'], ['ORV-130', 'add'], ['ORV-052', 'view'], ['ORV-098', 'view']]),
+  requireAnyPerm([
+    ['ORV-042', 'view'],
+    ['ORV-013', 'add'],
+    ['ORV-037', 'add'],
+    ['ORV-130', 'add'],
+    ['ORV-052', 'view'],
+    ['ORV-098', 'view'],
+    ['ORV-099', 'view'],
+    ['ORV-102', 'view'],
+    ['ORV-142', 'view'],
+    ['ORV-147', 'view'],
+    ['ORV-147', 'add'],
+  ]),
   (req: AuthRequest, res: Response) => {
     const u = req.sessionUser!;
     const tId = u.tenantId;
@@ -1680,7 +1854,18 @@ app.get(
       if (!hasExplicitWarehouseScope) {
         const total = getStockOf(tId, id, null);
         const whQty = getStockOf(tId, id, `wh:${defaultWh}`).qty;
-        const damagedQty = getStockOf(tId, id, `damaged:${tId}:wh-main`).qty;
+        let damagedQty = 0;
+        const seenDmgLocs = new Set<string>();
+        for (const wh of warehouses) {
+          for (const dmgLoc of [`damaged:${wh.id}`, `damaged:wh:${wh.id}`, ...(wh.kind === 'damaged' ? [`wh:${wh.id}`] : [])]) {
+            if (seenDmgLocs.has(dmgLoc)) continue;
+            seenDmgLocs.add(dmgLoc);
+            damagedQty = roundQty(damagedQty + Math.max(0, getStockOf(tId, id, dmgLoc).qty));
+          }
+        }
+        if (!seenDmgLocs.has(`damaged:${tId}:wh-main`)) {
+          damagedQty = roundQty(damagedQty + Math.max(0, getStockOf(tId, id, `damaged:${tId}:wh-main`).qty));
+        }
         return { ...safeIt, stockQty: total.qty, whQty, damagedQty, stockValue: canViewStockValue ? total.value : 0, whStocks };
       }
       let qtySum = 0;
@@ -1847,8 +2032,9 @@ app.post('/api/inventory/items', requireAuth, forbidPlatformFinancial, requireAc
     }
   }
 
-  const hasOpeningQty = b.openingQty !== undefined && b.openingQty !== null && String(b.openingQty).trim() !== '';
-  const openingQtyNum = hasOpeningQty ? Number(b.openingQty) : 0;
+  const openingStockInput = b.openingStock !== undefined ? b.openingStock : b.openingQty;
+  const hasOpeningQty = openingStockInput !== undefined && openingStockInput !== null && String(openingStockInput).trim() !== '';
+  const openingQtyNum = hasOpeningQty ? Number(openingStockInput) : 0;
   if (hasOpeningQty && (!Number.isFinite(openingQtyNum) || openingQtyNum < 0)) {
     res.status(400).json({ error: 'الكمية الافتتاحية يجب أن تكون رقماً غير سالب.' });
     return;
@@ -2739,47 +2925,247 @@ app.get(
     ['ORV-012', 'view'],
     ['ORV-036', 'view'],
     ['ORV-067', 'view'],
+    ['ORV-068', 'view'],
+    ['ORV-070', 'view'],
     ['ORV-027', 'view'],
     ['ORV-071', 'view'],
     ['ORV-087', 'view'],
+    ['ORV-088', 'view'],
+    ['ORV-090', 'view'],
     ['ORV-098', 'view'],
+    ['ORV-099', 'view'],
+    ['ORV-100', 'view'],
+    ['ORV-101', 'view'],
+    ['ORV-102', 'view'],
+    ['ORV-104', 'view'],
+    ['ORV-126', 'view'],
+    ['ORV-127', 'view'],
+    ['ORV-128', 'view'],
+    ['ORV-129', 'view'],
     ['ORV-058', 'view'],
+    ['ORV-059', 'view'],
+    ['ORV-060', 'view'],
+    ['ORV-061', 'view'],
+    ['ORV-062', 'view'],
+    ['ORV-064', 'view'],
+    ['ORV-065', 'view'],
+    ['ORV-066', 'view'],
     ['ORV-048', 'view'],
     ['ORV-052', 'view'],
     ['ORV-077', 'view'],
+    ['ORV-038', 'view'],
+    ['ORV-039', 'view'],
+    ['ORV-041', 'view'],
+    ['ORV-019', 'view'],
+    ['ORV-021', 'view'],
   ]),
   (req: AuthRequest, res: Response) => {
     const u = req.sessionUser!;
-    const kind = req.query.kind as string | undefined;
-    let sql = 'SELECT d.*, p.name as party_name, p.shop_name as party_shop_name FROM docs d LEFT JOIN parties p ON d.party_id = p.id WHERE d.tenant_id = ?';
-    const params: unknown[] = [u.tenantId];
-    if (kind) {
-      sql += ' AND d.kind = ?';
-      params.push(kind);
+    const kind = typeof req.query.kind === 'string' ? req.query.kind.trim() : '';
+    const kindsParam = typeof req.query.kinds === 'string' ? req.query.kinds.trim() : '';
+    const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim() : 'all';
+    const fromDate = typeof req.query.from === 'string' ? req.query.from.trim() : '';
+    const toDate = typeof req.query.to === 'string' ? req.query.to.trim() : '';
+    const partyId = typeof req.query.partyId === 'string' ? req.query.partyId.trim() : '';
+    const repId = typeof req.query.repId === 'string' ? req.query.repId.trim() : '';
+    const warehouseId = typeof req.query.warehouseId === 'string' ? req.query.warehouseId.trim() : '';
+    const sourceFilter = typeof req.query.source === 'string' ? req.query.source.trim() : '';
+    const expenseItemFilter = typeof req.query.expenseItem === 'string' ? req.query.expenseItem.trim() : '';
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const sortBy = typeof req.query.sort === 'string' ? req.query.sort.trim() : 'newest';
+    const isPaginated =
+      req.query.paginated === '1' ||
+      req.query.paginated === 'true' ||
+      req.query.page !== undefined ||
+      req.query.pageSize !== undefined;
+
+    const requestedKinds = kindsParam
+      ? kindsParam.split(',').map((k) => k.trim()).filter(Boolean)
+      : kind
+        ? [kind]
+        : [];
+
+    const allowedKindsForUser =
+      u.roleKey === 'owner'
+        ? null
+        : Object.keys(DOC_KIND_VIEW_SCREENS).filter((k) =>
+            DOC_KIND_VIEW_SCREENS[k].some((sc) => canPerm(u.perms, sc, 'view')),
+          );
+
+    const effectiveKinds =
+      allowedKindsForUser === null
+        ? requestedKinds
+        : requestedKinds.length > 0
+          ? requestedKinds.filter((k) => allowedKindsForUser.includes(k))
+          : allowedKindsForUser;
+
+    if (allowedKindsForUser !== null && effectiveKinds.length === 0) {
+      res.json(
+        isPaginated
+          ? {
+              docs: [],
+              pagination: { page: 1, pageSize: 30, total: 0, totalPages: 1, hasMore: false },
+              summary: { postedTotal: 0, postedCount: 0, draftsCount: 0, unpaidCount: 0, voidCount: 0 },
+            }
+          : { docs: [] },
+      );
+      return;
+    }
+
+    let baseWhere = ' WHERE d.tenant_id = ?';
+    const baseParams: unknown[] = [u.tenantId];
+
+    if (effectiveKinds.length > 0) {
+      baseWhere += ` AND d.kind IN (${effectiveKinds.map(() => '?').join(',')})`;
+      baseParams.push(...effectiveKinds);
+    }
+    if (fromDate) {
+      baseWhere += ' AND d.date >= ?';
+      baseParams.push(fromDate);
+    }
+    if (toDate) {
+      baseWhere += ' AND d.date <= ?';
+      baseParams.push(toDate);
+    }
+    if (partyId) {
+      baseWhere += ' AND d.party_id = ?';
+      baseParams.push(partyId);
+    }
+    if (repId) {
+      baseWhere += ' AND d.rep_id = ?';
+      baseParams.push(repId);
+    }
+    if (warehouseId) {
+      const whExists = db.prepare('SELECT id FROM warehouses WHERE id = ? AND tenant_id = ?').get(warehouseId, u.tenantId);
+      if (!whExists) {
+        res.status(400).json({ error: 'المستودع المحدد غير موجود أو لا يتبع للمنشأة.' });
+        return;
+      }
+      if (!canAccessWarehouseLoc(`wh:${warehouseId}`, u)) {
+        res.status(403).json({ error: 'لا يمكنك عرض مستندات مستودع خارج نطاق صلاحيتك.' });
+        return;
+      }
+      baseWhere += ' AND d.warehouse_id = ?';
+      baseParams.push(warehouseId);
+    }
+    if (sourceFilter && sourceFilter !== 'all') {
+      baseWhere += ' AND d.source = ?';
+      baseParams.push(sourceFilter);
+    }
+    if (expenseItemFilter && expenseItemFilter !== 'all') {
+      baseWhere += " AND COALESCE(NULLIF(d.expense_item, ''), 'مصروف عام') = ?";
+      baseParams.push(expenseItemFilter);
+    }
+    if (q) {
+      const likeQ = `%${q}%`;
+      baseWhere +=
+        " AND (LOWER(COALESCE(d.code, '')) LIKE ? OR LOWER(COALESCE(d.supplier_invoice_no, '')) LIKE ? OR LOWER(COALESCE(d.memo, '')) LIKE ? OR LOWER(COALESCE(d.expense_item, '')) LIKE ? OR LOWER(COALESCE(p.name, '')) LIKE ? OR LOWER(COALESCE(p.shop_name, '')) LIKE ?)";
+      baseParams.push(likeQ, likeQ, likeQ, likeQ, likeQ, likeQ);
     }
     if (isFieldRepUser(u) && u.repId) {
-      sql += ' AND ((d.party_id IS NOT NULL AND p.rep_id = ?) OR (d.rep_id = ? AND (d.party_id IS NULL OR p.rep_id IS NULL OR p.rep_id = ?)))';
-      params.push(u.repId, u.repId, u.repId);
+      baseWhere += ' AND ((d.party_id IS NOT NULL AND p.rep_id = ?) OR (d.rep_id = ? AND (d.party_id IS NULL OR p.rep_id IS NULL OR p.rep_id = ?)))';
+      baseParams.push(u.repId, u.repId, u.repId);
     }
     const brFilter = branchFilterSql('d.branch_id', u);
-    sql += brFilter.clause;
-    params.push(...brFilter.params);
+    baseWhere += brFilter.clause;
+    baseParams.push(...brFilter.params);
 
-    sql += ' ORDER BY d.created_at DESC LIMIT 300';
-    const rawRows = db.prepare(sql).all(...params) as Array<Record<string, unknown> & { kind?: string; cogs?: number }>;
+    const baseFrom = ' FROM docs d LEFT JOIN parties p ON d.party_id = p.id';
+
+    let statusWhere = '';
+    const statusParams: unknown[] = [];
+    if (statusFilter === 'unpaid') {
+      statusWhere = " AND d.status = 'posted' AND COALESCE(d.remaining, 0) > 0";
+    } else if (statusFilter && statusFilter !== 'all') {
+      statusWhere = ' AND d.status = ?';
+      statusParams.push(statusFilter);
+    }
+
+    const orderClause =
+      sortBy === 'oldest'
+        ? ' ORDER BY d.date ASC, d.created_at ASC'
+        : sortBy === 'amount_desc'
+          ? ' ORDER BY COALESCE(d.base_total, d.total, 0) DESC, d.created_at DESC'
+          : sortBy === 'amount_asc'
+            ? ' ORDER BY COALESCE(d.base_total, d.total, 0) ASC, d.created_at DESC'
+            : ' ORDER BY d.date DESC, d.created_at DESC';
+
     const baseCurrency = getTenantCurrency(u.tenantId);
     const canViewCost = canUserViewCost(u);
-    const rows = rawRows
-      .filter((docRow) => {
-        if (u.roleKey === 'owner') return true;
-        const allowedScreens = DOC_KIND_VIEW_SCREENS[String(docRow.kind || '')];
-        if (!allowedScreens || allowedScreens.length === 0) return false;
-        return allowedScreens.some((sc) => canPerm(u.perms, sc, 'view'));
-      })
-      .map((rawDoc) => {
+
+    if (isPaginated) {
+      const pageRaw = Number(req.query.page || 1);
+      const pageSizeRaw = Number(req.query.pageSize || 30);
+      const pageSize = Number.isFinite(pageSizeRaw) ? Math.min(200, Math.max(1, Math.trunc(pageSizeRaw))) : 30;
+      const pageRequested = Number.isFinite(pageRaw) ? Math.max(1, Math.trunc(pageRaw)) : 1;
+
+      const summaryRow = db
+        .prepare(
+          `SELECT
+            COALESCE(SUM(CASE WHEN d.status = 'posted' THEN COALESCE(d.base_total, d.total, 0) ELSE 0 END), 0) as posted_total_minor,
+            COALESCE(SUM(CASE WHEN d.status = 'posted' THEN 1 ELSE 0 END), 0) as posted_count,
+            COALESCE(SUM(CASE WHEN d.status = 'draft' THEN 1 ELSE 0 END), 0) as drafts_count,
+            COALESCE(SUM(CASE WHEN d.status = 'posted' AND COALESCE(d.remaining, 0) > 0 THEN 1 ELSE 0 END), 0) as unpaid_count,
+            COALESCE(SUM(CASE WHEN d.status = 'void' THEN 1 ELSE 0 END), 0) as void_count
+          ${baseFrom}${baseWhere}`,
+        )
+        .get(...baseParams) as {
+          posted_total_minor: number;
+          posted_count: number;
+          drafts_count: number;
+          unpaid_count: number;
+          void_count: number;
+        };
+
+      const totalRow = db
+        .prepare(`SELECT COUNT(*) as c${baseFrom}${baseWhere}${statusWhere}`)
+        .get(...baseParams, ...statusParams) as { c: number };
+      const total = Number(totalRow?.c || 0);
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      const page = Math.min(pageRequested, totalPages);
+      const offset = (page - 1) * pageSize;
+
+      const rawRows = db
+        .prepare(
+          `SELECT d.*, p.name as party_name, p.shop_name as party_shop_name${baseFrom}${baseWhere}${statusWhere}${orderClause} LIMIT ? OFFSET ?`,
+        )
+        .all(...baseParams, ...statusParams, pageSize, offset) as Array<Record<string, unknown>>;
+
+      const docs = rawRows.map((rawDoc) => {
         const docRow = hydrateDocRow(rawDoc, baseCurrency);
         return canViewCost ? docRow : { ...docRow, cogs: 0 };
       });
+
+      res.json({
+        docs,
+        pagination: {
+          page,
+          pageSize,
+          total,
+          totalPages,
+          hasMore: page < totalPages,
+        },
+        summary: {
+          postedTotal: fromMinor(Number(summaryRow?.posted_total_minor || 0), baseCurrency),
+          postedCount: Number(summaryRow?.posted_count || 0),
+          draftsCount: Number(summaryRow?.drafts_count || 0),
+          unpaidCount: Number(summaryRow?.unpaid_count || 0),
+          voidCount: Number(summaryRow?.void_count || 0),
+        },
+      });
+      return;
+    }
+
+    const reqLimitRaw = Number(req.query.limit || 300);
+    const limitVal = Number.isFinite(reqLimitRaw) ? Math.min(2000, Math.max(1, Math.trunc(reqLimitRaw))) : 300;
+    const rawRows = db
+      .prepare(`SELECT d.*, p.name as party_name, p.shop_name as party_shop_name${baseFrom}${baseWhere}${statusWhere}${orderClause} LIMIT ?`)
+      .all(...baseParams, ...statusParams, limitVal) as Array<Record<string, unknown>>;
+
+    const rows = rawRows.map((rawDoc) => {
+      const docRow = hydrateDocRow(rawDoc, baseCurrency);
+      return canViewCost ? docRow : { ...docRow, cogs: 0 };
+    });
     res.json({ docs: rows });
   },
 );
@@ -2810,13 +3196,27 @@ function prepareAuthorizedDocPayload(
     if (!permCheck) {
       throw createHttpError(400, `نوع المستند غير معروف (${kind}).`);
     }
-    if (!canPerm(u.perms, permCheck[0], permCheck[1])) {
+    const hasPostPerm =
+      canPerm(u.perms, permCheck[0], permCheck[1]) ||
+      (kind === 'receipt' && (canPerm(u.perms, 'ORV-072', 'post') || canPerm(u.perms, 'ORV-072', 'add'))) ||
+      (kind === 'payment' && (canPerm(u.perms, 'ORV-073', 'post') || canPerm(u.perms, 'ORV-073', 'add'))) ||
+      (kind === 'transfer' && (canPerm(u.perms, 'ORV-074', 'post') || canPerm(u.perms, 'ORV-074', 'add'))) ||
+      (kind === 'custody_reinforce' && (canPerm(u.perms, 'ORV-059', 'post') || canPerm(u.perms, 'ORV-059', 'add'))) ||
+      (kind === 'custody_deliver' && (canPerm(u.perms, 'ORV-061', 'post') || canPerm(u.perms, 'ORV-061', 'add'))) ||
+      (kind === 'load' && (canPerm(u.perms, 'ORV-062', 'post') || canPerm(u.perms, 'ORV-062', 'add'))) ||
+      (kind === 'manual_journal' && (canPerm(u.perms, 'ORV-089', 'post') || canPerm(u.perms, 'ORV-089', 'add'))) ||
+      (kind === 'expense' && (canPerm(u.perms, 'ORV-068', 'add') || canPerm(u.perms, 'ORV-068', 'post')));
+    if (!hasPostPerm) {
       throw createHttpError(403, `لا تملك صلاحية (${permCheck[1]}) لتنفيذ عملية (${kind}) على ${permCheck[0]}.`);
     }
   }
 
   const resolvedBranchId = resolveTargetBranchId(u, (body.branchId as string | undefined) || options.forcedBranchId);
   const settings = getTenantSettings(u.tenantId);
+
+  if (body.toWarehouseId && !body.toAccountId) {
+    body.toAccountId = body.toWarehouseId;
+  }
 
   if (body.warehouseId !== undefined && body.warehouseId !== null && String(body.warehouseId).trim() !== '') {
     const whId = String(body.warehouseId);
@@ -2910,7 +3310,12 @@ function prepareAuthorizedDocPayload(
   const dateChanged = !isPeriodCloseImplicitDate && reqDate !== today && reqDate !== (options.existingDate || '');
   if (dateChanged) {
     const datePermScreen = DOC_POST_PERM_MAP[kind]?.[0] || (kind === 'purchase' ? 'ORV-037' : 'ORV-013');
-    const canChangeDate = u.roleKey === 'owner' || canPerm(u.perms, datePermScreen, 'edit');
+    const canChangeDate =
+      u.roleKey === 'owner' ||
+      canPerm(u.perms, datePermScreen, 'edit') ||
+      (kind === 'receipt' && canPerm(u.perms, 'ORV-072', 'edit')) ||
+      (kind === 'payment' && canPerm(u.perms, 'ORV-073', 'edit')) ||
+      (kind === 'transfer' && canPerm(u.perms, 'ORV-074', 'edit'));
     if (!canChangeDate) {
       throw createHttpError(403, `لا تملك صلاحية تغيير تاريخ المستند عن تاريخ اليوم (${datePermScreen}).`);
     }
@@ -3067,6 +3472,191 @@ app.post('/api/docs/:id/void', requireAuth, forbidPlatformFinancial, requireActi
   }
 });
 
+app.post(
+  '/api/docs/:id/receive',
+  requireAuth,
+  forbidPlatformFinancial,
+  requireActiveSubscription,
+  requirePerm('ORV-038', 'post'),
+  (req: AuthRequest, res: Response) => {
+    const u = req.sessionUser!;
+    const rawDoc = db
+      .prepare('SELECT * FROM docs WHERE id = ? AND tenant_id = ?')
+      .get(req.params.id, u.tenantId) as
+      | (Record<string, unknown> & {
+          id: string;
+          kind: string;
+          status: string;
+          order_status: string | null;
+          branch_id: string | null;
+          warehouse_id: string | null;
+          lines_json: string;
+        })
+      | undefined;
+    if (!rawDoc) {
+      res.status(404).json({ error: 'المستند غير موجود.' });
+      return;
+    }
+    if (!canAccessBranchRow(rawDoc.branch_id, u)) {
+      res.status(403).json({ error: 'لا يمكنك تأكيد استلام مستند خارج نطاق فرعك.' });
+      return;
+    }
+    if (rawDoc.warehouse_id && !canAccessWarehouseLoc(`wh:${rawDoc.warehouse_id}`, u)) {
+      res.status(403).json({ error: 'لا يمكنك تأكيد استلام لمستودع خارج نطاق فرعك.' });
+      return;
+    }
+    if (rawDoc.kind !== 'purchase' && rawDoc.kind !== 'order') {
+      res.status(400).json({ error: 'الاستلام متاح لطلبات الشراء أو تأكيد استلام فواتير الشراء المرحّلة فقط.' });
+      return;
+    }
+    if (rawDoc.status !== 'posted') {
+      res.status(400).json({ error: 'لا يمكن استلام مستند غير مرحّل أو ملغى.' });
+      return;
+    }
+    if (rawDoc.order_status === 'received' || rawDoc.order_status === 'invoiced') {
+      res.status(400).json({
+        error:
+          rawDoc.kind === 'order'
+            ? 'تم استلام طلب الشراء هذا مسبقاً — يمنع تكرار إضافة الكمية للمخزون.'
+            : 'تم تأكيد استلام هذه الفاتورة مسبقاً.',
+      });
+      return;
+    }
+    const reqBody = (req.body || {}) as {
+      warehouseId?: unknown;
+      date?: unknown;
+      memo?: unknown;
+      lines?: Array<Record<string, unknown>>;
+    };
+    const reqWarehouseId = typeof reqBody.warehouseId === 'string' ? reqBody.warehouseId.trim() : '';
+    if (reqWarehouseId) {
+      const whExists = db.prepare('SELECT id, kind FROM warehouses WHERE id = ? AND tenant_id = ?').get(reqWarehouseId, u.tenantId) as
+        | { id: string; kind: string | null }
+        | undefined;
+      if (!whExists) {
+        res.status(400).json({ error: 'المستودع المحدد غير موجود أو لا يتبع للمنشأة.' });
+        return;
+      }
+      if (whExists.kind === 'damaged') {
+        res.status(400).json({ error: 'لا يمكن استلام مشتريات مباشرة في مستودع التالف.' });
+        return;
+      }
+      if (!canAccessWarehouseLoc(`wh:${reqWarehouseId}`, u)) {
+        res.status(403).json({ error: 'لا يمكنك تأكيد الاستلام على مستودع خارج نطاق فرعك.' });
+        return;
+      }
+    }
+
+    if (rawDoc.kind === 'order') {
+      const targetWhId = reqWarehouseId || rawDoc.warehouse_id || '';
+      if (targetWhId) {
+        const whExists = db.prepare('SELECT id, kind FROM warehouses WHERE id = ? AND tenant_id = ?').get(targetWhId, u.tenantId) as
+          | { id: string; kind: string | null }
+          | undefined;
+        if (!whExists) {
+          res.status(400).json({ error: 'المستودع المستلم غير موجود أو لا يتبع للمنشأة.' });
+          return;
+        }
+        if (whExists.kind === 'damaged') {
+          res.status(400).json({ error: 'لا يمكن استلام طلب شراء في مستودع التالف.' });
+          return;
+        }
+        if (!canAccessWarehouseLoc(`wh:${targetWhId}`, u)) {
+          res.status(403).json({ error: 'لا يمكنك الاستلام على مستودع خارج نطاق فرعك.' });
+          return;
+        }
+      }
+      const orderHydrated = hydrateDocRow(rawDoc, getTenantCurrency(u.tenantId));
+      const baseLines = JSON.parse(String(orderHydrated.lines_json || '[]')) as Array<Record<string, unknown>>;
+      const rawLines = Array.isArray(reqBody.lines) && reqBody.lines.length > 0 ? reqBody.lines : baseLines;
+      const linesWithLoc = rawLines.map((l) => ({
+        ...l,
+        loc: targetWhId ? `wh:${targetWhId}` : typeof l.loc === 'string' && l.loc ? l.loc : undefined,
+      }));
+      const rawDate = typeof reqBody.date === 'string' ? reqBody.date.trim() : '';
+      const today = todayIso();
+      const dateStr = rawDate || today;
+      if (!isValidIsoDateStr(dateStr)) {
+        res.status(400).json({ error: 'صيغة تاريخ الاستلام غير صالحة (المطلوب YYYY-MM-DD).' });
+        return;
+      }
+      if (dateStr !== today && u.roleKey !== 'owner' && !canPerm(u.perms, 'ORV-038', 'edit')) {
+        res.status(403).json({ error: 'لا تملك صلاحية تغيير تاريخ الاستلام عن تاريخ اليوم (ORV-038).' });
+        return;
+      }
+      const reqYm = dateStr.slice(0, 7);
+      const closedPeriod = db
+        .prepare("SELECT period FROM closed_periods WHERE tenant_id = ? AND period = ? AND status = 'closed'")
+        .get(u.tenantId, reqYm) as { period: string } | undefined;
+      if (closedPeriod) {
+        res.status(400).json({ error: `الفترة المحاسبية (${reqYm}) مقفلة — أعد فتحها بصلاحية خاصة أولاً.` });
+        return;
+      }
+      const memoStr = typeof reqBody.memo === 'string' ? reqBody.memo.trim() : `استلام طلب شراء ${String(rawDoc.code || '')}`;
+      const payloadForValidation = {
+        kind: 'purchase_receipt',
+        origDocId: rawDoc.id,
+        date: dateStr,
+        partyId: (rawDoc.party_id as string | null) || null,
+        branchId: rawDoc.branch_id || null,
+        warehouseId: targetWhId || null,
+        memo: memoStr,
+        currency: String(rawDoc.currency || getTenantCurrency(u.tenantId)),
+        exchangeRate: Number(rawDoc.exchange_rate || 1),
+        taxRate: 0,
+        lines: linesWithLoc,
+      };
+      try {
+        validateDocAmountsAndLines(payloadForValidation as never);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'بنود الاستلام غير صالحة.' });
+        return;
+      }
+      try {
+        const receiptDoc = postDocumentTx(u.tenantId, u, payloadForValidation as never);
+        res.json({ ok: true, doc: receiptDoc, stockAdded: true, alreadyStockedInPurchase: false });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'تعذر استلام طلب الشراء.' });
+      }
+      return;
+    }
+    const existingMoves = db
+      .prepare("SELECT COUNT(*) as c FROM moves WHERE tenant_id = ? AND doc_id = ? AND type = 'purchase' AND qty > 0")
+      .get(u.tenantId, rawDoc.id) as { c: number };
+    const lines = JSON.parse(String(rawDoc.lines_json || '[]')) as Array<{ itemId?: string }>;
+    const hasStockItems = lines.some((l) => {
+      if (!l.itemId) return false;
+      const it = db.prepare('SELECT is_service FROM items WHERE id = ? AND tenant_id = ?').get(l.itemId, u.tenantId) as
+        | { is_service: number }
+        | undefined;
+      return Boolean(it && !it.is_service);
+    });
+    if (hasStockItems && Number(existingMoves?.c || 0) === 0) {
+      res.status(400).json({ error: 'لم تسجل حركة مخزنية لهذه الفاتورة بعد — يرجى المراجعة.' });
+      return;
+    }
+
+    db.prepare("UPDATE docs SET order_status = 'received' WHERE id = ? AND tenant_id = ?").run(rawDoc.id, u.tenantId);
+    const updatedRaw = db.prepare('SELECT * FROM docs WHERE id = ? AND tenant_id = ?').get(rawDoc.id, u.tenantId) as Record<string, unknown>;
+    const updatedDoc = hydrateDocRow(updatedRaw, getTenantCurrency(u.tenantId));
+    writeAudit(
+      u.tenantId,
+      'receive_confirm',
+      'docs',
+      rawDoc.id,
+      { order_status: rawDoc.order_status },
+      {
+        order_status: 'received',
+        stockAdded: false,
+        confirmedWarehouseId: reqWarehouseId || rawDoc.warehouse_id || null,
+      },
+      u,
+      'تأكيد استلام فاتورة شراء (دون تكرار إضافة المخزون)',
+    );
+    res.json({ ok: true, doc: updatedDoc, stockAdded: false, alreadyStockedInPurchase: true });
+  },
+);
+
 app.post('/api/docs/draft', requireAuth, forbidPlatformFinancial, requireActiveSubscription, (req: AuthRequest, res: Response) => {
   const u = req.sessionUser!;
   const body = req.body as Record<string, unknown>;
@@ -3181,7 +3771,7 @@ app.get(
   '/api/approvals',
   requireAuth,
   forbidPlatformFinancial,
-  requireAnyPerm([['ORV-063', 'view'], ['ORV-058', 'view'], ['ORV-007', 'view']]),
+  requireAnyPerm([['ORV-063', 'view'], ['ORV-063', 'approve'], ['ORV-058', 'view'], ['ORV-064', 'view'], ['ORV-066', 'view']]),
   (req: AuthRequest, res: Response) => {
     const u = req.sessionUser!;
     const baseCurrency = getTenantCurrency(u.tenantId);
@@ -3367,7 +3957,24 @@ app.get(
   '/api/custody/summary',
   requireAuth,
   forbidPlatformFinancial,
-  requireAnyPerm([['ORV-058', 'view'], ['ORV-065', 'view'], ['ORV-101', 'view'], ['ORV-007', 'view']]),
+  requireAnyPerm([
+    ['ORV-058', 'view'],
+    ['ORV-059', 'view'],
+    ['ORV-059', 'add'],
+    ['ORV-060', 'view'],
+    ['ORV-060', 'add'],
+    ['ORV-061', 'view'],
+    ['ORV-061', 'add'],
+    ['ORV-062', 'view'],
+    ['ORV-062', 'add'],
+    ['ORV-063', 'view'],
+    ['ORV-064', 'view'],
+    ['ORV-064', 'add'],
+    ['ORV-065', 'view'],
+    ['ORV-066', 'view'],
+    ['ORV-066', 'add'],
+    ['ORV-101', 'view'],
+  ]),
   (req: AuthRequest, res: Response) => {
     const u = req.sessionUser!;
     let sql = 'SELECT * FROM employees WHERE tenant_id = ?';
@@ -3395,7 +4002,17 @@ app.post(
   requireAuth,
   forbidPlatformFinancial,
   requireActiveSubscription,
-  requireAnyPerm([['ORV-058', 'edit'], ['ORV-066', 'approve'], ['ORV-064', 'approve'], ['ORV-061', 'add']]),
+  requireAnyPerm([
+    ['ORV-058', 'edit'],
+    ['ORV-058', 'approve'],
+    ['ORV-066', 'approve'],
+    ['ORV-066', 'add'],
+    ['ORV-066', 'edit'],
+    ['ORV-064', 'approve'],
+    ['ORV-064', 'add'],
+    ['ORV-064', 'edit'],
+    ['ORV-061', 'add'],
+  ]),
   (req: AuthRequest, res: Response) => {
     const u = req.sessionUser!;
     const {
@@ -3582,7 +4199,7 @@ app.get(
   '/api/custody/settlements',
   requireAuth,
   forbidPlatformFinancial,
-  requireAnyPerm([['ORV-058', 'view'], ['ORV-066', 'view'], ['ORV-101', 'view']]),
+  requireAnyPerm([['ORV-058', 'view'], ['ORV-064', 'view'], ['ORV-065', 'view'], ['ORV-066', 'view'], ['ORV-101', 'view']]),
   (req: AuthRequest, res: Response) => {
     const u = req.sessionUser!;
     let sql = `
@@ -3612,7 +4229,7 @@ app.get(
   '/api/custody/statement/:repId',
   requireAuth,
   forbidPlatformFinancial,
-  requireAnyPerm([['ORV-058', 'view'], ['ORV-065', 'view'], ['ORV-101', 'view']]),
+  requireAnyPerm([['ORV-058', 'view'], ['ORV-064', 'view'], ['ORV-065', 'view'], ['ORV-066', 'view'], ['ORV-101', 'view']]),
   (req: AuthRequest, res: Response) => {
     const u = req.sessionUser!;
     const repId = req.params.repId;
@@ -3678,7 +4295,7 @@ app.post(
   requireAuth,
   forbidPlatformFinancial,
   requireActiveSubscription,
-  requireAnyPerm([['ORV-066', 'approve'], ['ORV-066', 'add']]),
+  requireAnyPerm([['ORV-066', 'approve'], ['ORV-066', 'add'], ['ORV-066', 'edit'], ['ORV-066', 'post']]),
   (req: AuthRequest, res: Response) => {
     const u = req.sessionUser!;
     const { branchId, repId, date, cashActual, notes = '' } = req.body as {
@@ -3835,7 +4452,7 @@ app.get(
   '/api/shifts/daily-closes',
   requireAuth,
   forbidPlatformFinancial,
-  requireAnyPerm([['ORV-066', 'view'], ['ORV-065', 'view']]),
+  requireAnyPerm([['ORV-066', 'view'], ['ORV-065', 'view'], ['ORV-064', 'view'], ['ORV-058', 'view'], ['ORV-101', 'view']]),
   (req: AuthRequest, res: Response) => {
     const u = req.sessionUser!;
     const baseCurrency = getTenantCurrency(u.tenantId);
@@ -3934,81 +4551,517 @@ app.get(
   '/api/reports/aging',
   requireAuth,
   forbidPlatformFinancial,
-  requireAnyPerm([['ORV-098', 'view'], ['ORV-022', 'view'], ['ORV-030', 'view']]),
+  requireAnyPerm([['ORV-098', 'view'], ['ORV-100', 'view'], ['ORV-022', 'view'], ['ORV-027', 'view'], ['ORV-030', 'view'], ['ORV-035', 'view']]),
   (req: AuthRequest, res: Response) => {
-    const type = (req.query.type as 'receivable' | 'payable') || 'receivable';
-    const data = getAgingBuckets(req.sessionUser!.tenantId, type);
+    const u = req.sessionUser!;
+    const rawType = typeof req.query.type === 'string' && req.query.type.trim() ? req.query.type.trim() : 'receivable';
+    if (rawType !== 'receivable' && rawType !== 'payable') {
+      res.status(400).json({ error: 'نوع تقرير أعمار الديون غير صالح.' });
+      return;
+    }
+    const type: 'receivable' | 'payable' = rawType;
+    if (req.apiKeyScopes && !canPerm(u.perms, 'ORV-098', 'view') && !canPerm(u.perms, 'ORV-100', 'view')) {
+      res.status(403).json({ error: 'لا يملك مفتاح الربط البرمجي صلاحية تقارير أعمار الديون.' });
+      return;
+    }
+    if (
+      type === 'payable' &&
+      !canPerm(u.perms, 'ORV-098', 'view') &&
+      !canPerm(u.perms, 'ORV-100', 'view') &&
+      !canPerm(u.perms, 'ORV-030', 'view') &&
+      !canPerm(u.perms, 'ORV-035', 'view')
+    ) {
+      res.status(403).json({ error: 'لا تملك صلاحية عرض أعمار ذمم الموردين.' });
+      return;
+    }
+    if (
+      type === 'receivable' &&
+      !canPerm(u.perms, 'ORV-098', 'view') &&
+      !canPerm(u.perms, 'ORV-100', 'view') &&
+      !canPerm(u.perms, 'ORV-022', 'view') &&
+      !canPerm(u.perms, 'ORV-027', 'view')
+    ) {
+      res.status(403).json({ error: 'لا تملك صلاحية عرض أعمار ديون العملاء.' });
+      return;
+    }
+    const data = getAgingBuckets(u.tenantId, type, {
+      branchId: isBranchScopedRole(u) ? u.branchId : null,
+      repId: isFieldRepUser(u) && u.repId ? u.repId : null,
+    });
     res.json(data);
   },
 );
 
-app.get('/api/accounting/overview', requireAuth, forbidPlatformFinancial, requirePerm('ORV-087', 'view'), (req: AuthRequest, res: Response) => {
-  const tId = req.sessionUser!.tenantId;
-  const settings = getTenantSettings(tId);
-  const baseCurrency = settings.currency || 'SAR';
-  const scope = (req.query.scope as string) || '';
-  const refDate = (req.query.refDate as string) || todayIso();
-  const fiscalYearRange = resolveFiscalYearRange(settings.fiscalYearStart, settings.fiscalYearEnd, refDate);
-  const from = (req.query.from as string) || (scope === 'fiscal_year' ? fiscalYearRange.from : undefined);
-  const to = (req.query.to as string) || (scope === 'fiscal_year' ? fiscalYearRange.to : undefined);
-  const accounts = db.prepare('SELECT * FROM accounts WHERE tenant_id = ? ORDER BY code').all(tId) as Array<{
-    id: string;
-    code: string;
-    name_ar: string;
-    name_en: string;
-    type: string;
-  }>;
-  const enrichedAcc = accounts.map((a) => ({ ...a, balance: getAccountBalance(tId, a.code) }));
-  const rawJournals = db.prepare('SELECT * FROM journals WHERE tenant_id = ? ORDER BY date DESC, posted_at DESC LIMIT 200').all(tId) as Array<Record<string, unknown>>;
-  const journals = rawJournals.map((j) => hydrateJournalRow(j, baseCurrency));
-  const trialBalance = getTrialBalance(tId);
-  const incomeStatement = getIncomeStatement(tId, from, to);
-  const fiscalIncomeStatement = getIncomeStatement(tId, fiscalYearRange.from, fiscalYearRange.to);
-  const balanceSheet = getBalanceSheet(tId);
-  const cashFlow = getCashFlowStatement(tId);
-  const closedPeriods = db.prepare('SELECT * FROM closed_periods WHERE tenant_id = ? ORDER BY period DESC').all(tId);
-  const costCenters = db.prepare('SELECT * FROM cost_centers WHERE tenant_id = ?').all(tId);
-  res.json({
-    accounts: enrichedAcc,
-    journals,
-    trialBalance,
-    incomeStatement,
-    fiscalYearRange,
-    fiscalIncomeStatement,
-    balanceSheet,
-    cashFlow,
-    closedPeriods,
-    costCenters,
-  });
-});
+app.get(
+  '/api/reports/summary',
+  requireAuth,
+  forbidPlatformFinancial,
+  requireAnyPerm([
+    ['ORV-098', 'view'],
+    ['ORV-099', 'view'],
+    ['ORV-100', 'view'],
+    ['ORV-101', 'view'],
+    ['ORV-102', 'view'],
+    ['ORV-104', 'view'],
+    ['ORV-070', 'view'],
+    ['ORV-067', 'view'],
+    ['ORV-148', 'view'],
+  ]),
+  (req: AuthRequest, res: Response) => {
+    const u = req.sessionUser!;
+    const fromDate = typeof req.query.from === 'string' ? req.query.from.trim() : '';
+    const toDate = typeof req.query.to === 'string' ? req.query.to.trim() : '';
+    const partyId = typeof req.query.partyId === 'string' ? req.query.partyId.trim() : '';
+    const employeeId = typeof req.query.employeeId === 'string' ? req.query.employeeId.trim() : '';
+    const warehouseId = typeof req.query.warehouseId === 'string' ? req.query.warehouseId.trim() : '';
+    const sourceFilter = typeof req.query.source === 'string' ? req.query.source.trim() : '';
+    const expenseItemFilter = typeof req.query.expenseItem === 'string' ? req.query.expenseItem.trim() : '';
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const kindsParam = typeof req.query.kinds === 'string' ? req.query.kinds.trim() : '';
+
+    if (warehouseId) {
+      const whExists = db.prepare('SELECT id FROM warehouses WHERE id = ? AND tenant_id = ?').get(warehouseId, u.tenantId);
+      if (!whExists) {
+        res.status(400).json({ error: 'المستودع المحدد غير موجود أو لا يتبع للمنشأة.' });
+        return;
+      }
+      if (!canAccessWarehouseLoc(`wh:${warehouseId}`, u)) {
+        res.status(403).json({ error: 'لا يمكنك عرض تقارير مستودع خارج نطاق صلاحيتك.' });
+        return;
+      }
+    }
+
+    const requestedKinds = kindsParam ? kindsParam.split(',').map((k) => k.trim()).filter(Boolean) : [];
+    const allowedKindsForUser =
+      u.roleKey === 'owner'
+        ? null
+        : Object.keys(DOC_KIND_VIEW_SCREENS).filter((k) =>
+            DOC_KIND_VIEW_SCREENS[k].some((sc) => canPerm(u.perms, sc, 'view')),
+          );
+    const effectiveKinds =
+      allowedKindsForUser === null
+        ? requestedKinds
+        : requestedKinds.length > 0
+          ? requestedKinds.filter((k) => allowedKindsForUser.includes(k))
+          : allowedKindsForUser;
+
+    const baseCurrency = getTenantCurrency(u.tenantId);
+    const canViewCost = canUserViewCost(u);
+
+    if (allowedKindsForUser !== null && effectiveKinds.length === 0) {
+      res.json({
+        filters: { from: fromDate || null, to: toDate || null, partyId: partyId || null, employeeId: employeeId || null, warehouseId: warehouseId || null, source: sourceFilter || null, expenseItem: expenseItemFilter || null, q: q || null },
+        counts: { totalDocs: 0, postedDocs: 0, salesCount: 0, saleReturnsCount: 0, purchasesCount: 0, purchaseReturnsCount: 0, receiptsCount: 0, paymentsCount: 0, expensesCount: 0, openInvoicesCount: 0 },
+        totals: {
+          salesTotal: 0, salesPaid: 0, salesRem: 0, saleReturnsTotal: 0, netSales: 0, cogs: 0,
+          purchasesTotal: 0, purchasesPaid: 0, purchasesRem: 0, purchaseReturnsTotal: 0, netPurchases: 0,
+          receiptsTotal: 0, paymentsTotal: 0, expensesTotal: 0,
+          expensesBySource: { custody: 0, personal: 0, rep_paid: 0, cashbox: 0 },
+          payrollTotal: 0, repSalesTotal: 0, periodPostedResult: 0,
+        },
+        expensesByItem: [],
+      });
+      return;
+    }
+
+    let sql = `SELECT d.kind, d.status, d.base_total, d.total, d.paid, d.remaining, d.cogs, d.currency, d.exchange_rate, d.source, d.expense_item, d.memo, d.rep_id
+               FROM docs d LEFT JOIN parties p ON d.party_id = p.id WHERE d.tenant_id = ?`;
+    const params: unknown[] = [u.tenantId];
+
+    if (effectiveKinds.length > 0) {
+      sql += ` AND d.kind IN (${effectiveKinds.map(() => '?').join(',')})`;
+      params.push(...effectiveKinds);
+    }
+    if (fromDate) {
+      sql += ' AND d.date >= ?';
+      params.push(fromDate);
+    }
+    if (toDate) {
+      sql += ' AND d.date <= ?';
+      params.push(toDate);
+    }
+    if (partyId) {
+      sql += ' AND d.party_id = ?';
+      params.push(partyId);
+    }
+    if (employeeId) {
+      sql += ' AND (d.rep_id = ? OR d.party_id = ?)';
+      params.push(employeeId, employeeId);
+    }
+    if (warehouseId) {
+      sql += ' AND d.warehouse_id = ?';
+      params.push(warehouseId);
+    }
+    if (sourceFilter && sourceFilter !== 'all') {
+      sql += ' AND d.source = ?';
+      params.push(sourceFilter);
+    }
+    if (expenseItemFilter && expenseItemFilter !== 'all') {
+      sql += " AND COALESCE(NULLIF(d.expense_item, ''), 'مصروف عام') = ?";
+      params.push(expenseItemFilter);
+    }
+    if (q) {
+      const likeQ = `%${q}%`;
+      sql +=
+        " AND (LOWER(COALESCE(d.code, '')) LIKE ? OR LOWER(COALESCE(p.name, '')) LIKE ? OR LOWER(COALESCE(d.memo, '')) LIKE ? OR LOWER(COALESCE(d.expense_item, '')) LIKE ?)";
+      params.push(likeQ, likeQ, likeQ, likeQ);
+    }
+    if (isFieldRepUser(u) && u.repId) {
+      sql += ' AND ((d.party_id IS NOT NULL AND p.rep_id = ?) OR (d.rep_id = ? AND (d.party_id IS NULL OR p.rep_id IS NULL OR p.rep_id = ?)))';
+      params.push(u.repId, u.repId, u.repId);
+    }
+    const brFilter = branchFilterSql('d.branch_id', u);
+    sql += brFilter.clause;
+    params.push(...brFilter.params);
+
+    const rows = db.prepare(sql).all(...params) as Array<{
+      kind: string;
+      status: string;
+      base_total: number;
+      total: number;
+      paid: number;
+      remaining: number;
+      cogs: number;
+      currency: string;
+      exchange_rate: number;
+      source: string | null;
+      expense_item: string | null;
+      memo: string | null;
+      rep_id: string | null;
+    }>;
+
+    let postedDocs = 0;
+    let salesCount = 0;
+    let saleReturnsCount = 0;
+    let purchasesCount = 0;
+    let purchaseReturnsCount = 0;
+    let receiptsCount = 0;
+    let paymentsCount = 0;
+    let expensesCount = 0;
+    let openInvoicesCount = 0;
+
+    let salesTotalMinor = 0;
+    let salesPaidMinor = 0;
+    let salesRemMinor = 0;
+    let saleReturnsTotalMinor = 0;
+    let cogsMinor = 0;
+    let purchasesTotalMinor = 0;
+    let purchasesPaidMinor = 0;
+    let purchasesRemMinor = 0;
+    let purchaseReturnsTotalMinor = 0;
+    let receiptsTotalMinor = 0;
+    let paymentsTotalMinor = 0;
+    let expensesTotalMinor = 0;
+    let expCustodyMinor = 0;
+    let expPersonalMinor = 0;
+    let expRepPaidMinor = 0;
+    let expCashboxMinor = 0;
+    let payrollTotalMinor = 0;
+    let repSalesTotalMinor = 0;
+
+    const expCatMap = new Map<string, { label: string; count: number; totalMinor: number }>();
+
+    for (const r of rows) {
+      if (r.status !== 'posted') continue;
+      postedDocs += 1;
+      const docCurr = String(r.currency || baseCurrency).toUpperCase();
+      const exRate = Number(r.exchange_rate || 1);
+      const baseMinor = Math.round(Number(r.base_total ?? r.total ?? 0));
+      const paidBaseMinor = convertMinorForeignToBase(Math.round(Number(r.paid || 0)), exRate, docCurr, baseCurrency);
+      const remBaseMinor = convertMinorForeignToBase(Math.round(Number(r.remaining || 0)), exRate, docCurr, baseCurrency);
+      if (remBaseMinor > 0) openInvoicesCount += 1;
+
+      if (r.kind === 'sale' || r.kind === 'pos') {
+        salesCount += 1;
+        salesTotalMinor += baseMinor;
+        salesPaidMinor += paidBaseMinor;
+        salesRemMinor += remBaseMinor;
+        if (canViewCost) cogsMinor += Math.round(Number(r.cogs || 0));
+        if (r.rep_id) repSalesTotalMinor += baseMinor;
+      } else if (r.kind === 'sale_return') {
+        saleReturnsCount += 1;
+        saleReturnsTotalMinor += baseMinor;
+        if (canViewCost) cogsMinor -= Math.round(Number(r.cogs || 0));
+      } else if (r.kind === 'purchase') {
+        purchasesCount += 1;
+        purchasesTotalMinor += baseMinor;
+        purchasesPaidMinor += paidBaseMinor;
+        purchasesRemMinor += remBaseMinor;
+      } else if (r.kind === 'purchase_return') {
+        purchaseReturnsCount += 1;
+        purchaseReturnsTotalMinor += baseMinor;
+      } else if (r.kind === 'receipt' || r.kind === 'installment_payment') {
+        receiptsCount += 1;
+        receiptsTotalMinor += baseMinor;
+      } else if (r.kind === 'payment') {
+        paymentsCount += 1;
+        paymentsTotalMinor += baseMinor;
+      } else if (r.kind === 'expense') {
+        expensesCount += 1;
+        expensesTotalMinor += baseMinor;
+        if (r.source === 'custody') expCustodyMinor += baseMinor;
+        else if (r.source === 'personal') expPersonalMinor += baseMinor;
+        else if (r.source === 'rep_paid') expRepPaidMinor += baseMinor;
+        else expCashboxMinor += baseMinor;
+
+        const catLabel = r.expense_item || r.memo || 'مصروف عام';
+        const cur = expCatMap.get(catLabel) || { label: catLabel, count: 0, totalMinor: 0 };
+        cur.count += 1;
+        cur.totalMinor += baseMinor;
+        expCatMap.set(catLabel, cur);
+      } else if (r.kind === 'payroll') {
+        payrollTotalMinor += baseMinor;
+      }
+    }
+
+    const netSalesMinor = salesTotalMinor - saleReturnsTotalMinor;
+    const netPurchasesMinor = purchasesTotalMinor - purchaseReturnsTotalMinor;
+    const periodResultMinor = canViewCost
+      ? netSalesMinor - cogsMinor - (expensesTotalMinor - expPersonalMinor) - payrollTotalMinor
+      : 0;
+
+    res.json({
+      filters: {
+        from: fromDate || null,
+        to: toDate || null,
+        partyId: partyId || null,
+        employeeId: employeeId || null,
+        warehouseId: warehouseId || null,
+        source: sourceFilter || null,
+        expenseItem: expenseItemFilter || null,
+        q: q || null,
+      },
+      counts: {
+        totalDocs: rows.length,
+        postedDocs,
+        salesCount,
+        saleReturnsCount,
+        purchasesCount,
+        purchaseReturnsCount,
+        receiptsCount,
+        paymentsCount,
+        expensesCount,
+        openInvoicesCount,
+      },
+      totals: {
+        salesTotal: fromMinor(salesTotalMinor, baseCurrency),
+        salesPaid: fromMinor(salesPaidMinor, baseCurrency),
+        salesRem: fromMinor(salesRemMinor, baseCurrency),
+        saleReturnsTotal: fromMinor(saleReturnsTotalMinor, baseCurrency),
+        netSales: fromMinor(netSalesMinor, baseCurrency),
+        cogs: canViewCost ? fromMinor(cogsMinor, baseCurrency) : 0,
+        purchasesTotal: fromMinor(purchasesTotalMinor, baseCurrency),
+        purchasesPaid: fromMinor(purchasesPaidMinor, baseCurrency),
+        purchasesRem: fromMinor(purchasesRemMinor, baseCurrency),
+        purchaseReturnsTotal: fromMinor(purchaseReturnsTotalMinor, baseCurrency),
+        netPurchases: fromMinor(netPurchasesMinor, baseCurrency),
+        receiptsTotal: fromMinor(receiptsTotalMinor, baseCurrency),
+        paymentsTotal: fromMinor(paymentsTotalMinor, baseCurrency),
+        expensesTotal: fromMinor(expensesTotalMinor, baseCurrency),
+        expensesBySource: {
+          custody: fromMinor(expCustodyMinor, baseCurrency),
+          personal: fromMinor(expPersonalMinor, baseCurrency),
+          rep_paid: fromMinor(expRepPaidMinor, baseCurrency),
+          cashbox: fromMinor(expCashboxMinor, baseCurrency),
+        },
+        payrollTotal: fromMinor(payrollTotalMinor, baseCurrency),
+        repSalesTotal: fromMinor(repSalesTotalMinor, baseCurrency),
+        periodPostedResult: fromMinor(periodResultMinor, baseCurrency),
+      },
+      expensesByItem: Array.from(expCatMap.values())
+        .sort((a, b) => b.totalMinor - a.totalMinor)
+        .map((c) => ({
+          label: c.label,
+          count: c.count,
+          total: fromMinor(c.totalMinor, baseCurrency),
+        })),
+    });
+  },
+);
+
+app.get(
+  '/api/accounting/overview',
+  requireAuth,
+  forbidPlatformFinancial,
+  requireAnyPerm([
+    ['ORV-087', 'view'],
+    ['ORV-088', 'view'],
+    ['ORV-089', 'view'],
+    ['ORV-089', 'add'],
+    ['ORV-090', 'view'],
+    ['ORV-091', 'view'],
+    ['ORV-092', 'view'],
+    ['ORV-093', 'view'],
+    ['ORV-094', 'view'],
+    ['ORV-095', 'view'],
+    ['ORV-096', 'view'],
+    ['ORV-097', 'view'],
+    ['ORV-104', 'view'],
+    ['ORV-126', 'view'],
+    ['ORV-127', 'view'],
+    ['ORV-128', 'view'],
+    ['ORV-129', 'view'],
+    ['ORV-071', 'view'],
+    ['ORV-072', 'view'],
+    ['ORV-073', 'view'],
+    ['ORV-074', 'view'],
+    ['ORV-075', 'view'],
+    ['ORV-076', 'view'],
+  ]),
+  (req: AuthRequest, res: Response) => {
+    const tId = req.sessionUser!.tenantId;
+    const settings = getTenantSettings(tId);
+    const baseCurrency = settings.currency || 'SAR';
+    const scope = (req.query.scope as string) || '';
+    const refDate = (req.query.refDate as string) || todayIso();
+    const fiscalYearRange = resolveFiscalYearRange(settings.fiscalYearStart, settings.fiscalYearEnd, refDate);
+    const from = (req.query.from as string) || (scope === 'fiscal_year' ? fiscalYearRange.from : undefined);
+    const to = (req.query.to as string) || (scope === 'fiscal_year' ? fiscalYearRange.to : undefined);
+    const accounts = db.prepare('SELECT * FROM accounts WHERE tenant_id = ? ORDER BY code').all(tId) as Array<{
+      id: string;
+      code: string;
+      name_ar: string;
+      name_en: string;
+      type: string;
+    }>;
+    const enrichedAcc = accounts.map((a) => ({ ...a, balance: getAccountBalance(tId, a.code) }));
+    const rawJournals = db
+      .prepare('SELECT j.*, d.status as doc_status FROM journals j LEFT JOIN docs d ON d.id = j.doc_id AND d.tenant_id = j.tenant_id WHERE j.tenant_id = ? ORDER BY j.date DESC, j.posted_at DESC LIMIT 200')
+      .all(tId) as Array<Record<string, unknown>>;
+    const journals = rawJournals.map((j) => hydrateJournalRow(j, baseCurrency));
+    const trialBalance = getTrialBalance(tId);
+    const incomeStatement = getIncomeStatement(tId, from, to);
+    const fiscalIncomeStatement = getIncomeStatement(tId, fiscalYearRange.from, fiscalYearRange.to);
+    const balanceSheet = getBalanceSheet(tId);
+    const cashFlow = getCashFlowStatement(tId, from, to);
+    const fiscalCashFlow = getCashFlowStatement(tId, fiscalYearRange.from, fiscalYearRange.to);
+    const closedPeriods = db.prepare('SELECT * FROM closed_periods WHERE tenant_id = ? ORDER BY period DESC').all(tId);
+    const costCenters = db.prepare('SELECT * FROM cost_centers WHERE tenant_id = ?').all(tId);
+    res.json({
+      accounts: enrichedAcc,
+      journals,
+      trialBalance,
+      incomeStatement,
+      fiscalYearRange,
+      fiscalIncomeStatement,
+      balanceSheet,
+      cashFlow,
+      fiscalCashFlow,
+      closedPeriods,
+      costCenters,
+    });
+  },
+);
 
 app.post('/api/accounting/cost-centers', requireAuth, forbidPlatformFinancial, requirePerm('ORV-096', 'add'), (req: AuthRequest, res: Response) => {
   const u = req.sessionUser!;
   const { name, code } = req.body as { name?: string; code?: string };
-  if (!name) {
+  const cleanName = String(name || '').trim();
+  if (!cleanName) {
     res.status(400).json({ error: 'اسم مركز التكلفة مطلوب.' });
     return;
   }
   const id = uid();
+  const cleanCode = String(code || id.slice(0, 6).toUpperCase()).trim();
+  const dup = db
+    .prepare('SELECT id FROM cost_centers WHERE tenant_id = ? AND (LOWER(name) = LOWER(?) OR LOWER(code) = LOWER(?))')
+    .get(u.tenantId, cleanName, cleanCode);
+  if (dup) {
+    res.status(409).json({ error: 'يوجد مركز تكلفة بنفس الاسم أو الرمز مسبقاً.' });
+    return;
+  }
   db.prepare('INSERT INTO cost_centers (id, tenant_id, name, code, active, created_at) VALUES (?, ?, ?, ?, 1, ?)').run(
     id,
     u.tenantId,
-    name,
-    code || id.slice(0, 6).toUpperCase(),
+    cleanName,
+    cleanCode,
     nowIso(),
   );
+  writeAudit(u.tenantId, 'add', 'cost_centers', id, null, { name: cleanName, code: cleanCode, active: 1 }, u);
   res.json({ ok: true, id });
+});
+
+app.put('/api/accounting/cost-centers/:id', requireAuth, forbidPlatformFinancial, requirePerm('ORV-096', 'edit'), (req: AuthRequest, res: Response) => {
+  const u = req.sessionUser!;
+  const existing = db.prepare('SELECT * FROM cost_centers WHERE id = ? AND tenant_id = ?').get(req.params.id, u.tenantId) as
+    | { id: string; name: string; code: string; active: number }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'مركز التكلفة غير موجود في المنشأة.' });
+    return;
+  }
+  const { name, code, active } = req.body as { name?: string; code?: string; active?: number | boolean };
+  const nextName = name !== undefined ? String(name).trim() : existing.name;
+  const nextCode = code !== undefined ? String(code).trim() : existing.code;
+  const nextActive = typeof active === 'boolean' ? (active ? 1 : 0) : active !== undefined ? (Number(active) ? 1 : 0) : existing.active;
+  if (!nextName || !nextCode) {
+    res.status(400).json({ error: 'اسم ورمز مركز التكلفة مطلوبان.' });
+    return;
+  }
+  const dup = db
+    .prepare('SELECT id FROM cost_centers WHERE tenant_id = ? AND id != ? AND (LOWER(name) = LOWER(?) OR LOWER(code) = LOWER(?))')
+    .get(u.tenantId, existing.id, nextName, nextCode);
+  if (dup) {
+    res.status(409).json({ error: 'يوجد مركز تكلفة آخر بنفس الاسم أو الرمز.' });
+    return;
+  }
+  db.prepare('UPDATE cost_centers SET name = ?, code = ?, active = ? WHERE id = ? AND tenant_id = ?').run(
+    nextName,
+    nextCode,
+    nextActive,
+    existing.id,
+    u.tenantId,
+  );
+  writeAudit(u.tenantId, 'edit', 'cost_centers', existing.id, existing, { ...existing, name: nextName, code: nextCode, active: nextActive }, u);
+  res.json({ ok: true });
+});
+
+app.delete('/api/accounting/cost-centers/:id', requireAuth, forbidPlatformFinancial, requirePerm('ORV-096', 'delete'), (req: AuthRequest, res: Response) => {
+  const u = req.sessionUser!;
+  const existing = db.prepare('SELECT * FROM cost_centers WHERE id = ? AND tenant_id = ?').get(req.params.id, u.tenantId) as
+    | { id: string; name: string; code: string; active: number }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'مركز التكلفة غير موجود في المنشأة.' });
+    return;
+  }
+  const usedInDocs = db.prepare('SELECT 1 FROM docs WHERE tenant_id = ? AND cost_center_id = ? LIMIT 1').get(u.tenantId, existing.id);
+  const usedInJournals = db.prepare('SELECT 1 FROM journals WHERE tenant_id = ? AND cost_center_id = ? LIMIT 1').get(u.tenantId, existing.id);
+  if (usedInDocs || usedInJournals) {
+    res.status(409).json({ error: 'لا يمكن حذف مركز التكلفة لارتباطه بمستندات أو قيود مرحّلة؛ يمكنك تعطيله بدلاً من الحذف.' });
+    return;
+  }
+  db.prepare('DELETE FROM cost_centers WHERE id = ? AND tenant_id = ?').run(existing.id, u.tenantId);
+  writeAudit(u.tenantId, 'delete', 'cost_centers', existing.id, existing, null, u);
+  res.json({ ok: true });
 });
 
 app.post('/api/accounting/reopen-period', requireAuth, forbidPlatformFinancial, requirePerm('ORV-097', 'approve'), (req: AuthRequest, res: Response) => {
   const u = req.sessionUser!;
   const { period, reason } = req.body as { period?: string; reason?: string };
-  if (!period || !reason?.trim()) {
-    res.status(400).json({ error: 'الفترة وسبب إعادة الفتح مطلوبان.' });
+  const cleanPeriod = String(period || '').trim();
+  const cleanReason = String(reason || '').trim();
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(cleanPeriod)) {
+    res.status(400).json({ error: 'صيغة الفترة المحاسبية غير صالحة (المطلوب YYYY-MM).' });
     return;
   }
-  db.prepare("UPDATE closed_periods SET status = 'reopened', reason = ? WHERE tenant_id = ? AND period = ?").run(reason, u.tenantId, period);
-  writeAudit(u.tenantId, 'reopen_period', 'closed_periods', period, null, { period, reason }, u, reason);
+  if (!cleanReason) {
+    res.status(400).json({ error: 'سبب إعادة فتح الفترة إلزامي.' });
+    return;
+  }
+  const row = db
+    .prepare('SELECT * FROM closed_periods WHERE tenant_id = ? AND period = ?')
+    .get(u.tenantId, cleanPeriod) as { id: string; status: string } | undefined;
+  if (!row || row.status !== 'closed') {
+    res.status(400).json({ error: `الفترة (${cleanPeriod}) ليست مقفلة حالياً.` });
+    return;
+  }
+  db.prepare("UPDATE closed_periods SET status = 'reopened', reason = ? WHERE tenant_id = ? AND period = ?").run(
+    cleanReason,
+    u.tenantId,
+    cleanPeriod,
+  );
+  writeAudit(u.tenantId, 'reopen_period', 'closed_periods', cleanPeriod, row, { period: cleanPeriod, status: 'reopened', reason: cleanReason }, u, cleanReason);
   res.json({ ok: true });
 });
 
@@ -4081,7 +5134,17 @@ app.get('/api/operations/bundle', requireAuth, (req: AuthRequest, res: Response)
     ? tasksAll.filter((t) => (isRep ? t.rep_id === u.repId : !t.rep_id || branchEmpIds.has(t.rep_id)))
     : tasksAll;
 
-  const rawAssets = db.prepare('SELECT * FROM assets WHERE tenant_id = ?').all(tId) as Array<Record<string, unknown>>;
+  const canViewAssets =
+    u.roleKey === 'owner' ||
+    canPerm(u.perms, 'ORV-126', 'view') ||
+    canPerm(u.perms, 'ORV-127', 'view') ||
+    canPerm(u.perms, 'ORV-127', 'post') ||
+    canPerm(u.perms, 'ORV-128', 'view') ||
+    canPerm(u.perms, 'ORV-128', 'post') ||
+    canPerm(u.perms, 'ORV-129', 'view');
+  const rawAssets = canViewAssets
+    ? (db.prepare('SELECT * FROM assets WHERE tenant_id = ?').all(tId) as Array<Record<string, unknown>>)
+    : [];
   const assets = rawAssets.map((a) => hydrateAssetRow(a, baseCurrency));
   const shiftBrFilter = branchFilterSql('branch_id', u);
   const rawShifts = db.prepare(`SELECT * FROM shifts WHERE tenant_id = ?${shiftBrFilter.clause} ORDER BY opened_at DESC`).all(tId, ...shiftBrFilter.params) as Array<Record<string, unknown>>;
@@ -4089,7 +5152,16 @@ app.get('/api/operations/bundle', requireAuth, (req: AuthRequest, res: Response)
   const audit = canPerm(u.perms, 'ORV-078', 'view') || canPerm(u.perms, 'ORV-077', 'view')
     ? db.prepare('SELECT * FROM audit WHERE tenant_id = ? ORDER BY at DESC LIMIT 200').all(tId)
     : [];
-  const apikeys: Array<{ id: string; name: string; key_prefix: string; scopes: string; active: number; created_at: string }> = [];
+  const apikeys: Array<{ id: string; name: string; key_prefix: string; scopes: string; role_scope: string; active: number; created_at: string }> =
+    u.roleKey === 'owner' && !req.apiKeyScopes
+      ? (db
+          .prepare('SELECT id, name, key_prefix, scopes, active, created_at FROM apikeys WHERE tenant_id = ? ORDER BY created_at DESC')
+          .all(tId) as Array<{ id: string; name: string; key_prefix: string; scopes: string; active: number; created_at: string }>
+        ).map((k) => ({
+          ...k,
+          role_scope: readApiKeyMeta(k.id, tId)?.roleScope || 'invalid',
+        }))
+      : [];
   const rawRules = db.prepare('SELECT * FROM rules WHERE tenant_id = ?').all(tId) as Array<Record<string, unknown> & { kind?: string; threshold?: number }>;
   const rules = rawRules.map((r) => (r.kind === 'overdue_debt' ? { ...r, threshold: fromMinor(r.threshold ?? 0, baseCurrency) } : r));
   const exchangeRates = db.prepare('SELECT * FROM exchange_rates WHERE tenant_id = ? ORDER BY currency').all(tId);
@@ -4349,6 +5421,13 @@ app.put('/api/hr/users/:id', requireAuth, forbidPlatformFinancial, requireActive
       return;
     }
   }
+  if (nextPhone && nextPhone !== (target.phone || '')) {
+    const dupPhone = db.prepare("SELECT id FROM users WHERE phone != '' AND phone = ? AND id != ?").get(nextPhone, target.id);
+    if (dupPhone) {
+      res.status(409).json({ error: 'رقم الجوال أو الدخول مستخدم لحساب آخر.' });
+      return;
+    }
+  }
 
   if (typeof newPassword === 'string' && newPassword.trim().length > 0 && newPassword.trim().length < 6) {
     res.status(400).json({ error: 'كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.' });
@@ -4370,7 +5449,7 @@ app.put('/api/hr/users/:id', requireAuth, forbidPlatformFinancial, requireActive
 
   let nextRoleId = target.role_id;
   let nextRoleKey = target.role_key;
-  if (jobPreset && isWorkerJobPresetKey(jobPreset) && target.role_key !== 'owner') {
+  if (jobPreset && isWorkerJobPresetKey(jobPreset) && jobPreset !== 'custom' && target.role_key !== 'owner') {
     const targetRoleKey = WORKER_JOB_PRESET_MAP[jobPreset].baseRoleKey;
     const roleRow = db.prepare('SELECT id, role_key FROM roles WHERE id = ? AND tenant_id = ?').get(`${u.tenantId}:${targetRoleKey}`, u.tenantId) as
       | { id: string; role_key: RoleKey }
@@ -4392,6 +5471,13 @@ app.put('/api/hr/users/:id', requireAuth, forbidPlatformFinancial, requireActive
       }
       db.prepare('UPDATE employees SET user_id = ? WHERE id = ? AND tenant_id = ?').run(target.id, empRow.id, u.tenantId);
       if (nextRoleKey === 'sales') nextRepId = empRow.id;
+    } else if (nextRepId) {
+      const hasDocHistory = db.prepare('SELECT 1 FROM docs WHERE tenant_id = ? AND rep_id = ? LIMIT 1').get(u.tenantId, nextRepId);
+      const hasMoveHistory = db.prepare('SELECT 1 FROM moves WHERE tenant_id = ? AND loc = ? LIMIT 1').get(u.tenantId, `cust:${nextRepId}`);
+      const hasSettleHistory = db.prepare('SELECT 1 FROM custody_settlements WHERE tenant_id = ? AND rep_id = ? LIMIT 1').get(u.tenantId, nextRepId);
+      if (!hasDocHistory && !hasMoveHistory && !hasSettleHistory) {
+        nextRepId = null;
+      }
     }
   } else if (nextRoleKey === 'sales' && isRep === true && !nextRepId) {
     nextRepId = uid();
@@ -4440,8 +5526,10 @@ app.put('/api/hr/users/:id', requireAuth, forbidPlatformFinancial, requireActive
     target.id,
     u.tenantId,
   );
-  if (typeof newPassword === 'string' && newPassword.trim().length >= 6) {
+  const passwordReset = typeof newPassword === 'string' && newPassword.trim().length >= 6;
+  if (passwordReset) {
     db.prepare('UPDATE users SET pass_hash = ? WHERE id = ? AND tenant_id = ?').run(hashPassword(newPassword.trim()), target.id, u.tenantId);
+    db.prepare('DELETE FROM sessions WHERE user_id = ? AND tenant_id = ?').run(target.id, u.tenantId);
   }
   writeAudit(
     u.tenantId,
@@ -4449,7 +5537,7 @@ app.put('/api/hr/users/:id', requireAuth, forbidPlatformFinancial, requireActive
     'users',
     target.id,
     { name: target.name, email: target.email, phone: target.phone, jobTitle: target.job_title, jobPreset: target.job_preset, allowedWarehouses: target.allowed_warehouses_json },
-    { name: nextName, email: nextEmail, phone: nextPhone, jobTitle: nextJobTitle, jobPreset: nextJobPreset, roleKey: nextRoleKey, allowedWarehouses: nextAllowedWh, permsUpdated: perms !== undefined, passwordReset: Boolean(newPassword && newPassword.trim().length >= 6) },
+    { name: nextName, email: nextEmail, phone: nextPhone, jobTitle: nextJobTitle, jobPreset: nextJobPreset, roleKey: nextRoleKey, allowedWarehouses: nextAllowedWh, permsUpdated: perms !== undefined, passwordReset },
     u,
   );
   res.json({ ok: true });
@@ -4577,6 +5665,13 @@ app.put(
     let nextPermsJson: string | null = null;
     if (!resetToRoleDefault) {
       const sanitized = sanitizePermsInput(perms || {}, target.role_key === 'owner', target.role_key !== 'owner');
+      if (target.role_key === 'owner' && !sanitized['*']?.includes('*' as never)) {
+        const ownerCount = (db.prepare("SELECT COUNT(*) as c FROM users WHERE tenant_id = ? AND role_key = 'owner' AND active = 1").get(u.tenantId) as { c: number }).c;
+        if (ownerCount <= 1 && (!canPerm(sanitized, 'ORV-080', 'edit') || !canPerm(sanitized, 'ORV-082', 'edit'))) {
+          res.status(400).json({ error: 'لا يمكن سحب صلاحية إدارة المستخدمين والصلاحيات من المالك الوحيد للمنشأة.' });
+          return;
+        }
+      }
       nextPermsJson = JSON.stringify(sanitized);
     }
 
@@ -5162,27 +6257,81 @@ app.delete('/api/tasks/:id', requireAuth, forbidPlatformFinancial, (req: AuthReq
 
 app.post('/api/assets', requireAuth, forbidPlatformFinancial, requirePerm('ORV-126', 'add'), (req: AuthRequest, res: Response) => {
   const u = req.sessionUser!;
-  const { name, category, cost, lifeYears, method } = req.body as { name?: string; category?: string; cost?: number; lifeYears?: number; method?: string };
+  const { name, category, cost, lifeYears, method, payMethod } = req.body as {
+    name?: string;
+    category?: string;
+    cost?: number;
+    lifeYears?: number;
+    method?: string;
+    payMethod?: string;
+  };
+  const cleanName = String(name || '').trim();
+  const cleanCat = String(category || 'معدات').trim() || 'معدات';
   const baseCurrency = getTenantCurrency(u.tenantId);
   const costMajor = roundMoneyMajor(Number(cost || 0), baseCurrency);
-  if (!name || !Number.isFinite(Number(cost)) || costMajor <= 0) {
-    res.status(400).json({ error: 'اسم الأصل والتكلفة مطلوبان.' });
+  const life = lifeYears === undefined ? 5 : Number(lifeYears);
+  if (!cleanName || !Number.isFinite(Number(cost)) || costMajor <= 0) {
+    res.status(400).json({ error: 'اسم الأصل والتكلفة الموجبة مطلوبان.' });
     return;
   }
+  if (!Number.isFinite(life) || life < 1 || life > 100) {
+    res.status(400).json({ error: 'العمر الإنتاجي يجب أن يكون بين 1 و100 سنة.' });
+    return;
+  }
+  const cleanPayMethod = payMethod === 'bank' ? 'bank' : 'cash';
   const id = uid();
-  db.prepare('INSERT INTO assets (id, tenant_id, name, category, cost, life_years, method, accum, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)').run(
-    id,
+  try {
+    db.transaction(() => {
+      db.prepare('INSERT INTO assets (id, tenant_id, name, category, cost, life_years, method, accum, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)').run(
+        id,
+        u.tenantId,
+        cleanName,
+        cleanCat,
+        toMinor(costMajor, baseCurrency),
+        Math.round(life),
+        method || 'straight',
+        'active',
+        nowIso(),
+      );
+      postDocumentTx(u.tenantId, u, { kind: 'asset_buy', payMethod: cleanPayMethod, amount: costMajor, memo: `شراء أصل ثابت: ${cleanName}` });
+      writeAudit(u.tenantId, 'add', 'assets', id, null, { name: cleanName, category: cleanCat, cost: costMajor, lifeYears: Math.round(life), payMethod: cleanPayMethod }, u);
+    })();
+    res.json({ ok: true, id });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'تعذر تسجيل الأصل الثابت.' });
+  }
+});
+
+app.put('/api/assets/:id', requireAuth, forbidPlatformFinancial, requirePerm('ORV-126', 'edit'), (req: AuthRequest, res: Response) => {
+  const u = req.sessionUser!;
+  const existing = db.prepare('SELECT * FROM assets WHERE id = ? AND tenant_id = ?').get(req.params.id, u.tenantId) as
+    | { id: string; name: string; category: string; life_years: number; method: string; status: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'الأصل غير موجود في المنشأة.' });
+    return;
+  }
+  const { name, category, lifeYears } = req.body as { name?: string; category?: string; lifeYears?: number };
+  const nextName = name !== undefined ? String(name).trim() : existing.name;
+  const nextCat = category !== undefined ? String(category).trim() : existing.category;
+  const nextLife = lifeYears !== undefined ? Number(lifeYears) : existing.life_years;
+  if (!nextName || !nextCat) {
+    res.status(400).json({ error: 'اسم الأصل وتصنيفه مطلوبان.' });
+    return;
+  }
+  if (!Number.isFinite(nextLife) || nextLife < 1 || nextLife > 100) {
+    res.status(400).json({ error: 'العمر الإنتاجي يجب أن يكون بين 1 و100 سنة.' });
+    return;
+  }
+  db.prepare('UPDATE assets SET name = ?, category = ?, life_years = ? WHERE id = ? AND tenant_id = ?').run(
+    nextName,
+    nextCat,
+    Math.round(nextLife),
+    existing.id,
     u.tenantId,
-    name,
-    category || 'معدات',
-    toMinor(costMajor, baseCurrency),
-    Number(lifeYears || 5),
-    method || 'straight',
-    'active',
-    nowIso(),
   );
-  postDocumentTx(u.tenantId, u, { kind: 'asset_buy', amount: costMajor, memo: `شراء أصل ثابت: ${name}` });
-  res.json({ ok: true, id });
+  writeAudit(u.tenantId, 'edit', 'assets', existing.id, existing, { ...existing, name: nextName, category: nextCat, life_years: Math.round(nextLife) }, u);
+  res.json({ ok: true });
 });
 
 app.post('/api/shifts/open', requireAuth, forbidPlatformFinancial, requirePerm('ORV-131', 'add'), (req: AuthRequest, res: Response) => {
@@ -5663,29 +6812,68 @@ app.put('/api/settings/branches/:id', requireAuth, forbidPlatformFinancial, requ
   res.json({ ok: true });
 });
 
-app.post('/api/integrations/apikeys', requireAuth, requirePlatformAdmin, (req: AuthRequest, res: Response) => {
+app.get('/api/integrations/apikeys', requireAuth, forbidPlatformFinancial, requireOwnerOnly, rejectApiKeyAuth, (req: AuthRequest, res: Response) => {
   const u = req.sessionUser!;
-  const rawKey = `orvex_live_${crypto.randomBytes(18).toString('hex')}`;
-  const id = uid();
-  const requestedScopes = String(req.body.scopes || 'read,write')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter((s) => s === 'read' || s === 'write');
-  const cleanScopes = requestedScopes.length > 0 ? Array.from(new Set(requestedScopes)).join(',') : 'read';
-  db.prepare('INSERT INTO apikeys (id, tenant_id, name, key_prefix, key_hash, scopes, active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)').run(
-    id,
-    u.tenantId,
-    String(req.body.name || 'API Integration'),
-    rawKey.slice(0, 16),
-    hashToken(rawKey),
-    cleanScopes,
-    nowIso(),
-  );
-  writeAudit(u.tenantId, 'create_apikey', 'apikeys', id, null, { name: req.body.name || 'API Integration', scopes: cleanScopes }, u);
-  res.json({ id, plainKeyOnce: rawKey, scopes: cleanScopes });
+  const rows = db
+    .prepare('SELECT id, name, key_prefix, scopes, active, created_at FROM apikeys WHERE tenant_id = ? ORDER BY created_at DESC')
+    .all(u.tenantId) as Array<{ id: string; name: string; key_prefix: string; scopes: string; active: number; created_at: string }>;
+  res.json({
+    apikeys: rows.map((k) => ({
+      ...k,
+      role_scope: readApiKeyMeta(k.id, u.tenantId)?.roleScope || 'invalid',
+    })),
+  });
 });
 
-app.put('/api/integrations/apikeys/:id/toggle', requireAuth, requirePlatformAdmin, (req: AuthRequest, res: Response) => {
+app.post('/api/integrations/apikeys', requireAuth, forbidPlatformFinancial, requireActiveSubscription, requireOwnerOnly, rejectApiKeyAuth, (req: AuthRequest, res: Response) => {
+  const u = req.sessionUser!;
+  const name = String(req.body.name || 'API Integration').trim().slice(0, 120) || 'API Integration';
+  const rawRoleScope = req.body.roleScope !== undefined ? String(req.body.roleScope).trim().toLowerCase() : 'sales';
+  if (!['sales', 'inventory', 'readonly_reports', 'accounting_read'].includes(rawRoleScope)) {
+    res.status(400).json({ error: 'نطاق صلاحيات المفتاح غير صالح.' });
+    return;
+  }
+  const roleScope = parseApiKeyRoleScope(rawRoleScope);
+  const readOnlyScope = roleScope === 'readonly_reports' || roleScope === 'accounting_read';
+  const requestedScopes = String(req.body.scopes || (readOnlyScope ? 'read' : 'read,write'))
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => (readOnlyScope ? s === 'read' : s === 'read' || s === 'write'));
+  const cleanScopes = requestedScopes.length > 0 ? Array.from(new Set(requestedScopes)).join(',') : 'read';
+
+  const rawKey = `orvex_live_${crypto.randomBytes(18).toString('hex')}`;
+  const id = uid();
+  const createdAt = nowIso();
+  const meta = {
+    keyId: id,
+    tenantId: u.tenantId,
+    createdByUserId: u.id,
+    roleScope,
+    createdAt,
+  };
+
+  db.transaction(() => {
+    db.prepare('INSERT INTO apikeys (id, tenant_id, name, key_prefix, key_hash, scopes, active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)').run(
+      id,
+      u.tenantId,
+      name,
+      rawKey.slice(0, 16),
+      hashToken(rawKey),
+      cleanScopes,
+      createdAt,
+    );
+    db.prepare('INSERT OR REPLACE INTO kv (id, tenant_id, val_json) VALUES (?, ?, ?)').run(
+      `apikey_meta:${id}`,
+      u.tenantId,
+      JSON.stringify(meta),
+    );
+  })();
+
+  writeAudit(u.tenantId, 'create_apikey', 'apikeys', id, null, { name, scopes: cleanScopes, roleScope }, u);
+  res.json({ id, name, key_prefix: rawKey.slice(0, 16), plainKeyOnce: rawKey, scopes: cleanScopes, role_scope: roleScope, active: 1, created_at: createdAt });
+});
+
+app.put('/api/integrations/apikeys/:id/toggle', requireAuth, forbidPlatformFinancial, requireOwnerOnly, rejectApiKeyAuth, (req: AuthRequest, res: Response) => {
   const u = req.sessionUser!;
   const existing = db.prepare('SELECT id, active FROM apikeys WHERE id = ? AND tenant_id = ?').get(req.params.id, u.tenantId) as
     | { id: string; active: number }
@@ -5700,7 +6888,7 @@ app.put('/api/integrations/apikeys/:id/toggle', requireAuth, requirePlatformAdmi
   res.json({ ok: true, active: nextActive });
 });
 
-app.delete('/api/integrations/apikeys/:id', requireAuth, requirePlatformAdmin, (req: AuthRequest, res: Response) => {
+app.delete('/api/integrations/apikeys/:id', requireAuth, forbidPlatformFinancial, requireOwnerOnly, rejectApiKeyAuth, (req: AuthRequest, res: Response) => {
   const u = req.sessionUser!;
   const existing = db.prepare('SELECT id, name FROM apikeys WHERE id = ? AND tenant_id = ?').get(req.params.id, u.tenantId) as
     | { id: string; name: string }
@@ -5709,12 +6897,15 @@ app.delete('/api/integrations/apikeys/:id', requireAuth, requirePlatformAdmin, (
     res.status(404).json({ error: 'مفتاح الربط غير موجود.' });
     return;
   }
-  db.prepare('DELETE FROM apikeys WHERE id = ? AND tenant_id = ?').run(existing.id, u.tenantId);
+  db.transaction(() => {
+    db.prepare('DELETE FROM apikeys WHERE id = ? AND tenant_id = ?').run(existing.id, u.tenantId);
+    db.prepare('DELETE FROM kv WHERE id = ? AND tenant_id = ?').run(`apikey_meta:${existing.id}`, u.tenantId);
+  })();
   writeAudit(u.tenantId, 'delete_apikey', 'apikeys', existing.id, existing, null, u);
   res.json({ ok: true });
 });
 
-app.post('/api/notifications/read-all', requireAuth, (req: AuthRequest, res: Response) => {
+app.post('/api/notifications/read-all', requireAuth, forbidPlatformFinancial, (req: AuthRequest, res: Response) => {
   db.prepare('UPDATE notifications SET read = 1 WHERE tenant_id = ?').run(req.sessionUser!.tenantId);
   res.json({ ok: true });
 });
@@ -6253,6 +7444,11 @@ app.post('/api/parties/reallocate', requireAuth, forbidPlatformFinancial, requir
       if (toInv.party_id !== doc.party_id) {
         throw createHttpError(400, 'الفاتورة المستهدفة لا تخص نفس العميل أو المورد المرتبط بالسند.');
       }
+      const isPayKindCompatible =
+        doc.kind === 'payment' ? toInv.kind === 'purchase' : toInv.kind === 'sale' || toInv.kind === 'pos';
+      if (!isPayKindCompatible) {
+        throw createHttpError(400, 'نوع الفاتورة المستهدفة غير متوافق مع نوع السند.');
+      }
       if (toInv.remaining <= 0) {
         throw createHttpError(400, 'الفاتورة المستهدفة مسددة بالكامل بالفعل.');
       }
@@ -6285,6 +7481,11 @@ app.post('/api/parties/reallocate', requireAuth, forbidPlatformFinancial, requir
           }
           if (fromInv.party_id !== doc.party_id) {
             throw createHttpError(400, 'الفاتورة المصدر لا تخص نفس العميل أو المورد.');
+          }
+          const isFromKindCompatible =
+            doc.kind === 'payment' ? fromInv.kind === 'purchase' : fromInv.kind === 'sale' || fromInv.kind === 'pos';
+          if (!isFromKindCompatible) {
+            throw createHttpError(400, 'نوع الفاتورة المصدر غير متوافق مع نوع السند.');
           }
           if (!canAccessBranchRow(fromInv.branch_id, u)) {
             throw createHttpError(403, 'لا يمكنك تعديل فاتورة في فرع آخر.');
@@ -6386,7 +7587,7 @@ app.post('/api/parties/:id/auto-allocate', requireAuth, forbidPlatformFinancial,
   const u = req.sessionUser!;
   const partyId = req.params.id;
   const party = db.prepare('SELECT * FROM parties WHERE id = ? AND tenant_id = ?').get(partyId, u.tenantId) as
-    | { id: string; type: string; name: string; branch_id: string | null }
+    | { id: string; type: string; name: string; branch_id: string | null; rep_id?: string | null }
     | undefined;
   if (!party) {
     res.status(404).json({ error: 'الطرف غير موجود.' });
@@ -6396,17 +7597,20 @@ app.post('/api/parties/:id/auto-allocate', requireAuth, forbidPlatformFinancial,
     res.status(403).json({ error: 'لا يمكنك إدارة حساب طرف خارج نطاق فرعك.' });
     return;
   }
+  if (isFieldRepUser(u) && u.repId && party.rep_id && party.rep_id !== u.repId) {
+    res.status(403).json({ error: 'لا يمكنك إدارة حساب عميل مخصص لمندوب آخر.' });
+    return;
+  }
 
   const baseCurrency = getTenantCurrency(u.tenantId);
-  const docKind = party.type === 'customer' ? 'sale' : 'purchase';
 
   // Fetch open unpaid invoices ordered by date ASC (FIFO AR/AP allocation)
   const openInvoices = db.prepare(`
     SELECT id, code, date, total, paid, remaining, currency, exchange_rate
     FROM docs
-    WHERE tenant_id = ? AND party_id = ? AND kind IN (?, 'pos') AND status = 'posted' AND remaining > 0
+    WHERE tenant_id = ? AND party_id = ? AND ${party.type === 'customer' ? "kind IN ('sale', 'pos')" : "kind = 'purchase'"} AND status = 'posted' AND remaining > 0
     ORDER BY date ASC
-  `).all(u.tenantId, partyId, docKind) as Array<{
+  `).all(u.tenantId, partyId) as Array<{
     id: string;
     code: string;
     date: string;
@@ -6507,6 +7711,68 @@ app.post('/api/accounting/accounts', requireAuth, forbidPlatformFinancial, requi
   res.json({ ok: true, id });
 });
 
+const CORE_SYSTEM_ACCOUNT_CODES = new Set([
+  '1000', '1005', '1010', '1100', '1150', '1200', '1260', '1270', '1500', '1590',
+  '2000', '2100', '2150', '3000', '3100', '4000', '4100', '5000', '6000', '6100', '6200', '6300',
+]);
+
+app.put('/api/accounting/accounts/:id', requireAuth, forbidPlatformFinancial, requirePerm('ORV-088', 'edit'), (req: AuthRequest, res: Response) => {
+  const u = req.sessionUser!;
+  const existing = db.prepare('SELECT * FROM accounts WHERE id = ? AND tenant_id = ?').get(req.params.id, u.tenantId) as
+    | { id: string; code: string; name_ar: string; name_en: string; type: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'الحساب غير موجود في دليل حسابات المنشأة.' });
+    return;
+  }
+  const { nameAr, nameEn } = req.body as { nameAr?: string; nameEn?: string };
+  const nextNameAr = String(nameAr || '').trim();
+  const nextNameEn = String(nameEn || nextNameAr).trim();
+  if (!nextNameAr) {
+    res.status(400).json({ error: 'اسم الحساب مطلوب.' });
+    return;
+  }
+  db.prepare('UPDATE accounts SET name_ar = ?, name_en = ? WHERE id = ? AND tenant_id = ?').run(
+    nextNameAr,
+    nextNameEn,
+    existing.id,
+    u.tenantId,
+  );
+  writeAudit(u.tenantId, 'edit', 'accounts', existing.id, existing, { ...existing, name_ar: nextNameAr, name_en: nextNameEn }, u);
+  res.json({ ok: true });
+});
+
+app.delete('/api/accounting/accounts/:id', requireAuth, forbidPlatformFinancial, requirePerm('ORV-088', 'delete'), (req: AuthRequest, res: Response) => {
+  const u = req.sessionUser!;
+  const existing = db.prepare('SELECT * FROM accounts WHERE id = ? AND tenant_id = ?').get(req.params.id, u.tenantId) as
+    | { id: string; code: string; name_ar: string; name_en: string; type: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'الحساب غير موجود في دليل حسابات المنشأة.' });
+    return;
+  }
+  if (CORE_SYSTEM_ACCOUNT_CODES.has(existing.code)) {
+    res.status(400).json({ error: 'لا يمكن حذف حساب نظام أساسي مرتبط بالعمليات الآلية.' });
+    return;
+  }
+  const journals = db.prepare('SELECT lines_json FROM journals WHERE tenant_id = ?').all(u.tenantId) as Array<{ lines_json: string }>;
+  const hasUsage = journals.some((j) => {
+    try {
+      const lines = JSON.parse(j.lines_json || '[]') as Array<{ acc?: string }>;
+      return lines.some((l) => l.acc === existing.id || l.acc === existing.code);
+    } catch {
+      return false;
+    }
+  });
+  if (hasUsage) {
+    res.status(409).json({ error: 'لا يمكن حذف الحساب لارتباطه بقيود يومية مرحّلة.' });
+    return;
+  }
+  db.prepare('DELETE FROM accounts WHERE id = ? AND tenant_id = ?').run(existing.id, u.tenantId);
+  writeAudit(u.tenantId, 'delete', 'accounts', existing.id, existing, null, u);
+  res.json({ ok: true });
+});
+
 app.put('/api/hr/users/:id/toggle', requireAuth, forbidPlatformFinancial, requireOwnerOnly, (req: AuthRequest, res: Response) => {
   const u = req.sessionUser!;
   const target = db.prepare('SELECT id, name, role_key, branch_id, active FROM users WHERE id = ? AND tenant_id = ?').get(req.params.id, u.tenantId) as
@@ -6518,6 +7784,10 @@ app.put('/api/hr/users/:id/toggle', requireAuth, forbidPlatformFinancial, requir
   }
   if (target.id === u.id) {
     res.status(400).json({ error: 'لا يمكنك تعطيل حسابك النشط حالياً.' });
+    return;
+  }
+  if (target.role_key === 'platform') {
+    res.status(403).json({ error: 'لا يمكن تعطيل حساب مسؤول المنصة من داخل المنشأة.' });
     return;
   }
   if (target.role_key === 'owner' && u.roleKey !== 'owner') {
@@ -6549,10 +7819,14 @@ app.put('/api/hr/users/:id/toggle', requireAuth, forbidPlatformFinancial, requir
 app.delete('/api/hr/users/:id', requireAuth, forbidPlatformFinancial, requireOwnerOnly, (req: AuthRequest, res: Response) => {
   const u = req.sessionUser!;
   const target = db
-    .prepare('SELECT id, name, email, role_key FROM users WHERE id = ? AND tenant_id = ?')
-    .get(req.params.id, u.tenantId) as { id: string; name: string; email: string; role_key: RoleKey } | undefined;
+    .prepare('SELECT id, name, email, role_key, branch_id FROM users WHERE id = ? AND tenant_id = ?')
+    .get(req.params.id, u.tenantId) as { id: string; name: string; email: string; role_key: RoleKey; branch_id: string | null } | undefined;
   if (!target) {
     res.status(404).json({ error: 'المستخدم غير موجود.' });
+    return;
+  }
+  if (!canAccessBranchRow(target.branch_id, u)) {
+    res.status(403).json({ error: 'لا يمكنك حذف مستخدم يتبع فرعاً آخر.' });
     return;
   }
   if (target.id === u.id) {
@@ -6607,6 +7881,30 @@ app.put('/api/hr/employees/:id/toggle', requireAuth, forbidPlatformFinancial, re
   res.json({ ok: true, active: nextActive });
 });
 
+interface StoredStocktakeEntry {
+  id: string;
+  date?: string;
+  scope?: string;
+  whId?: string;
+  branchId?: string | null;
+  status?: string;
+  lines?: Array<{ itemId?: string; itemName?: string; systemQty?: number; countedQty?: number; reason?: string }>;
+  [k: string]: unknown;
+}
+
+function canUserAccessStocktakeEntry(entry: StoredStocktakeEntry, u: UserSession): boolean {
+  const whScopeIds = getUserWarehouseScopeIds(u);
+  const branchScoped = isBranchScopedRole(u);
+  if (!branchScoped && whScopeIds === null) return true;
+  if (entry.whId && entry.whId !== 'ALL') {
+    return canAccessWarehouseLoc(`wh:${entry.whId}`, u);
+  }
+  if (entry.branchId) {
+    return canAccessBranchRow(entry.branchId, u);
+  }
+  return whScopeIds === null;
+}
+
 app.get('/api/kv/:bucket', requireAuth, forbidPlatformFinancial, (req: AuthRequest, res: Response) => {
   const u = req.sessionUser!;
   const check = validateKvBucketAccess(req.params.bucket, 'read', u.perms);
@@ -6616,7 +7914,15 @@ app.get('/api/kv/:bucket', requireAuth, forbidPlatformFinancial, (req: AuthReque
   }
   const key = `${req.params.bucket}:${u.tenantId}`;
   const row = db.prepare('SELECT val_json FROM kv WHERE id = ? AND tenant_id = ?').get(key, u.tenantId) as { val_json: string } | undefined;
-  res.json({ value: row ? JSON.parse(row.val_json) : null });
+  const parsed = row ? JSON.parse(row.val_json) : null;
+  if (req.params.bucket === 'stocktakes' && Array.isArray(parsed)) {
+    const filtered = (parsed as StoredStocktakeEntry[]).filter((entry) =>
+      entry && typeof entry === 'object' ? canUserAccessStocktakeEntry(entry, u) : false,
+    );
+    res.json({ value: filtered });
+    return;
+  }
+  res.json({ value: parsed });
 });
 
 app.post('/api/kv/:bucket', requireAuth, forbidPlatformFinancial, (req: AuthRequest, res: Response) => {
@@ -6627,6 +7933,99 @@ app.post('/api/kv/:bucket', requireAuth, forbidPlatformFinancial, (req: AuthRequ
     return;
   }
   const key = `${req.params.bucket}:${u.tenantId}`;
+  if (req.params.bucket === 'stocktakes') {
+    if (!Array.isArray(req.body?.value)) {
+      res.status(400).json({ error: 'بيانات محاضر الجرد غير صالحة (يجب أن تكون قائمة).' });
+      return;
+    }
+    const existingRow = db.prepare('SELECT val_json FROM kv WHERE id = ? AND tenant_id = ?').get(key, u.tenantId) as { val_json: string } | undefined;
+    const existingArr: StoredStocktakeEntry[] = existingRow ? (JSON.parse(existingRow.val_json) || []) : [];
+    const incomingArr = req.body.value as StoredStocktakeEntry[];
+    const seenIds = new Set<string>();
+    const existingMap = new Map<string, StoredStocktakeEntry>();
+    for (const ex of existingArr) {
+      if (ex && typeof ex === 'object' && typeof ex.id === 'string') existingMap.set(ex.id, ex);
+    }
+
+    for (const entry of incomingArr) {
+      if (!entry || typeof entry !== 'object' || typeof entry.id !== 'string' || !entry.id.trim()) {
+        res.status(400).json({ error: 'معرّف محضر الجرد مفقود أو غير صالح.' });
+        return;
+      }
+      if (seenIds.has(entry.id)) {
+        res.status(400).json({ error: `تكرار معرّف محضر الجرد (${entry.id}).` });
+        return;
+      }
+      seenIds.add(entry.id);
+      if (!canUserAccessStocktakeEntry(entry, u)) {
+        res.status(403).json({ error: 'لا يمكنك إنشاء أو تعديل محضر جرد خارج نطاق فرعك أو مستودعك.' });
+        return;
+      }
+      if (entry.whId && entry.whId !== 'ALL') {
+        const whRow = db.prepare('SELECT id, branch_id FROM warehouses WHERE id = ? AND tenant_id = ?').get(entry.whId, u.tenantId) as { id: string; branch_id: string | null } | undefined;
+        if (!whRow) {
+          res.status(400).json({ error: 'المستودع المحدد في محضر الجرد غير موجود أو لا يتبع للمنشأة.' });
+          return;
+        }
+        if (!entry.branchId && whRow.branch_id) {
+          entry.branchId = whRow.branch_id;
+        }
+      }
+      const prev = existingMap.get(entry.id);
+      if (prev && prev.status === 'approved') {
+        const prevSig = JSON.stringify({ status: prev.status, whId: prev.whId, lines: prev.lines || [] });
+        const nextSig = JSON.stringify({ status: entry.status, whId: entry.whId, lines: entry.lines || [] });
+        if (prevSig !== nextSig) {
+          res.status(400).json({ error: `لا يمكن تعديل محضر جرد معتمد (${entry.id}).` });
+          return;
+        }
+      }
+    }
+
+    const preservedOutOfScopeOrApproved: StoredStocktakeEntry[] = [];
+    for (const ex of existingArr) {
+      if (!ex || typeof ex !== 'object' || typeof ex.id !== 'string') continue;
+      if (seenIds.has(ex.id)) continue;
+      if (!canUserAccessStocktakeEntry(ex, u)) {
+        preservedOutOfScopeOrApproved.push(ex);
+      } else if (ex.status === 'approved') {
+        res.status(400).json({ error: `لا يمكن حذف محضر جرد معتمد (${ex.id}).` });
+        return;
+      }
+    }
+
+    const merged = [...incomingArr, ...preservedOutOfScopeOrApproved];
+    db.prepare('INSERT OR REPLACE INTO kv (id, tenant_id, val_json) VALUES (?, ?, ?)').run(key, u.tenantId, JSON.stringify(merged));
+    res.json({ ok: true, value: incomingArr });
+    return;
+  }
+  if (req.params.bucket === 'expItems') {
+    if (!Array.isArray(req.body?.value)) {
+      res.status(400).json({ error: 'قائمة بنود المصروفات غير صالحة.' });
+      return;
+    }
+    const seen = new Set<string>();
+    const cleaned: string[] = [];
+    for (const rawItem of req.body.value as unknown[]) {
+      if (typeof rawItem !== 'string') {
+        res.status(400).json({ error: 'كل بند مصروف يجب أن يكون نصاً صالحاً.' });
+        return;
+      }
+      const trimmed = rawItem.trim();
+      if (!trimmed || trimmed.length > 80) {
+        res.status(400).json({ error: 'اسم بند المصروف يجب أن يكون بين 1 و80 حرفاً.' });
+        return;
+      }
+      if (!seen.has(trimmed)) {
+        seen.add(trimmed);
+        cleaned.push(trimmed);
+      }
+    }
+    db.prepare('INSERT OR REPLACE INTO kv (id, tenant_id, val_json) VALUES (?, ?, ?)').run(key, u.tenantId, JSON.stringify(cleaned));
+    writeAudit(u.tenantId, 'edit', 'expItems', key, null, cleaned, u);
+    res.json({ ok: true, value: cleaned });
+    return;
+  }
   db.prepare('INSERT OR REPLACE INTO kv (id, tenant_id, val_json) VALUES (?, ?, ?)').run(key, u.tenantId, JSON.stringify(req.body.value ?? null));
   res.json({ ok: true });
 });
@@ -7669,6 +9068,97 @@ interface RecurringDbRow {
   updated_at: string;
 }
 
+function validateAndNormalizeRecurringPayload(
+  u: UserSession,
+  kind: 'sale' | 'purchase' | 'expense',
+  params: {
+    partyId: string | null;
+    payMethod: string;
+    source: string;
+    amount: number;
+    lines: Array<Record<string, unknown>>;
+    nextRunDate: string;
+    endDate: string;
+  },
+  baseCurrency: string,
+): { amount: number; source: string; payMethod: string; cleanLines: Array<{ itemId: string; name: string; qty: number; price: number; discount: number }> } {
+  if (!isValidIsoDateStr(params.nextRunDate)) {
+    throw createHttpError(400, 'تاريخ التشغيل القادم غير صالح.');
+  }
+  if (params.endDate) {
+    if (!isValidIsoDateStr(params.endDate)) {
+      throw createHttpError(400, 'تاريخ الانتهاء غير صالح.');
+    }
+    if (params.endDate < params.nextRunDate) {
+      throw createHttpError(400, 'تاريخ الانتهاء يجب أن يكون مساوياً أو لاحقاً لتاريخ التشغيل القادم.');
+    }
+  }
+
+  const allowedPay = kind === 'expense' ? ['cash', 'bank'] : ['cash', 'bank', 'credit'];
+  const payMethod = allowedPay.includes(params.payMethod) ? params.payMethod : 'cash';
+
+  if (kind === 'expense') {
+    if (!Number.isFinite(params.amount) || params.amount <= 0) {
+      throw createHttpError(400, 'يرجى إدخال مبلغ المصروف المتكرر أكبر من صفر.');
+    }
+    const source = payMethod === 'bank' ? 'bank' : params.source === 'bank' ? 'bank' : 'cashbox';
+    return { amount: roundMoneyMajor(params.amount, baseCurrency), source, payMethod, cleanLines: [] };
+  }
+
+  if (payMethod === 'credit' && !params.partyId) {
+    throw createHttpError(400, kind === 'purchase' ? 'العمليات الآجلة تتطلب تحديد المورد.' : 'العمليات الآجلة تتطلب تحديد العميل.');
+  }
+
+  if (params.partyId) {
+    const party = db.prepare('SELECT id, type FROM parties WHERE id = ? AND tenant_id = ?').get(params.partyId, u.tenantId) as
+      | { id: string; type: string }
+      | undefined;
+    if (!party) {
+      throw createHttpError(404, 'العميل أو المورد المحدد غير موجود في المنشأة.');
+    }
+    const expectedPartyType = kind === 'purchase' ? 'supplier' : 'customer';
+    if (party.type !== expectedPartyType) {
+      throw createHttpError(400, kind === 'purchase' ? 'الطرف المحدد يجب أن يكون مورداً لفاتورة المشتريات.' : 'الطرف المحدد يجب أن يكون عميلاً لفاتورة المبيعات.');
+    }
+  }
+
+  if (!Array.isArray(params.lines) || params.lines.length === 0) {
+    throw createHttpError(400, 'يرجى إضافة صنف واحد على الأقل للفاتورة المتكررة.');
+  }
+
+  const cleanLines: Array<{ itemId: string; name: string; qty: number; price: number; discount: number }> = [];
+  for (const rawLine of params.lines) {
+    const itemId = String(rawLine?.itemId || '').trim();
+    const qty = Number(rawLine?.qty || 0);
+    const price = Number(rawLine?.price ?? 0);
+    const discount = Number(rawLine?.discount ?? 0);
+    if (!itemId) throw createHttpError(400, 'أحد بنود الفاتورة يفتقد معرف الصنف.');
+    if (!Number.isFinite(qty) || qty <= 0) throw createHttpError(400, 'الكمية في جميع البنود يجب أن تكون أكبر من صفر.');
+    if (!Number.isFinite(price) || price < 0) throw createHttpError(400, 'السعر في جميع البنود لا يمكن أن يكون سالباً.');
+    if (!Number.isFinite(discount) || discount < 0) throw createHttpError(400, 'الخصم في جميع البنود لا يمكن أن يكون سالباً.');
+    const itemRow = db.prepare('SELECT id, name FROM items WHERE id = ? AND tenant_id = ?').get(itemId, u.tenantId) as
+      | { id: string; name: string }
+      | undefined;
+    if (!itemRow) {
+      throw createHttpError(404, 'أحد الأصناف المحددة غير موجود في المنشأة.');
+    }
+    cleanLines.push({
+      itemId: itemRow.id,
+      name: String(rawLine?.name || itemRow.name || '').trim() || itemRow.name,
+      qty: Math.round(qty * 1000) / 1000,
+      price: roundMoneyMajor(price, baseCurrency),
+      discount: roundMoneyMajor(discount, baseCurrency),
+    });
+  }
+
+  const computedAmount = roundMoneyMajor(
+    cleanLines.reduce((s, l) => s + Math.max(0, l.qty * l.price - l.discount), 0),
+    baseCurrency,
+  );
+  const amount = params.amount > 0 ? roundMoneyMajor(params.amount, baseCurrency) : computedAmount;
+  return { amount, source: 'cash', payMethod, cleanLines };
+}
+
 function executeRecurringTemplate(u: UserSession, rawTpl: RecurringDbRow, forcePost = true) {
   const baseCurrency = getTenantCurrency(u.tenantId);
   const tpl = hydrateRecurringRow(rawTpl as unknown as Record<string, unknown>, baseCurrency) as unknown as RecurringDbRow;
@@ -7693,7 +9183,7 @@ function executeRecurringTemplate(u: UserSession, rawTpl: RecurringDbRow, forceP
   };
 
   if (tpl.kind === 'expense') {
-    payload.source = tpl.source || 'cash';
+    payload.source = tpl.pay_method === 'bank' ? 'bank' : tpl.source || 'cashbox';
     payload.expenseItem = tpl.expense_item || tpl.title;
     payload.amount = roundMoneyMajor(Number(tpl.amount || 0), baseCurrency);
   } else {
@@ -7751,33 +9241,31 @@ app.post('/api/recurring', requireAuth, forbidPlatformFinancial, requireActiveSu
   const nextRunDate = String(body.nextRunDate || todayIso()).slice(0, 10);
   const endDate = body.endDate ? String(body.endDate).slice(0, 10) : '';
   const payMethod = String(body.payMethod || 'cash');
-  const source = String(body.source || 'cash');
-  const expenseItem = String(body.expenseItem || title);
+  const source = String(body.source || 'cashbox');
+  const expenseItem = String(body.expenseItem || title).trim() || title;
   const memo = String(body.memo || '');
-  const partyId = body.partyId ? String(body.partyId) : null;
-  const repId = body.repId ? String(body.repId) : null;
-  const lines = Array.isArray(body.lines) ? body.lines : [];
-  let amount = roundMoneyMajor(Number(body.amount || 0), baseCurrency);
+  const partyId = body.partyId ? String(body.partyId).trim() : null;
+  const repId = body.repId ? String(body.repId).trim() : null;
+  const lines = Array.isArray(body.lines) ? (body.lines as Array<Record<string, unknown>>) : [];
+  const rawAmount = roundMoneyMajor(Number(body.amount || 0), baseCurrency);
 
   if (!title) {
     res.status(400).json({ error: 'يرجى إدخال عنوان الجدولة المتكررة.' });
     return;
   }
-  if (kind === 'expense' && amount <= 0) {
-    res.status(400).json({ error: 'يرجى إدخال مبلغ المصروف المتكرر أكبر من صفر.' });
+
+  let validated: ReturnType<typeof validateAndNormalizeRecurringPayload>;
+  try {
+    validated = validateAndNormalizeRecurringPayload(
+      u,
+      kind,
+      { partyId, payMethod, source, amount: rawAmount, lines, nextRunDate, endDate },
+      baseCurrency,
+    );
+  } catch (err) {
+    const statusCode = (err as Error & { statusCode?: number }).statusCode || 400;
+    res.status(statusCode).json({ error: err instanceof Error ? err.message : 'بيانات القالب المتكرر غير صالحة.' });
     return;
-  }
-  if (kind !== 'expense') {
-    if (lines.length === 0) {
-      res.status(400).json({ error: 'يرجى إضافة صنف واحد على الأقل للفاتورة المتكررة.' });
-      return;
-    }
-    if (amount <= 0) {
-      amount = roundMoneyMajor(
-        lines.reduce((s, l: any) => s + Number(l.qty || 0) * Number(l.price || 0) - Number(l.discount || 0), 0),
-        baseCurrency,
-      );
-    }
   }
 
   let resolvedBranchId: string;
@@ -7806,13 +9294,13 @@ app.post('/api/recurring', requireAuth, forbidPlatformFinancial, requireActiveSu
     endDate,
     body.autoPost === false ? 0 : 1,
     resolvedBranchId,
-    partyId,
+    kind === 'expense' ? null : partyId,
     repId,
-    payMethod,
-    source,
+    validated.payMethod,
+    validated.source,
     expenseItem,
-    toMinor(amount, baseCurrency),
-    JSON.stringify(dehydrateDocLines(lines, baseCurrency, baseCurrency)),
+    toMinor(validated.amount, baseCurrency),
+    JSON.stringify(dehydrateDocLines(validated.cleanLines, baseCurrency, baseCurrency)),
     memo,
     u.id,
     now,
@@ -7837,6 +9325,7 @@ app.put('/api/recurring/:id', requireAuth, forbidPlatformFinancial, requireActiv
     res.status(403).json({ error: 'لا يمكنك تعديل قالب يتبع فرعاً آخر.' });
     return;
   }
+  const hydratedExisting = hydrateRecurringRow(existing as unknown as Record<string, unknown>, baseCurrency) as unknown as RecurringDbRow;
   const body = req.body as Record<string, unknown>;
   const nextTitle = body.title !== undefined ? String(body.title).trim() : existing.title;
   if (!nextTitle) {
@@ -7848,21 +9337,75 @@ app.put('/api/recurring/:id', requireAuth, forbidPlatformFinancial, requireActiv
     : existing.frequency) as RecurringDbRow['frequency'];
   const nextActive = typeof body.active === 'boolean' ? (body.active ? 1 : 0) : typeof body.active === 'number' ? (body.active ? 1 : 0) : existing.active;
   const nextAutoPost = typeof body.autoPost === 'boolean' ? (body.autoPost ? 1 : 0) : existing.auto_post;
-  const nextDate = body.nextRunDate ? String(body.nextRunDate).slice(0, 10) : existing.next_run_date;
+  const nextDate = body.nextRunDate !== undefined ? String(body.nextRunDate).slice(0, 10) : existing.next_run_date;
   const nextEnd = body.endDate !== undefined ? String(body.endDate || '').slice(0, 10) : existing.end_date;
-  const nextAmountMinor = body.amount !== undefined ? toMinor(Number(body.amount || 0), baseCurrency) : existing.amount;
-  const nextPay = body.payMethod !== undefined ? String(body.payMethod) : existing.pay_method;
+  const nextPartyId = body.partyId !== undefined ? (body.partyId ? String(body.partyId).trim() : null) : existing.party_id;
+  const nextRepId = body.repId !== undefined ? (body.repId ? String(body.repId).trim() : null) : existing.rep_id;
+  const nextPayRaw = body.payMethod !== undefined ? String(body.payMethod) : existing.pay_method;
+  const nextSourceRaw = body.source !== undefined ? String(body.source) : existing.source;
+  const nextExpenseItem = body.expenseItem !== undefined ? (String(body.expenseItem || '').trim() || nextTitle) : existing.expense_item;
   const nextMemo = body.memo !== undefined ? String(body.memo) : existing.memo;
+
+  let existingLines: Array<Record<string, unknown>> = [];
+  try {
+    const parsed = JSON.parse(hydratedExisting.lines_json || '[]');
+    if (Array.isArray(parsed)) existingLines = parsed as Array<Record<string, unknown>>;
+  } catch {
+    existingLines = [];
+  }
+  const nextRawLines = body.lines !== undefined ? (Array.isArray(body.lines) ? (body.lines as Array<Record<string, unknown>>) : []) : existingLines;
+  const nextAmountMajor = body.amount !== undefined ? roundMoneyMajor(Number(body.amount || 0), baseCurrency) : Number(hydratedExisting.amount || 0);
+
+  let validated: ReturnType<typeof validateAndNormalizeRecurringPayload>;
+  try {
+    validated = validateAndNormalizeRecurringPayload(
+      u,
+      existing.kind,
+      {
+        partyId: nextPartyId,
+        payMethod: nextPayRaw,
+        source: nextSourceRaw,
+        amount: nextAmountMajor,
+        lines: nextRawLines,
+        nextRunDate: nextDate,
+        endDate: nextEnd,
+      },
+      baseCurrency,
+    );
+  } catch (err) {
+    const statusCode = (err as Error & { statusCode?: number }).statusCode || 400;
+    res.status(statusCode).json({ error: err instanceof Error ? err.message : 'بيانات التعديل غير صالحة.' });
+    return;
+  }
 
   db.prepare(
     `UPDATE recurring_templates
-     SET title = ?, frequency = ?, interval_days = ?, next_run_date = ?, end_date = ?, auto_post = ?, active = ?, amount = ?, pay_method = ?, memo = ?, updated_at = ?
+     SET title = ?, frequency = ?, interval_days = ?, next_run_date = ?, end_date = ?, auto_post = ?, active = ?, party_id = ?, rep_id = ?, source = ?, expense_item = ?, amount = ?, lines_json = ?, pay_method = ?, memo = ?, updated_at = ?
      WHERE id = ? AND tenant_id = ?`,
-  ).run(nextTitle, nextFreq, defaultIntervalForFreq(nextFreq), nextDate, nextEnd, nextAutoPost, nextActive, nextAmountMinor, nextPay, nextMemo, nowIso(), existing.id, u.tenantId);
+  ).run(
+    nextTitle,
+    nextFreq,
+    defaultIntervalForFreq(nextFreq),
+    nextDate,
+    nextEnd,
+    nextAutoPost,
+    nextActive,
+    existing.kind === 'expense' ? null : nextPartyId,
+    nextRepId,
+    validated.source,
+    nextExpenseItem,
+    toMinor(validated.amount, baseCurrency),
+    JSON.stringify(dehydrateDocLines(validated.cleanLines, baseCurrency, baseCurrency)),
+    validated.payMethod,
+    nextMemo,
+    nowIso(),
+    existing.id,
+    u.tenantId,
+  );
 
   const rawUpdated = db.prepare('SELECT * FROM recurring_templates WHERE id = ? AND tenant_id = ?').get(existing.id, u.tenantId) as Record<string, unknown>;
   const updated = hydrateRecurringRow(rawUpdated, baseCurrency);
-  writeAudit(u.tenantId, 'recurring_edit', 'recurring_templates', existing.id, hydrateRecurringRow(existing as unknown as Record<string, unknown>, baseCurrency), updated, u);
+  writeAudit(u.tenantId, 'recurring_edit', 'recurring_templates', existing.id, hydratedExisting, updated, u);
   res.json({ ok: true, template: updated });
 });
 
@@ -7887,8 +9430,10 @@ app.post('/api/recurring/process-due', requireAuth, forbidPlatformFinancial, req
   const today = todayIso();
   const brFilter = branchFilterSql('branch_id', u);
   const dueRows = db
-    .prepare(`SELECT * FROM recurring_templates WHERE tenant_id = ?${brFilter.clause} AND active = 1 AND next_run_date <= ? ORDER BY next_run_date ASC`)
-    .all(u.tenantId, ...brFilter.params, today) as RecurringDbRow[];
+    .prepare(
+      `SELECT * FROM recurring_templates WHERE tenant_id = ?${brFilter.clause} AND active = 1 AND next_run_date <= ? AND (end_date = '' OR end_date >= ?) ORDER BY next_run_date ASC`,
+    )
+    .all(u.tenantId, ...brFilter.params, today, today) as RecurringDbRow[];
 
   const executed: Array<{ templateId: string; title: string; docId: string; code: string }> = [];
   const errors: Array<{ templateId: string; title: string; error: string }> = [];

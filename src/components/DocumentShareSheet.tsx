@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Bluetooth, Check, Copy, Download, FileText, MessageCircle, Printer, Share2, X } from 'lucide-react';
+import { Bluetooth, Check, Copy, Download, FileText, MessageCircle, Printer, Send, Share2, X } from 'lucide-react';
 import type { AppCtx, DocRow, PartyRow } from '../lib/appTypes';
 import { closeDocShare, subscribeDocShare } from '../lib/docShareBus';
-import { buildInvoicePdfBlob, exportInvoicePDF, printInvoiceHtml, shareInvoicePDF } from '../lib/exportPdfExcel';
+import { exportInvoicePDF, printInvoiceHtml, shareInvoicePDF } from '../lib/exportPdfExcel';
 import { formatDateAr, formatMoney, labelKind } from '../lib/i18n';
 import { printThermalReceipt } from '../lib/thermalPrint';
 import { buildInvoiceWhatsAppText, buildWhatsAppUrl, inferCountryDialCode } from '../lib/whatsapp';
+
+const SALES_INVOICE_KINDS = new Set(['sale', 'pos', 'sale_return']);
 
 export function DocumentShareSheet({ ctx }: { ctx: AppCtx }) {
   const [req, setReq] = useState<{ doc: DocRow; party: PartyRow | null } | null>(null);
@@ -51,7 +53,12 @@ export function DocumentShareSheet({ ctx }: { ctx: AppCtx }) {
   if (!req) return null;
 
   const { doc, party } = req;
-  const kindTitle = labelKind(doc.kind, ctx.lang);
+  const isSalesInvoice = SALES_INVOICE_KINDS.has(doc.kind);
+  const isTaxRegistered = Boolean(ctx.settings.taxEnabled) && (ctx.settings.taxNo || '').trim().length >= 9;
+  const kindTitle =
+    isTaxRegistered && (doc.kind === 'sale' || doc.kind === 'pos')
+      ? 'فاتورة ضريبية مبسطة'
+      : labelKind(doc.kind, ctx.lang);
   const curr = doc.currency || ctx.settings.currency || 'SAR';
   const partyDisplay = (party?.name || doc.party_name || '').trim();
 
@@ -88,17 +95,26 @@ export function DocumentShareSheet({ ctx }: { ctx: AppCtx }) {
   const handleSharePdf = async () => {
     if (busyPdfShare) return;
     setBusyPdfShare(true);
+    let generatedBlob: Blob | null = null;
+    let generatedName = '';
     try {
-      const res = await shareInvoicePDF({ doc, settings: ctx.settings, party, lang: ctx.lang });
+      const res = await shareInvoicePDF({
+        doc,
+        settings: ctx.settings,
+        party,
+        lang: ctx.lang,
+        onBlobReady: (blob, filename) => {
+          generatedBlob = blob;
+          generatedName = filename;
+        },
+      });
       if (res === 'shared') {
-        ctx.notify('تم فتح قائمة المشاركة بنجاح', 'ok');
-      } else if (res === 'downloaded') {
-        // Also provide a visible anchor link in case mobile WebView suppressed the auto-download
-        const { blob, filename } = await buildInvoicePdfBlob({ doc, settings: ctx.settings, party, lang: ctx.lang });
-        const url = URL.createObjectURL(blob);
+        ctx.notify('تم فتح قائمة المشاركة مع ملف PDF مرفق', 'ok');
+      } else if (res === 'downloaded' && generatedBlob) {
+        const url = URL.createObjectURL(generatedBlob);
         setFallbackPdf((prev) => {
           if (prev?.url) URL.revokeObjectURL(prev.url);
-          return { url, filename };
+          return { url, filename: generatedName };
         });
         ctx.notify('تم تجهيز ملف PDF — اضغط رابط التنزيل إذا لم يبدأ تلقائياً', 'warn');
       }
@@ -114,12 +130,6 @@ export function DocumentShareSheet({ ctx }: { ctx: AppCtx }) {
     setBusyPdfDownload(true);
     try {
       const filename = await exportInvoicePDF({ doc, settings: ctx.settings, party, lang: ctx.lang });
-      const { blob } = await buildInvoicePdfBlob({ doc, settings: ctx.settings, party, lang: ctx.lang });
-      const url = URL.createObjectURL(blob);
-      setFallbackPdf((prev) => {
-        if (prev?.url) URL.revokeObjectURL(prev.url);
-        return { url, filename };
-      });
       ctx.notify(`تم تجهيز الملف: ${filename}`, 'ok');
     } catch (err) {
       ctx.notify(err instanceof Error ? err.message : 'تعذر إنشاء ملف PDF', 'err');
@@ -203,71 +213,141 @@ export function DocumentShareSheet({ ctx }: { ctx: AppCtx }) {
 
         {/* Scrollable Body */}
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-3">
-          {/* Primary Direct WhatsApp Action */}
-          <div className="space-y-2">
-            <label className="block text-[12px] font-bold text-[var(--mu)]">
-              رقم الجوال للواتساب (اختياري — اتركه فارغاً لاختيار المحادثة داخل واتساب)
-            </label>
-            <input
-              type="tel"
-              inputMode="tel"
-              dir="ltr"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="05xxxxxxxx"
-              className="w-full h-10 px-3 rounded-[10px] bg-[var(--surface-2)] border border-[var(--bd)] text-[14px] font-mono-num text-[var(--tx)] outline-none focus:border-[var(--pri)]"
-            />
-          </div>
+          {isSalesInvoice ? (
+            <>
+              {/* Sales Invoice: Primary Send button generates PDF and opens native OS share sheet (no wa.me, no specific app package) */}
+              <button
+                type="button"
+                disabled={busyPdfShare}
+                onClick={() => void handleSharePdf()}
+                className="w-full h-12 rounded-[12px] orvex-pri-grad font-extrabold text-[15px] inline-flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition cursor-pointer disabled:opacity-60"
+              >
+                <Send className="w-5 h-5" />
+                <span>{busyPdfShare ? 'جاري تجهيز ملف PDF...' : 'إرسال'}</span>
+              </button>
 
-          <a
-            href={waUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="w-full h-12 rounded-[12px] bg-[#25D366] text-white font-extrabold text-[15px] inline-flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition no-underline"
-          >
-            <MessageCircle className="w-5 h-5" />
-            <span>إرسال عبر واتساب مباشرة</span>
-          </a>
+              <p className="text-[11.5px] text-[var(--mu)] text-center leading-relaxed">
+                يُنشئ فاتورة PDF بالعربي (RTL) ويفتح قائمة مشاركة الجهاز لإرسالها كملف مرفق عبر أي تطبيق.
+              </p>
 
-          {/* PDF Share & Print Grid */}
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={busyPdfShare}
-              onClick={() => void handleSharePdf()}
-              className="h-12 rounded-[12px] orvex-pri-grad font-bold text-[13.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
-            >
-              <Share2 className="w-4 h-4" />
-              <span>{busyPdfShare ? 'جاري التجهيز...' : 'مشاركة ملف PDF'}</span>
-            </button>
-            <button
-              type="button"
-              disabled={busyPrint}
-              onClick={() => void handlePrintA4()}
-              className="h-12 rounded-[12px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] font-bold text-[13.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
-            >
-              <Printer className="w-4 h-4 text-[var(--pri)]" />
-              <span>{busyPrint ? 'جاري الفتح...' : 'طباعة A4'}</span>
-            </button>
-            <button
-              type="button"
-              disabled={busyPdfDownload}
-              onClick={() => void handleDownloadPdf()}
-              className="h-11 rounded-[12px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] font-bold text-[13px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
-            >
-              <Download className="w-4 h-4 text-[var(--pri)]" />
-              <span>{busyPdfDownload ? 'جاري الإنشاء...' : 'تنزيل PDF'}</span>
-            </button>
-            <button
-              type="button"
-              disabled={busyThermal}
-              onClick={() => void handleThermal()}
-              className="h-11 rounded-[12px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] font-bold text-[13px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
-            >
-              <Bluetooth className="w-4 h-4 text-[var(--pri)]" />
-              <span>{busyThermal ? 'جاري الإرسال...' : 'طابعة حرارية'}</span>
-            </button>
-          </div>
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  disabled={busyPrint}
+                  onClick={() => void handlePrintA4()}
+                  className="h-11 rounded-[12px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] font-bold text-[12.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Printer className="w-4 h-4 text-[var(--pri)]" />
+                  <span>{busyPrint ? 'جاري...' : 'طباعة A4'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busyPdfDownload}
+                  onClick={() => void handleDownloadPdf()}
+                  className="h-11 rounded-[12px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] font-bold text-[12.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Download className="w-4 h-4 text-[var(--pri)]" />
+                  <span>{busyPdfDownload ? 'جاري...' : 'تنزيل PDF'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busyThermal}
+                  onClick={() => void handleThermal()}
+                  className="h-11 rounded-[12px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] font-bold text-[12.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Bluetooth className="w-4 h-4 text-[var(--pri)]" />
+                  <span>{busyThermal ? 'جاري...' : 'حرارية'}</span>
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              {/* Non-sales documents keep existing share options unchanged */}
+              <div className="space-y-2">
+                <label className="block text-[12px] font-bold text-[var(--mu)]">
+                  رقم الجوال للواتساب (اختياري — اتركه فارغاً لاختيار المحادثة داخل واتساب)
+                </label>
+                <input
+                  type="tel"
+                  inputMode="tel"
+                  dir="ltr"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="05xxxxxxxx"
+                  className="w-full h-10 px-3 rounded-[10px] bg-[var(--surface-2)] border border-[var(--bd)] text-[14px] font-mono-num text-[var(--tx)] outline-none focus:border-[var(--pri)]"
+                />
+              </div>
+
+              <a
+                href={waUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full h-12 rounded-[12px] bg-[#25D366] text-white font-extrabold text-[15px] inline-flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition no-underline"
+              >
+                <MessageCircle className="w-5 h-5" />
+                <span>إرسال عبر واتساب مباشرة</span>
+              </a>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={busyPdfShare}
+                  onClick={() => void handleSharePdf()}
+                  className="h-12 rounded-[12px] orvex-pri-grad font-bold text-[13.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Share2 className="w-4 h-4" />
+                  <span>{busyPdfShare ? 'جاري التجهيز...' : 'مشاركة ملف PDF'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busyPrint}
+                  onClick={() => void handlePrintA4()}
+                  className="h-12 rounded-[12px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] font-bold text-[13.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Printer className="w-4 h-4 text-[var(--pri)]" />
+                  <span>{busyPrint ? 'جاري الفتح...' : 'طباعة A4'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busyPdfDownload}
+                  onClick={() => void handleDownloadPdf()}
+                  className="h-11 rounded-[12px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] font-bold text-[13px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Download className="w-4 h-4 text-[var(--pri)]" />
+                  <span>{busyPdfDownload ? 'جاري الإنشاء...' : 'تنزيل PDF'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busyThermal}
+                  onClick={() => void handleThermal()}
+                  className="h-11 rounded-[12px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] font-bold text-[13px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Bluetooth className="w-4 h-4 text-[var(--pri)]" />
+                  <span>{busyThermal ? 'جاري الإرسال...' : 'طابعة حرارية'}</span>
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[12px] font-bold text-[var(--mu)]">نص الرسالة (يمكنك تعديله قبل الإرسال)</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy()}
+                    className="text-[12px] font-bold text-[var(--pri)] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copied ? 'تم النسخ' : 'نسخ النص'}</span>
+                  </button>
+                </div>
+                <textarea
+                  rows={5}
+                  value={message}
+                  onChange={(e) => setMessage(e.target.value)}
+                  className="w-full p-2.5 rounded-[10px] bg-[var(--surface-2)] border border-[var(--bd)] text-[12.5px] leading-relaxed text-[var(--tx)] outline-none focus:border-[var(--pri)]"
+                />
+              </div>
+            </>
+          )}
 
           {fallbackPdf && (
             <a
@@ -279,27 +359,6 @@ export function DocumentShareSheet({ ctx }: { ctx: AppCtx }) {
               <span>اضغط هنا لتنزيل {fallbackPdf.filename}</span>
             </a>
           )}
-
-          {/* Editable WhatsApp Message Preview */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] font-bold text-[var(--mu)]">نص الرسالة (يمكنك تعديله قبل الإرسال)</span>
-              <button
-                type="button"
-                onClick={() => void handleCopy()}
-                className="text-[12px] font-bold text-[var(--pri)] inline-flex items-center gap-1 cursor-pointer"
-              >
-                {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copied ? 'تم النسخ' : 'نسخ النص'}</span>
-              </button>
-            </div>
-            <textarea
-              rows={5}
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              className="w-full p-2.5 rounded-[10px] bg-[var(--surface-2)] border border-[var(--bd)] text-[12.5px] leading-relaxed text-[var(--tx)] outline-none focus:border-[var(--pri)]"
-            />
-          </div>
         </div>
 
         {/* Pinned Footer */}

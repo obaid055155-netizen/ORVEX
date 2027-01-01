@@ -508,7 +508,7 @@ async function main() {
       });
       assert.equal(purRes.status, 200);
       const updatedOrd = db.prepare('SELECT order_status FROM docs WHERE id = ?').get(ordRes.data.doc.id) as { order_status: string };
-      assert.equal(updatedOrd.order_status, 'received');
+      assert.equal(updatedOrd.order_status, 'invoiced');
 
       // Quote -> Sale conversion (credit sale of 200)
       const qteRes = await api('/api/docs/post', {
@@ -923,6 +923,7 @@ async function main() {
       assert.equal(testAccRes.status, 200);
       assert.equal(testAccRes.data.accounts.length, 5, 'Exactly 5 non-platform role test accounts must be exposed');
       assert.equal(testAccRes.data.accounts.some((a: any) => a.roleKey === 'platform'), false, 'platform role must never appear in test-accounts');
+      assert.equal(testAccRes.data.accounts.some((a: any) => 'password' in a && a.password !== undefined), false, 'test-accounts must NEVER expose password');
 
       const ownerSw = await api('/api/auth/demo-switch', { method: 'POST', body: { roleKey: 'owner' } });
       const ownerToken = ownerSw.data.token as string;
@@ -4577,42 +4578,45 @@ async function main() {
       assert.equal(reg.status, 201);
       const ownerTok = reg.data.token as string;
 
-      // Client owner must be blocked (403) from all developer-only routes
+      // Client owner must be blocked (403) from developer-only routes (QA, zip export)
       assert.equal((await api('/api/qa/run', { method: 'POST', token: ownerTok })).status, 403, 'owner must be blocked from /api/qa/run');
       assert.equal((await api('/api/project/download-zip', { token: ownerTok })).status, 403, 'owner must be blocked from /api/project/download-zip');
-      assert.equal(
-        (await api('/api/integrations/apikeys', { method: 'POST', token: ownerTok, body: { name: 'evil', scopes: 'read' } })).status,
-        403,
-        'owner must be blocked from creating API keys',
-      );
-      assert.equal(
-        (await api('/api/integrations/apikeys/nonexistent/toggle', { method: 'PUT', token: ownerTok })).status,
-        403,
-        'owner must be blocked from toggling API keys',
-      );
-      assert.equal(
-        (await api('/api/integrations/apikeys/nonexistent', { method: 'DELETE', token: ownerTok })).status,
-        403,
-        'owner must be blocked from deleting API keys',
-      );
+
+      // Phase 13: owner CAN manage tenant-scoped API keys (ORV-133), with no key_hash leak
+      const createKeyRes = await api('/api/integrations/apikeys', {
+        method: 'POST',
+        token: ownerTok,
+        body: { name: 'owner-sales-key', scopes: 'read', roleScope: 'sales' },
+      });
+      assert.equal(createKeyRes.status, 200, 'owner must be able to create scoped API key within their tenant');
+      assert.ok(String(createKeyRes.data.plainKeyOnce || '').startsWith('orvex_live_'));
+      const createdKeyId = String(createKeyRes.data.id);
+      const listKeysRes = await api('/api/integrations/apikeys', { token: ownerTok });
+      assert.equal(listKeysRes.status, 200);
+      assert.equal(listKeysRes.data.apikeys.length, 1);
+      assert.equal('key_hash' in listKeysRes.data.apikeys[0], false, 'key_hash must never be returned');
 
       const opsRes = await api('/api/operations/bundle', { token: ownerTok });
       assert.equal(opsRes.status, 200);
-      assert.deepEqual(opsRes.data.apikeys, [], 'owner /api/operations/bundle must return empty apikeys');
+      assert.equal((opsRes.data.apikeys as Array<{ id: string }>).some((k) => k.id === createdKeyId), true, 'owner bundle includes metadata only');
 
-      // Permission resolver must strip developer-only screens from non-platform roles
+      assert.equal((await api(`/api/integrations/apikeys/${createdKeyId}/toggle`, { method: 'PUT', token: ownerTok })).status, 200);
+      assert.equal((await api(`/api/integrations/apikeys/${createdKeyId}`, { method: 'DELETE', token: ownerTok })).status, 200);
+
+      // Permission resolver must strip developer-only screens from non-platform roles while keeping ORV-133 owner-only
       const resolvedOwner = resolveEffectivePerms(
         'owner',
         null,
         JSON.stringify({ 'ORV-133': ['view'], 'ORV-138': ['view'], 'ORV-139': ['view'], 'ORV-140': ['view'], 'ORV-042': ['view'] }),
       );
-      assert.equal(resolvedOwner.perms['ORV-133'], undefined);
+      assert.deepEqual(resolvedOwner.perms['ORV-133'], ['view'], 'owner retains ORV-133');
       assert.equal(resolvedOwner.perms['ORV-138'], undefined);
       assert.equal(resolvedOwner.perms['ORV-139'], undefined);
       assert.equal(resolvedOwner.perms['ORV-140'], undefined);
       assert.deepEqual(resolvedOwner.perms['ORV-042'], ['view']);
 
       const resolvedPlatform = resolveEffectivePerms('platform', null, null);
+      assert.equal(resolvedPlatform.perms['ORV-133'], undefined, 'platform must NEVER have ORV-133 API key access');
       assert.ok(resolvedPlatform.perms['ORV-139'], 'platform role must retain ORV-139');
     });
 
@@ -6929,6 +6933,3115 @@ async function main() {
       assert.equal(meAfter.data.settings.warnLowStock, false);
       assert.equal(meAfter.data.settings.fastSaleEnabled, true, 'Omitted hidden setting must remain preserved in DB');
       assert.equal(meAfter.data.settings.itemImageThumbSize, 48, 'Omitted hidden setting must remain preserved in DB');
+    });
+
+    await test('41. Batch 2: Cash & Banks (ORV-071..076, ORV-143): receipt, payment, transfer symmetry, bank reconciliation & wallet CRUD', async () => {
+      // 1) Register a dedicated tenant for Cash & Banks testing
+      const b2Email = `b2-cash-${Date.now()}@orvex.test`;
+      const regRes = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'مالك الخزينة',
+          companyName: 'مؤسسة السيولة النقدية',
+          email: b2Email,
+          password: 'Password123!',
+          country: 'SA',
+          activityTemplate: 'distribution',
+          operationMode: 'solo',
+        },
+      });
+      assert.equal(regRes.status, 201);
+      const b2Tok = String(regRes.data.token);
+
+      // Verify accounts 1000 (Cash) and 1010 (Bank)
+      const accRes = await api('/api/accounting/overview', { token: b2Tok });
+      assert.equal(accRes.status, 200);
+      const accs = accRes.data.accounts as Array<{ id: string; code: string; balance: number }>;
+      const cashAcc = accs.find((a) => a.code === '1000');
+      const bankAcc = accs.find((a) => a.code === '1010');
+      const salesAcc = accs.find((a) => a.code === '4000');
+      const expAcc = accs.find((a) => a.code === '6000');
+      assert.ok(cashAcc, 'Account 1000 (Cash) must exist');
+      assert.ok(bankAcc, 'Account 1010 (Bank) must exist');
+      assert.ok(salesAcc, 'Account 4000 (Sales) must exist');
+      assert.ok(expAcc, 'Account 6000 (Expense) must exist');
+
+      const initialCash = cashAcc.balance;
+      const initialBank = bankAcc.balance;
+
+      // 2) ORV-072: Cash receipt of 1000 SAR into cashbox (1000) from revenue (4000)
+      const recRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: b2Tok,
+        body: {
+          kind: 'receipt',
+          date: todayIso(),
+          accountId: cashAcc.id,
+          toAccountId: salesAcc.id,
+          payMethod: 'cash',
+          amount: 1000,
+          memo: 'قبض إيراد نقدي عام',
+        },
+      });
+      assert.equal(recRes.status, 200, JSON.stringify(recRes.data));
+
+      const accAfterRec = await api('/api/accounting/overview', { token: b2Tok });
+      const cashAfterRec = (accAfterRec.data.accounts as typeof accs).find((a) => a.code === '1000')!.balance;
+      assert.equal(Math.round((cashAfterRec - initialCash) * 100) / 100, 1000, 'Cash balance must increase by 1000');
+
+      // 3) ORV-074: Transfer between accounts (from 1000 Cash to 1010 Bank: 400 SAR)
+      const trfRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: b2Tok,
+        body: {
+          kind: 'transfer',
+          date: todayIso(),
+          accountId: cashAcc.id,
+          toAccountId: bankAcc.id,
+          amount: 400,
+          memo: 'إيداع نقدي في الحساب البنكي',
+        },
+      });
+      assert.equal(trfRes.status, 200, JSON.stringify(trfRes.data));
+
+      const accAfterTrf = await api('/api/accounting/overview', { token: b2Tok });
+      const cashAfterTrf = (accAfterTrf.data.accounts as typeof accs).find((a) => a.code === '1000')!.balance;
+      const bankAfterTrf = (accAfterTrf.data.accounts as typeof accs).find((a) => a.code === '1010')!.balance;
+      assert.equal(Math.round((cashAfterTrf - cashAfterRec) * 100) / 100, -400, 'Cash balance must decrease by 400');
+      assert.equal(Math.round((bankAfterTrf - initialBank) * 100) / 100, 400, 'Bank balance must increase by 400');
+
+      // 4) Guard: Invalid transfer to same account or <= 0 amount
+      const trfSame = await api('/api/docs/post', {
+        method: 'POST',
+        token: b2Tok,
+        body: {
+          kind: 'transfer',
+          date: todayIso(),
+          accountId: cashAcc.id,
+          toAccountId: cashAcc.id,
+          amount: 100,
+        },
+      });
+      assert.ok(trfSame.status >= 400, 'Transfer to same account must be rejected');
+
+      const trfZero = await api('/api/docs/post', {
+        method: 'POST',
+        token: b2Tok,
+        body: {
+          kind: 'transfer',
+          date: todayIso(),
+          accountId: cashAcc.id,
+          toAccountId: bankAcc.id,
+          amount: 0,
+        },
+      });
+      assert.ok(trfZero.status >= 400, 'Transfer with amount 0 must be rejected');
+
+      // 5) ORV-073: Payment voucher of 100 SAR from Bank (1010) to Operating Expenses (6000)
+      const payRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: b2Tok,
+        body: {
+          kind: 'payment',
+          date: todayIso(),
+          accountId: bankAcc.id,
+          toAccountId: expAcc.id,
+          payMethod: 'bank',
+          amount: 100,
+          memo: 'سداد مصروف تشغيلي عبر البنك',
+        },
+      });
+      assert.equal(payRes.status, 200, JSON.stringify(payRes.data));
+
+      const accAfterPay = await api('/api/accounting/overview', { token: b2Tok });
+      const bankAfterPay = (accAfterPay.data.accounts as typeof accs).find((a) => a.code === '1010')!.balance;
+      assert.equal(Math.round((bankAfterPay - bankAfterTrf) * 100) / 100, -100, 'Bank balance must decrease by 100');
+
+      // 6) ORV-076: Bank Reconciliation
+      // System bank balance is now 300. We reconcile with statement balance = 350.
+      const recPost = await api('/api/accounting/bank-reconcile', {
+        method: 'POST',
+        token: b2Tok,
+        body: {
+          bankAccountCode: '1010',
+          statementDate: todayIso(),
+          statementBalance: 350,
+          notes: 'فرق إيداع تحت المقاصة',
+        },
+      });
+      assert.equal(recPost.status, 200, JSON.stringify(recPost.data));
+      assert.equal(recPost.data.reconciliation.statementBalance, 350);
+      assert.equal(recPost.data.reconciliation.bookBalance, 300);
+      assert.equal(recPost.data.reconciliation.difference, 50);
+
+      // Verify reconciliation history retrieval
+      const recHistory = await api('/api/accounting/bank-reconciliations', { token: b2Tok });
+      assert.equal(recHistory.status, 200);
+      const recList = recHistory.data.reconciliations as Array<{ bank_account_code: string; difference: number; notes: string }>;
+      assert.ok(recList.length >= 1, 'Bank reconciliations list must contain the recorded reconciliation');
+      assert.equal(recList[0].bank_account_code, '1010');
+      assert.equal(recList[0].difference, 50);
+      assert.equal(recList[0].notes, 'فرق إيداع تحت المقاصة');
+
+      // 7) ORV-143: Digital Wallets CRUD via KV Store
+      const sampleWallets = [
+        {
+          id: 'w-test-1',
+          name: 'محفظة STC Pay المتجر',
+          provider: 'STC Pay',
+          accountCode: '1010',
+          accountNo: '0555555555',
+          feePct: 0.5,
+          active: true,
+        },
+        {
+          id: 'w-test-2',
+          name: 'محفظة مدى التجريبية',
+          provider: 'مدى / POS',
+          accountCode: '1010',
+          accountNo: 'TERM-99',
+          feePct: 1,
+          active: false,
+        },
+      ];
+
+      const saveWallets = await api('/api/kv/digitalWallets', {
+        method: 'POST',
+        token: b2Tok,
+        body: { value: sampleWallets },
+      });
+      assert.equal(saveWallets.status, 200);
+
+      const getWallets = await api('/api/kv/digitalWallets', { token: b2Tok });
+      assert.equal(getWallets.status, 200);
+      const fetchedWallets = getWallets.data.value as typeof sampleWallets;
+      assert.equal(fetchedWallets.length, 2);
+      assert.equal(fetchedWallets[0].name, 'محفظة STC Pay المتجر');
+      assert.equal(fetchedWallets[1].active, false);
+
+      // 8) Code audit checks: ensure robust matching and ConfirmSheet
+      const custodyUiSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CustodyCashExpensesViews.tsx'), 'utf8');
+      const mobileUtilsSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/MobileUtilitiesViews.tsx'), 'utf8');
+
+      assert.ok(custodyUiSrc.includes('isAccountMatch'), 'CustodyCashExpensesViews must use isAccountMatch helper');
+      assert.ok(custodyUiSrc.includes("code.startsWith('100') || a.code.startsWith('101')"), 'Must include expanded cash and bank accounts');
+      assert.ok(custodyUiSrc.includes('reconcileFilter'), 'Must include bank reconciliation status filter');
+      assert.ok(custodyUiSrc.includes('stmtTypeFilter'), 'Must include statement type filter (in/out)');
+      assert.ok(mobileUtilsSrc.includes('walletQuery'), 'MobileUtilitiesViews must support wallet searching');
+      assert.ok(mobileUtilsSrc.includes('ConfirmSheet'), 'MobileUtilitiesViews must use ConfirmSheet for wallet deletion');
+      assert.ok(mobileUtilsSrc.includes('walletToDelete'), 'MobileUtilitiesViews must track walletToDelete for deletion modal');
+    });
+
+    await test('42. Batch 3: Inventory & Stock (ORV-042..049): item CRUD, valuation, warehouses, categories/units, barcode & stock transfer', async () => {
+      const b3Email = `b3-inv-${Date.now()}@orvex.test`;
+      const regRes = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'مدير المخازن',
+          companyName: 'مؤسسة المخزون والشحن',
+          email: b3Email,
+          password: 'Password123!',
+          country: 'SA',
+          activityTemplate: 'distribution',
+          operationMode: 'team',
+        },
+      });
+      assert.equal(regRes.status, 201);
+      const b3Tok = String(regRes.data.token);
+
+      // 1) ORV-043 / ORV-042: Add item with opening stock and barcode
+      const itemRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: b3Tok,
+        body: {
+          name: 'جهاز لوحي ذكي برو',
+          sku: 'TAB-PRO-01',
+          barcode: '6281100223344',
+          price: 1500,
+          cost: 900,
+          minStock: 5,
+          openingStock: 20,
+        },
+      });
+      assert.equal(itemRes.status, 200, JSON.stringify(itemRes.data));
+      const itemId = itemRes.data.item.id as string;
+      assert.equal(itemRes.data.item.stockQty, 20);
+
+      // 2) ORV-042: List and filter items
+      const listItems = await api('/api/inventory/items', { token: b3Tok });
+      assert.equal(listItems.status, 200);
+      const itemsArr = listItems.data.items as Array<{ id: string; name: string; barcode: string; stockQty: number }>;
+      assert.ok(itemsArr.some((i) => i.id === itemId && i.barcode === '6281100223344'));
+
+      // 3) ORV-046: Add secondary warehouse
+      const whRes = await api('/api/inventory/meta', {
+        method: 'POST',
+        token: b3Tok,
+        body: { kind: 'warehouse', name: 'مستودع الفرع الشمالي' },
+      });
+      assert.equal(whRes.status, 200, JSON.stringify(whRes.data));
+      const whId = whRes.data.id as string;
+
+      const itemsResp = await api('/api/inventory/items', { token: b3Tok });
+      assert.equal(itemsResp.status, 200);
+      assert.ok((itemsResp.data.warehouses as Array<{ id: string }>).some((w) => w.id === whId));
+
+      // 4) ORV-048: Stock transfer from main warehouse to secondary warehouse
+      const warehousesList = itemsResp.data.warehouses as Array<{ id: string; name: string }>;
+      const mainWh = warehousesList.find((w) => w.id.endsWith(':wh-main') || w.name.includes('الرئيسي')) || warehousesList[0];
+      const trfRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: b3Tok,
+        body: {
+          kind: 'stock_transfer',
+          date: todayIso(),
+          warehouseId: mainWh.id,
+          toWarehouseId: whId,
+          memo: 'تحويل بضاعة للمستودع الفرعي',
+          lines: [{ itemId, qty: 5, cost: 900 }],
+        },
+      });
+      assert.equal(trfRes.status, 200, JSON.stringify(trfRes.data));
+
+      // Verify item move counts and warehouse breakdown
+      const listAfterTrf = await api('/api/inventory/items', { token: b3Tok });
+      assert.equal(listAfterTrf.status, 200);
+      const updatedItem = (listAfterTrf.data.items as Array<{ id: string; stockQty: number }>).find((i) => i.id === itemId);
+      assert.ok(updatedItem);
+      assert.equal(updatedItem.stockQty, 20); // Total aggregate stock remains 20
+
+      // 5) ORV-045: Categories and Units CRUD check
+      const catRes = await api('/api/inventory/meta', {
+        method: 'POST',
+        token: b3Tok,
+        body: { kind: 'category', name: 'إلكترونيات محمولة' },
+      });
+      assert.equal(catRes.status, 200);
+
+      const unitRes = await api('/api/inventory/meta', {
+        method: 'POST',
+        token: b3Tok,
+        body: { kind: 'unit', name: 'كرتونة' },
+      });
+      assert.equal(unitRes.status, 200);
+
+      // 6) ORV-049: Low stock alerts check (item minStock is 5, stock is 20 -> not low)
+      const lowStockApi = await api('/api/inventory/items?filter=low', { token: b3Tok });
+      assert.equal(lowStockApi.status, 200);
+
+      // Code source inspections for inventory UI components
+      const invUiSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/PartiesInventoryViews.tsx'), 'utf8');
+      const invHubSrc = fs.readFileSync(path.join(process.cwd(), 'src/lib/inventoryHub.ts'), 'utf8');
+
+      assert.ok(invHubSrc.includes('ORV-042') && invHubSrc.includes('ORV-049'), 'Inventory hub must include core inventory screens');
+      assert.ok(invUiSrc.includes('ORV-043') && invUiSrc.includes('ORV-047'), 'PartiesInventoryViews must support item editing (043) and barcode labels (047)');
+    });
+
+    await test('43. Batch 4: Inventory & Stocktake (ORV-050..057): multi-wh damaged, isolate guards, valuation masking, stocktake KV branch isolation, approved immutability & GL', async () => {
+      const b4Email = `b4-stk-${Date.now()}@orvex.test`;
+      const regRes = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'مالك شركة الجرد',
+          companyName: 'مؤسسة التقييم والجرد',
+          email: b4Email,
+          password: 'Password123!',
+          country: 'SA',
+          activityTemplate: 'distribution',
+          operationMode: 'team',
+        },
+      });
+      assert.equal(regRes.status, 201);
+      const ownerTok = String(regRes.data.token);
+      const tenantId = String(regRes.data.user.tenantId);
+
+      // Register a second tenant to confirm isolation
+      const otherEmail = `b4-other-${Date.now()}@orvex.test`;
+      const otherReg = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: 'مالك آخر',
+          companyName: 'منشأة معزولة',
+          email: otherEmail,
+          password: 'Password123!',
+          country: 'SA',
+          activityTemplate: 'retail',
+          operationMode: 'solo',
+        },
+      });
+      assert.equal(otherReg.status, 201);
+      const otherTok = String(otherReg.data.token);
+
+      // Add second branch + secondary warehouse
+      const br2Res = await api('/api/settings/branches', {
+        method: 'POST',
+        token: ownerTok,
+        body: { name: 'الفرع الشرقي', city: 'الدمام' },
+      });
+      assert.equal(br2Res.status, 200, JSON.stringify(br2Res.data));
+      const br2Id = String(br2Res.data.id);
+
+      const wh2Res = await api('/api/inventory/meta', {
+        method: 'POST',
+        token: ownerTok,
+        body: { kind: 'warehouse', name: 'مستودع الدمام', branchId: br2Id },
+      });
+      assert.equal(wh2Res.status, 200, JSON.stringify(wh2Res.data));
+      const wh2Id = String(wh2Res.data.id);
+      const mainWhId = `${tenantId}:wh-main`;
+      const damagedWhId = `${tenantId}:wh-damaged`;
+
+      // Add item with opening stock 20 @ cost 50, price 90
+      const itemRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          name: 'صنف جرد اختباري',
+          sku: 'STK-ITM-01',
+          barcode: '6289900112233',
+          price: 90,
+          cost: 50,
+          minStock: 3,
+          openingStock: 20,
+        },
+      });
+      assert.equal(itemRes.status, 200, JSON.stringify(itemRes.data));
+      const itemId = String(itemRes.data.item.id);
+
+      // Transfer 6 units to wh2
+      const trfRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          kind: 'stock_transfer',
+          date: todayIso(),
+          warehouseId: mainWhId,
+          toAccountId: `wh:${wh2Id}`,
+          memo: 'تحويل لمستودع الدمام',
+          lines: [{ itemId, loc: `wh:${mainWhId}`, qty: 6 }],
+        },
+      });
+      assert.equal(trfRes.status, 200, JSON.stringify(trfRes.data));
+
+      // ORV-050: Reject isolating from damaged warehouse itself
+      const badIso = await api('/api/docs/post', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          kind: 'isolate',
+          date: todayIso(),
+          warehouseId: damagedWhId,
+          reason: 'تجربة خاطئة',
+          lines: [{ itemId, loc: `wh:${damagedWhId}`, qty: 1 }],
+        },
+      });
+      assert.equal(badIso.status, 400);
+
+      // ORV-050: Isolate 2 units from secondary warehouse wh2
+      const isoRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          kind: 'isolate',
+          date: todayIso(),
+          warehouseId: wh2Id,
+          reason: 'تلف نقل',
+          lines: [{ itemId, loc: `wh:${wh2Id}`, qty: 2 }],
+        },
+      });
+      assert.equal(isoRes.status, 200, JSON.stringify(isoRes.data));
+
+      // Verify owner sees damagedQty === 2 across ALL warehouses (previously missed non-main wh!)
+      const itemsAfterIso = await api('/api/inventory/items', { token: ownerTok });
+      assert.equal(itemsAfterIso.status, 200);
+      const itAfterIso = (itemsAfterIso.data.items as Array<{ id: string; damagedQty: number; stockValue: number; whStocks: Record<string, number> }>).find((i) => i.id === itemId)!;
+      assert.equal(itAfterIso.damagedQty, 2, 'damagedQty must include secondary warehouse isolations');
+      assert.equal(itAfterIso.whStocks[wh2Id], 4, 'wh2 good stock should be 6 - 2 = 4');
+      assert.equal(itAfterIso.stockValue, 1000, 'total valuation at cost 50 * 20 should be 1000');
+
+      // ORV-051: Cost & stockValue masked for user without cost permission (ORV-051 view disabled)
+      const noCostEmail = `b4-nocost-${Date.now()}@orvex.test`;
+      const noCostRes = await api('/api/hr/users', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          name: 'مسؤول عد فقط',
+          email: noCostEmail,
+          password: 'Password123!',
+          roleKey: 'stock',
+          branchId: br2Id,
+          allowedWarehouses: [wh2Id],
+          perms: {
+            'ORV-042': ['view'],
+            'ORV-052': ['view'],
+            'ORV-053': ['view', 'add'],
+            'ORV-054': ['view', 'add'],
+            'ORV-055': ['view', 'add', 'edit'],
+          },
+        },
+      });
+      assert.ok([200, 201].includes(noCostRes.status), JSON.stringify(noCostRes.data));
+      const noCostLogin = await api('/api/auth/login', {
+        method: 'POST',
+        body: { email: noCostEmail, password: 'Password123!' },
+      });
+      assert.equal(noCostLogin.status, 200);
+      const workerTok = String(noCostLogin.data.token);
+
+      const workerItems = await api('/api/inventory/items', { token: workerTok });
+      assert.equal(workerItems.status, 200);
+      const wItem = (workerItems.data.items as Array<{ id: string; cost: number; stockValue: number; damagedQty: number }>).find((i) => i.id === itemId)!;
+      assert.equal(wItem.cost, 0, 'cost must be masked without ORV-051/cost permission');
+      assert.equal(wItem.stockValue, 0, 'stockValue must be masked without ORV-051/cost permission');
+      assert.equal(wItem.damagedQty, 2, 'branch worker must see damagedQty for their scoped warehouse');
+
+      // ORV-052..056: Stocktake KV validation
+      const badKv = await api('/api/kv/stocktakes', {
+        method: 'POST',
+        token: ownerTok,
+        body: { value: { invalid: true } },
+      });
+      assert.equal(badKv.status, 400);
+
+      const dupKv = await api('/api/kv/stocktakes', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          value: [
+            { id: 'STK-DUP', date: todayIso(), scope: 'مكرر', whId: mainWhId, status: 'counting', lines: [] },
+            { id: 'STK-DUP', date: todayIso(), scope: 'مكرر', whId: mainWhId, status: 'counting', lines: [] },
+          ],
+        },
+      });
+      assert.equal(dupKv.status, 400);
+
+      // Save Branch A (STK-001) and Branch B (STK-002) drafts
+      const saveDraftsRes = await api('/api/kv/stocktakes', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          value: [
+            {
+              id: 'STK-001',
+              date: todayIso(),
+              scope: 'المستودع الرئيسي',
+              whId: mainWhId,
+              status: 'counting',
+              lines: [{ itemId, itemName: 'صنف جرد اختباري', systemQty: 14, countedQty: 14, reason: '' }],
+            },
+            {
+              id: 'STK-002',
+              date: todayIso(),
+              scope: 'مستودع الدمام',
+              whId: wh2Id,
+              branchId: br2Id,
+              status: 'counting',
+              lines: [{ itemId, itemName: 'صنف جرد اختباري', systemQty: 4, countedQty: 3, reason: 'فقدان بالعد' }],
+            },
+          ],
+        },
+      });
+      assert.equal(saveDraftsRes.status, 200, JSON.stringify(saveDraftsRes.data));
+
+      // Branch B worker sees ONLY STK-002
+      const workerGetStk = await api('/api/kv/stocktakes', { token: workerTok });
+      assert.equal(workerGetStk.status, 200);
+      const workerStks = workerGetStk.data.value as Array<{ id: string }>;
+      assert.deepEqual(workerStks.map((s) => s.id), ['STK-002']);
+
+      // Branch B worker saving STK-002 does NOT wipe out Branch A's STK-001
+      const workerSaveOwn = await api('/api/kv/stocktakes', {
+        method: 'POST',
+        token: workerTok,
+        body: {
+          value: [
+            {
+              id: 'STK-002',
+              date: todayIso(),
+              scope: 'مستودع الدمام',
+              whId: wh2Id,
+              branchId: br2Id,
+              status: 'counting',
+              lines: [{ itemId, itemName: 'صنف جرد اختباري', systemQty: 4, countedQty: 3, reason: 'عجز موثق بالفرع' }],
+            },
+          ],
+        },
+      });
+      assert.equal(workerSaveOwn.status, 200, JSON.stringify(workerSaveOwn.data));
+
+      // Branch B worker CANNOT overwrite Branch A's STK-001
+      const workerTamperOther = await api('/api/kv/stocktakes', {
+        method: 'POST',
+        token: workerTok,
+        body: {
+          value: [
+            {
+              id: 'STK-001',
+              date: todayIso(),
+              scope: 'المستودع الرئيسي',
+              whId: mainWhId,
+              status: 'counting',
+              lines: [],
+            },
+          ],
+        },
+      });
+      assert.equal(workerTamperOther.status, 403);
+
+      // Owner still sees BOTH STK-001 and STK-002
+      const ownerGetStk = await api('/api/kv/stocktakes', { token: ownerTok });
+      assert.equal(ownerGetStk.status, 200);
+      const ownerStkIds = (ownerGetStk.data.value as Array<{ id: string }>).map((s) => s.id).sort();
+      assert.deepEqual(ownerStkIds, ['STK-001', 'STK-002']);
+
+      // Cross-tenant isolation: other tenant sees empty stocktakes
+      const otherStk = await api('/api/kv/stocktakes', { token: otherTok });
+      assert.equal(otherStk.status, 200);
+      assert.equal(otherStk.data.value, null);
+
+      // Stocktake approval: reject missing reason, then approve with reason
+      const stkNoReason = await api('/api/docs/post', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          kind: 'stocktake',
+          warehouseId: wh2Id,
+          date: todayIso(),
+          lines: [{ itemId, loc: `wh:${wh2Id}`, countedQty: 3, reason: '' }],
+        },
+      });
+      assert.equal(stkNoReason.status, 400);
+
+      const stkPost = await api('/api/docs/post', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          kind: 'stocktake',
+          warehouseId: wh2Id,
+          date: todayIso(),
+          reason: 'عجز موثق بالفرع',
+          lines: [{ itemId, loc: `wh:${wh2Id}`, countedQty: 3, reason: 'عجز موثق بالفرع' }],
+        },
+      });
+      assert.equal(stkPost.status, 200, JSON.stringify(stkPost.data));
+
+      // Verify wh2 stock dropped from 4 to 3 and trial balance is balanced
+      const itemsAfterStk = await api('/api/inventory/items', { token: ownerTok });
+      const itAfterStk = (itemsAfterStk.data.items as Array<{ id: string; whStocks: Record<string, number> }>).find((i) => i.id === itemId)!;
+      assert.equal(itAfterStk.whStocks[wh2Id], 3);
+      const tbRes = await api('/api/accounting/overview', { token: ownerTok });
+      assert.equal(tbRes.status, 200);
+      assert.equal(tbRes.data.trialBalance.balanced, true, 'trial balance must stay balanced after isolate + stocktake');
+
+      // Mark STK-002 approved and verify immutability (cannot modify or delete approved draft)
+      const approveKv = await api('/api/kv/stocktakes', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          value: [
+            {
+              id: 'STK-001',
+              date: todayIso(),
+              scope: 'المستودع الرئيسي',
+              whId: mainWhId,
+              status: 'counting',
+              lines: [{ itemId, itemName: 'صنف جرد اختباري', systemQty: 14, countedQty: 14, reason: '' }],
+            },
+            {
+              id: 'STK-002',
+              date: todayIso(),
+              scope: 'مستودع الدمام',
+              whId: wh2Id,
+              branchId: br2Id,
+              status: 'approved',
+              lines: [{ itemId, itemName: 'صنف جرد اختباري', systemQty: 4, countedQty: 3, reason: 'عجز موثق بالفرع' }],
+            },
+          ],
+        },
+      });
+      assert.equal(approveKv.status, 200);
+
+      const tamperApproved = await api('/api/kv/stocktakes', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          value: [
+            {
+              id: 'STK-002',
+              date: todayIso(),
+              scope: 'مستودع الدمام',
+              whId: wh2Id,
+              branchId: br2Id,
+              status: 'counting',
+              lines: [{ itemId, itemName: 'صنف جرد اختباري', systemQty: 4, countedQty: 4, reason: '' }],
+            },
+          ],
+        },
+      });
+      assert.equal(tamperApproved.status, 400);
+
+      const deleteApproved = await api('/api/kv/stocktakes', {
+        method: 'POST',
+        token: ownerTok,
+        body: { value: [] },
+      });
+      assert.equal(deleteApproved.status, 400);
+
+      // Deleting unapproved draft STK-001 while preserving approved STK-002 succeeds
+      const deleteUnapproved = await api('/api/kv/stocktakes', {
+        method: 'POST',
+        token: ownerTok,
+        body: {
+          value: [
+            {
+              id: 'STK-002',
+              date: todayIso(),
+              scope: 'مستودع الدمام',
+              whId: wh2Id,
+              branchId: br2Id,
+              status: 'approved',
+              lines: [{ itemId, itemName: 'صنف جرد اختباري', systemQty: 4, countedQty: 3, reason: 'عجز موثق بالفرع' }],
+            },
+          ],
+        },
+      });
+      assert.equal(deleteUnapproved.status, 200);
+
+      // UI source verification for Batch 4 screens ORV-050..057
+      const invUiSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/PartiesInventoryViews.tsx'), 'utf8');
+      assert.ok(invUiSrc.includes('isolateWhId') && invUiSrc.includes('isolateSubmitting'), 'ORV-050 must support warehouse selector and busy guard');
+      assert.ok(invUiSrc.includes('valuationSort') && invUiSrc.includes('orvex-stock-valuation'), 'ORV-051 must support valuation sort and PDF export');
+      assert.ok(invUiSrc.includes('stkToDelete') && invUiSrc.includes('ConfirmSheet') && invUiSrc.includes('orvex-stocktake-report'), 'ORV-052..057 must support draft delete confirmation and reports export');
+    });
+
+    // 44. Batch 5 (ORV-030..037): Suppliers CRUD/disable, statements, payment vouchers, aging payables, purchase drafts/post, RBAC & isolation
+    await test('44. Batch 5 (ORV-030..037): Suppliers, statements, payments, aging payables, purchases, RBAC & isolation', async () => {
+      const regA = await api('/api/auth/register', {
+        method: 'POST',
+        body: { companyName: 'منشأة دفعة 5 أ', name: 'المالك أ', email: `b5a_${Date.now()}@test.local`, password: 'Password123!' },
+      });
+      assert.ok(regA.status === 200 || regA.status === 201);
+      const tokA = regA.data.token as string;
+      const tidA = regA.data.user.tenantId as string;
+
+      const regB = await api('/api/auth/register', {
+        method: 'POST',
+        body: { companyName: 'منشأة دفعة 5 ب', name: 'المالك ب', email: `b5b_${Date.now()}@test.local`, password: 'Password123!' },
+      });
+      assert.ok(regB.status === 200 || regB.status === 201);
+      const tokB = regB.data.token as string;
+
+      // Fund cashbox (1000) with 5000 opening receipt
+      const cap = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: { kind: 'receipt', toAccountId: '3000', amount: 5000, payMethod: 'cash', memo: 'رأس مال اختباري' },
+      });
+      assert.equal(cap.status, 200);
+
+      // Enable VAT 15% exclusive
+      assert.equal((await api('/api/settings', { method: 'PUT', token: tokA, body: { taxEnabled: true, taxRate: 15, taxMode: 'exclusive' } })).status, 200);
+
+      // Validation checks on supplier create (empty name, invalid type, invalid lat)
+      assert.equal((await api('/api/parties', { method: 'POST', token: tokA, body: { type: 'supplier', name: '   ' } })).status, 400);
+      assert.equal((await api('/api/parties', { method: 'POST', token: tokA, body: { type: 'invalid_type', name: 'مورد' } })).status, 400);
+      assert.equal((await api('/api/parties', { method: 'POST', token: tokA, body: { type: 'supplier', name: 'مورد', lat: 'abc' } })).status, 400);
+
+      // Create customer and supplier
+      const custRes = await api('/api/parties', { method: 'POST', token: tokA, body: { type: 'customer', name: 'عميل عزل أ', phone: '0500001111' } });
+      assert.equal(custRes.status, 200);
+      const custId = custRes.data.party.id as string;
+
+      const supRes = await api('/api/parties', {
+        method: 'POST',
+        token: tokA,
+        body: { type: 'supplier', name: 'مورد النخبة', shopName: 'مؤسسة النخبة', phone: '0551112222', city: 'الرياض' },
+      });
+      assert.equal(supRes.status, 200);
+      const supId = supRes.data.party.id as string;
+
+      // Block flipping existing supplier type -> customer
+      const flipType = await api('/api/parties', {
+        method: 'POST',
+        token: tokA,
+        body: { id: supId, type: 'customer', name: 'مورد النخبة' },
+      });
+      assert.equal(flipType.status, 400, 'Must block flipping supplier type to customer');
+
+      // Edit supplier & disable/reactivate without deleting
+      const editSup = await api('/api/parties', {
+        method: 'POST',
+        token: tokA,
+        body: { id: supId, type: 'supplier', name: 'مورد النخبة المحدّث', active: false },
+      });
+      assert.equal(editSup.status, 200);
+      assert.equal(editSup.data.party.name, 'مورد النخبة المحدّث');
+      assert.equal(editSup.data.party.active, 0);
+
+      const reactivateSup = await api('/api/parties', {
+        method: 'POST',
+        token: tokA,
+        body: { id: supId, type: 'supplier', active: true },
+      });
+      assert.equal(reactivateSup.status, 200);
+      assert.equal(reactivateSup.data.party.active, 1);
+
+      // Tenant B isolation on supplier edit & statement
+      assert.equal((await api('/api/parties', { method: 'POST', token: tokB, body: { id: supId, type: 'supplier', name: 'اختراق' } })).status, 403);
+      assert.equal((await api(`/api/parties/${supId}/statement`, { token: tokB })).status, 404);
+
+      // Create second branch & branch-scoped supplier + user for branch scoping test
+      const br2 = await api('/api/settings/branches', { method: 'POST', token: tokA, body: { name: 'فرع جدة دفعة 5' } });
+      assert.equal(br2.status, 200);
+      const br2Id = br2.data.id as string;
+
+      const supBr2Res = await api('/api/parties', {
+        method: 'POST',
+        token: tokA,
+        body: { type: 'supplier', name: 'مورد فرع جدة', branchId: br2Id },
+      });
+      assert.equal(supBr2Res.status, 200);
+      const supBr2Id = supBr2Res.data.party.id as string;
+
+      // Create item
+      const itemRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: tokA,
+        body: { name: 'صنف مشتريات دفعة 5', price: 120, cost: 50, unitName: 'كرتون', barcode: `B5-${Date.now()}` },
+      });
+      assert.equal(itemRes.status, 200);
+      assert.equal(itemRes.data.item.unit_name, 'كرتون');
+      const itemId = itemRes.data.item.id as string;
+
+      // Create purchase DRAFT with 10% discount + supplierInvoiceNo (10 x 100 = 1000 gross, -100 disc = 900 net, +135 VAT = 1035 total)
+      const draftRes = await api('/api/docs/draft', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          kind: 'purchase',
+          partyId: supId,
+          payMethod: 'credit',
+          taxKind: 'standard',
+          discountType: 'percent',
+          discountValue: 10,
+          supplierInvoiceNo: 'B5-SUP-001',
+          memo: 'مسودة شراء اختبارية',
+          lines: [{ itemId, qty: 10, price: 100, discount: 0 }],
+        },
+      });
+      assert.equal(draftRes.status, 200, JSON.stringify(draftRes.data));
+      const draftId = draftRes.data.doc.id as string;
+
+      // Post draft preserving discount & supplierInvoiceNo
+      const postRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          id: draftId,
+          kind: 'purchase',
+          partyId: supId,
+          payMethod: 'credit',
+          taxKind: 'standard',
+          discountType: 'percent',
+          discountValue: 10,
+          supplierInvoiceNo: 'B5-SUP-001',
+          memo: 'مسودة شراء اختبارية',
+          lines: [{ itemId, qty: 10, price: 100, discount: 0 }],
+        },
+      });
+      assert.equal(postRes.status, 200, JSON.stringify(postRes.data));
+      assert.equal(postRes.data.doc.supplier_invoice_no, 'B5-SUP-001');
+      assert.equal(Number(postRes.data.doc.discount_amount), 100);
+      assert.equal(Number(postRes.data.doc.total), 1035);
+
+      // Post credit purchase in branch 2 so branch scoping on aging payable can be tested
+      const br2Pur = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          kind: 'purchase',
+          partyId: supBr2Id,
+          branchId: br2Id,
+          payMethod: 'credit',
+          taxKind: 'zero',
+          lines: [{ itemId, qty: 2, price: 100, discount: 0 }],
+        },
+      });
+      assert.equal(br2Pur.status, 200, JSON.stringify(br2Pur.data));
+
+      // Verify stock increased to 12 and supplier statement shows 1035
+      const itemsCheck = await api('/api/inventory/items', { token: tokA });
+      const itRow = (itemsCheck.data.items as Array<{ id: string; stockQty: number; cost: number }>).find((i) => i.id === itemId)!;
+      assert.equal(itRow.stockQty, 12);
+      const stmt1 = await api(`/api/parties/${supId}/statement`, { token: tokA });
+      assert.equal(stmt1.status, 200);
+      assert.equal(stmt1.data.balance, 1035);
+
+      // Pay supplier 400 (cash) against the purchase invoice -> remaining 635
+      const payRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          kind: 'payment',
+          partyId: supId,
+          origDocId: postRes.data.doc.id,
+          payMethod: 'cash',
+          amount: 400,
+          memo: 'دفعة جزئية لمورد النخبة',
+        },
+      });
+      assert.equal(payRes.status, 200, JSON.stringify(payRes.data));
+      const stmt2 = await api(`/api/parties/${supId}/statement`, { token: tokA });
+      assert.equal(stmt2.data.balance, 635);
+
+      // Aging payable shows 635 for supId + 200 for supBr2Id = 835 total for owner
+      const agingOwner = await api('/api/reports/aging?type=payable', { token: tokA });
+      assert.equal(agingOwner.status, 200);
+      assert.equal(agingOwner.data.buckets.total, 835);
+      assert.equal((await api('/api/reports/aging?type=bad', { token: tokA })).status, 400);
+
+      // Auto-allocate on supplier must succeed without touching 'pos' kind
+      const unallocPay = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: { kind: 'payment', partyId: supId, payMethod: 'cash', amount: 135, memo: 'دفعة على الحساب العام' },
+      });
+      assert.equal(unallocPay.status, 200);
+      const allocRes = await api(`/api/parties/${supId}/auto-allocate`, { method: 'POST', token: tokA });
+      assert.equal(allocRes.status, 200);
+      assert.equal(allocRes.data.allocatedCount, 1);
+      const stmt3 = await api(`/api/parties/${supId}/statement`, { token: tokA });
+      assert.equal(stmt3.data.balance, 500);
+
+      // Trial balance stays balanced
+      const tbRes = await api('/api/accounting/overview', { token: tokA });
+      assert.equal(tbRes.status, 200);
+      assert.equal(tbRes.data.trialBalance.balanced, true, 'trial balance must remain balanced');
+
+      // RBAC cross-type statement & aging tests
+      const supOnlyEmail = `suponly_${Date.now()}@test.local`;
+      const supOnlyCreate = await api('/api/hr/users', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          name: 'موظف موردين',
+          email: supOnlyEmail,
+          password: 'Password123!',
+          roleKey: 'stock',
+          perms: {
+            'ORV-033': ['view'],
+            'ORV-035': ['view'],
+          },
+        },
+      });
+      assert.equal(supOnlyCreate.status, 200, JSON.stringify(supOnlyCreate.data));
+      assert.ok(supOnlyCreate.data.id, 'user id must be returned');
+      const supOnlyLogin = await api('/api/auth/login', { method: 'POST', body: { email: supOnlyEmail, password: 'Password123!' } });
+      assert.equal(supOnlyLogin.status, 200);
+      const supOnlyTok = supOnlyLogin.data.token as string;
+
+      // Only sees suppliers in /api/parties
+      const partiesSupOnly = await api('/api/parties', { token: supOnlyTok });
+      assert.equal(partiesSupOnly.status, 200);
+      assert.ok((partiesSupOnly.data.parties as Array<{ type: string }>).every((p) => p.type === 'supplier'), 'Must only return suppliers');
+      assert.equal((await api('/api/parties?type=customer', { token: supOnlyTok })).status, 403);
+
+      // Can read supplier statement (ORV-033), CANNOT read customer statement (ORV-025)
+      assert.equal((await api(`/api/parties/${supId}/statement`, { token: supOnlyTok })).status, 200);
+      assert.equal((await api(`/api/parties/${custId}/statement`, { token: supOnlyTok })).status, 403);
+
+      // Can read payable aging (ORV-035), CANNOT read receivable aging
+      assert.equal((await api('/api/reports/aging?type=payable', { token: supOnlyTok })).status, 200);
+      assert.equal((await api('/api/reports/aging?type=receivable', { token: supOnlyTok })).status, 403);
+
+      // UI source checks for Batch 5 fixes
+      const piSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/PartiesInventoryViews.tsx'), 'utf8');
+      const purScreenSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/PurchaseInvoiceScreen.tsx'), 'utf8');
+      const spSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/SalesPurchasesViews.tsx'), 'utf8');
+      assert.ok(piSrc.includes('confirmToggleSupplier') && piSrc.includes('partySaving') && piSrc.includes('agingError'), 'ORV-030..035 UI must include disable toggle, busy lock, and aging error state');
+      assert.ok(purScreenSrc.includes('unitName: newItemUnit') && purScreenSrc.includes('setSavedDoc(res.doc)') && purScreenSrc.includes('setOrigDocId?.(d.orig_doc_id'), 'ORV-037 UI must unwrap res.doc, send unitName, and restore origDocId');
+      assert.ok(spSrc.includes('postingDraftId') && spSrc.includes('pagedError') && spSrc.includes('supplierInvoiceNo: d.supplier_invoice_no'), 'ORV-036 UI must guard draft posting, preserve draft fields, and display errors');
+    });
+
+    // 45. Batch 6 (ORV-038..041, ORV-012..015): Goods receipt, purchase return, avg cost, PO lifecycle, sales list, sales invoice/lines/payment
+    await test('45. Batch 6 (ORV-038..041, ORV-012..015): PO lifecycle, receive guards, purchase return, avg cost, sales list & invoice', async () => {
+      const regA = await api('/api/auth/register', {
+        method: 'POST',
+        body: { companyName: 'منشأة دفعة 6 أ', name: 'المالك أ', email: `b6a_${Date.now()}@test.local`, password: 'Password123!' },
+      });
+      assert.ok(regA.status === 200 || regA.status === 201);
+      const tokA = regA.data.token as string;
+      const tidA = regA.data.user.tenantId as string;
+
+      const regB = await api('/api/auth/register', {
+        method: 'POST',
+        body: { companyName: 'منشأة دفعة 6 ب', name: 'المالك ب', email: `b6b_${Date.now()}@test.local`, password: 'Password123!' },
+      });
+      assert.ok(regB.status === 200 || regB.status === 201);
+      const tokB = regB.data.token as string;
+
+      // Fund cashbox and enable VAT 15% exclusive
+      assert.equal(
+        (await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'receipt', toAccountId: '3000', amount: 10000, payMethod: 'cash', memo: 'رأس مال دفعة 6' } })).status,
+        200,
+      );
+      assert.equal((await api('/api/settings', { method: 'PUT', token: tokA, body: { taxEnabled: true, taxRate: 15, taxMode: 'exclusive' } })).status, 200);
+
+      // Setup supplier, customer (with credit limit), item, and unit
+      const supRes = await api('/api/parties', { method: 'POST', token: tokA, body: { type: 'supplier', name: 'مورد دفعة 6', phone: '0552223333' } });
+      assert.equal(supRes.status, 200);
+      const supId = supRes.data.party.id as string;
+
+      const custRes = await api('/api/parties', { method: 'POST', token: tokA, body: { type: 'customer', name: 'عميل دفعة 6', phone: '0502223333', creditLimit: 500 } });
+      assert.equal(custRes.status, 200);
+      const custId = custRes.data.party.id as string;
+
+      const itemRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: tokA,
+        body: { name: 'منتج دفعة 6', price: 200, cost: 50, unitName: 'حبة', barcode: `B6-${Date.now()}` },
+      });
+      assert.equal(itemRes.status, 200);
+      const itemId = itemRes.data.item.id as string;
+
+      // Fetch warehouses (find main and damaged)
+      const invRes = await api('/api/inventory/items', { token: tokA });
+      assert.equal(invRes.status, 200);
+      const whList = (invRes.data.warehouses || []) as Array<{ id: string; kind: string; name: string }>;
+      const mainWh = whList.find((w) => w.kind !== 'damaged')!;
+      const damagedWh = whList.find((w) => w.kind === 'damaged');
+
+      // --- ORV-041: Purchase Orders lifecycle ---
+      const po1 = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: { kind: 'order', partyId: supId, payMethod: 'credit', paid: 0, lines: [{ itemId, qty: 10, price: 80 }] },
+      });
+      assert.equal(po1.status, 200, JSON.stringify(po1.data));
+      const po1Id = po1.data.doc.id as string;
+
+      // Verify PO is non-financial (no stock added yet)
+      const itAfterPo = ((await api('/api/inventory/items', { token: tokA })).data.items as Array<{ id: string; stockQty: number }>).find((i) => i.id === itemId)!;
+      assert.equal(itAfterPo.stockQty, 0, 'PO must not add stock before receiving');
+
+      // Create second PO and void it (mandatory reason)
+      const po2 = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: { kind: 'order', partyId: supId, payMethod: 'credit', paid: 0, lines: [{ itemId, qty: 3, price: 80 }] },
+      });
+      assert.equal(po2.status, 200);
+      const po2Id = po2.data.doc.id as string;
+      assert.equal((await api(`/api/docs/${po2Id}/void`, { method: 'POST', token: tokA, body: { reason: '' } })).status, 400, 'Voiding PO requires mandatory reason');
+      assert.equal((await api(`/api/docs/${po2Id}/void`, { method: 'POST', token: tokA, body: { reason: 'إلغاء تجريبي للطلب' } })).status, 200);
+
+      // --- ORV-038: Goods Receipt hardening ---
+      if (damagedWh) {
+        const dmgRecv = await api(`/api/docs/${po1Id}/receive`, {
+          method: 'POST',
+          token: tokA,
+          body: { warehouseId: damagedWh.id, lines: [{ itemId, qty: 10, price: 80 }] },
+        });
+        assert.equal(dmgRecv.status, 400, 'Must reject receiving PO into damaged warehouse');
+      }
+
+      // Invalid date format rejected
+      assert.equal(
+        (await api(`/api/docs/${po1Id}/receive`, { method: 'POST', token: tokA, body: { warehouseId: mainWh.id, date: 'bad-date' } })).status,
+        400,
+      );
+
+      // Invalid qty (<= 0) rejected
+      assert.equal(
+        (await api(`/api/docs/${po1Id}/receive`, { method: 'POST', token: tokA, body: { warehouseId: mainWh.id, lines: [{ itemId, qty: 0, price: 80 }] } })).status,
+        400,
+      );
+
+      // Closed period rejected
+      const closedYm = '2020-01';
+      db.prepare("INSERT INTO closed_periods (id, tenant_id, period, closed_by, closed_at, status, reason) VALUES (?, ?, ?, ?, ?, 'closed', 'اختبار إقفال')").run(
+        `cp_${Date.now()}`,
+        tidA,
+        closedYm,
+        regA.data.user.id,
+        nowIso(),
+      );
+      assert.equal(
+        (await api(`/api/docs/${po1Id}/receive`, { method: 'POST', token: tokA, body: { warehouseId: mainWh.id, date: '2020-01-15' } })).status,
+        400,
+        'Must block receiving PO inside a closed period',
+      );
+
+      // Receiver user with ORV-038:view+post ONLY (no edit) cannot backdate receipt
+      const recvEmail = `recv_${Date.now()}@test.local`;
+      const recvUser = await api('/api/hr/users', {
+        method: 'POST',
+        token: tokA,
+        body: { name: 'مستلم فقط', email: recvEmail, password: 'Password123!', roleKey: 'stock', perms: { 'ORV-038': ['view', 'post'] } },
+      });
+      assert.equal(recvUser.status, 200);
+      const recvTok = (await api('/api/auth/login', { method: 'POST', body: { email: recvEmail, password: 'Password123!' } })).data.token as string;
+      const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+      assert.equal(
+        (await api(`/api/docs/${po1Id}/receive`, { method: 'POST', token: recvTok, body: { warehouseId: mainWh.id, date: yesterday } })).status,
+        403,
+        'Must block backdating receive without ORV-038:edit',
+      );
+
+      // Valid receive of PO1 (10 units @ 80 = 800, debit Inventory / credit GR/IR 2050)
+      const recvOk = await api(`/api/docs/${po1Id}/receive`, {
+        method: 'POST',
+        token: recvTok,
+        body: { warehouseId: mainWh.id, date: todayIso(), lines: [{ itemId, qty: 10, price: 80 }] },
+      });
+      assert.equal(recvOk.status, 200, JSON.stringify(recvOk.data));
+      assert.equal(recvOk.data.stockAdded, true);
+
+      // Double receive blocked
+      assert.equal(
+        (await api(`/api/docs/${po1Id}/receive`, { method: 'POST', token: tokA, body: { warehouseId: mainWh.id } })).status,
+        400,
+        'Double receive of same PO must be rejected',
+      );
+
+      // Convert received PO to purchase invoice (clears GR/IR without re-adding stock)
+      const invFromPo = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          kind: 'purchase',
+          origDocId: po1Id,
+          partyId: supId,
+          payMethod: 'credit',
+          taxKind: 'zero',
+          lines: [{ itemId, qty: 10, price: 80, loc: `wh:${mainWh.id}` }],
+        },
+      });
+      assert.equal(invFromPo.status, 200, JSON.stringify(invFromPo.data));
+      const itAfterInv = ((await api('/api/inventory/items', { token: tokA })).data.items as Array<{ id: string; stockQty: number; cost: number; stockValue: number }>).find((i) => i.id === itemId)!;
+      assert.equal(itAfterInv.stockQty, 10, 'Converting received PO to purchase must NOT double-add stock');
+      assert.equal(itAfterInv.cost, 80, 'Average cost should now be 80');
+      assert.equal(itAfterInv.stockValue, 800);
+
+      // Direct purchase invoice with 10% invoice discount for ORV-039 & ORV-040 (10 units @ 100 - 10% = 900 net, avg cost = (800+900)/20 = 85)
+      const purDisc = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          kind: 'purchase',
+          partyId: supId,
+          payMethod: 'credit',
+          taxKind: 'zero',
+          discountType: 'percent',
+          discountValue: 10,
+          lines: [{ itemId, qty: 10, price: 100, loc: `wh:${mainWh.id}` }],
+        },
+      });
+      assert.equal(purDisc.status, 200, JSON.stringify(purDisc.data));
+      const purDiscId = purDisc.data.doc.id as string;
+
+      // Receive-only confirmation on direct purchase invoice does NOT re-add stock
+      const recvInv = await api(`/api/docs/${purDiscId}/receive`, { method: 'POST', token: tokA, body: { warehouseId: mainWh.id } });
+      assert.equal(recvInv.status, 200);
+      assert.equal(recvInv.data.stockAdded, false);
+
+      // --- ORV-040: Weighted Average Cost + Cost Masking RBAC ---
+      const itAfterPur2 = ((await api('/api/inventory/items', { token: tokA })).data.items as Array<{ id: string; stockQty: number; cost: number; stockValue: number }>).find((i) => i.id === itemId)!;
+      assert.equal(itAfterPur2.stockQty, 20);
+      assert.equal(itAfterPur2.cost, 85);
+      assert.equal(itAfterPur2.stockValue, 1700);
+
+      // --- ORV-039: Purchase Return + RBAC + Cross-tenant isolation ---
+      const retOnlyEmail = `ret039_${Date.now()}@test.local`;
+      const retOnlyUser = await api('/api/hr/users', {
+        method: 'POST',
+        token: tokA,
+        body: { name: 'مرتجع شراء فقط', email: retOnlyEmail, password: 'Password123!', roleKey: 'stock', perms: { 'ORV-039': ['view', 'add', 'post'] } },
+      });
+      assert.equal(retOnlyUser.status, 200);
+      const retOnlyTok = (await api('/api/auth/login', { method: 'POST', body: { email: retOnlyEmail, password: 'Password123!' } })).data.token as string;
+
+      // Partial purchase return of 4 units linked to discounted purchase (net unit price = 90 -> 360 total)
+      const pRet = await api('/api/docs/post', {
+        method: 'POST',
+        token: retOnlyTok,
+        body: {
+          kind: 'purchase_return',
+          origDocId: purDiscId,
+          partyId: supId,
+          payMethod: 'credit',
+          lines: [{ itemId, qty: 4, price: 90, loc: `wh:${mainWh.id}` }],
+        },
+      });
+      assert.equal(pRet.status, 200, JSON.stringify(pRet.data));
+      assert.equal(Number(pRet.data.doc.total), 360);
+
+      // Over-returning remaining 6 units (try 7) must fail
+      assert.equal(
+        (
+          await api('/api/docs/post', {
+            method: 'POST',
+            token: retOnlyTok,
+            body: {
+              kind: 'purchase_return',
+              origDocId: purDiscId,
+              partyId: supId,
+              payMethod: 'credit',
+              lines: [{ itemId, qty: 7, price: 90, loc: `wh:${mainWh.id}` }],
+            },
+          })
+        ).status,
+        400,
+        'Over-returning purchase qty must be rejected',
+      );
+
+      // Cross-tenant return attempt must fail
+      const crossRet = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokB,
+        body: {
+          kind: 'purchase_return',
+          origDocId: purDiscId,
+          partyId: supId,
+          payMethod: 'credit',
+          taxKind: 'zero',
+          lines: [{ itemId, qty: 1, price: 90 }],
+        },
+      });
+      assert.ok(crossRet.status === 400 || crossRet.status === 403 || crossRet.status === 404);
+
+      // ORV-039:view user can list GET /api/docs and receives ONLY purchase_return docs
+      const retDocsList = await api('/api/docs?kinds=purchase_return,sale', { token: retOnlyTok });
+      assert.equal(retDocsList.status, 200);
+      assert.ok((retDocsList.data.docs as Array<{ kind: string }>).length >= 1);
+      assert.ok((retDocsList.data.docs as Array<{ kind: string }>).every((d) => d.kind === 'purchase_return'), 'ORV-039:view must only see purchase_return');
+
+      // Cost masking check for user lacking cost permission (has ORV-042:view only)
+      const maskEmail = `mask42_${Date.now()}@test.local`;
+      const maskUser = await api('/api/hr/users', {
+        method: 'POST',
+        token: tokA,
+        body: { name: 'عارض أصناف بلا تكلفة', email: maskEmail, password: 'Password123!', roleKey: 'stock', perms: { 'ORV-042': ['view'] } },
+      });
+      assert.equal(maskUser.status, 200);
+      const maskTok = (await api('/api/auth/login', { method: 'POST', body: { email: maskEmail, password: 'Password123!' } })).data.token as string;
+      const maskedItems = await api('/api/inventory/items', { token: maskTok });
+      assert.equal(maskedItems.status, 200);
+      const maskedIt = (maskedItems.data.items as Array<{ id: string; cost: number; stockValue: number }>).find((i) => i.id === itemId)!;
+      assert.equal(maskedIt.cost, 0, 'Cost must be masked for user without cost view permission');
+      assert.equal(maskedIt.stockValue, 0, 'stockValue must be masked for user without cost view permission');
+
+      // --- ORV-013 / ORV-014 / ORV-015: Sales draft, edit, delete, lockPriceOnSale, quote & sale post ---
+      const saleDraft = await api('/api/docs/draft', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          kind: 'sale',
+          partyId: custId,
+          payMethod: 'credit',
+          paid: 0,
+          taxKind: 'standard',
+          lines: [{ itemId, qty: 2, price: 200, unitFactor: 1, unitName: 'حبة', discount: 0 }],
+        },
+      });
+      assert.equal(saleDraft.status, 200, JSON.stringify(saleDraft.data));
+      const sDraftId = saleDraft.data.doc.id as string;
+
+      // Update draft (ORV-013/014)
+      const saleDraftUpd = await api(`/api/docs/${sDraftId}`, {
+        method: 'PUT',
+        token: tokA,
+        body: {
+          kind: 'sale',
+          partyId: custId,
+          payMethod: 'credit',
+          paid: 0,
+          taxKind: 'standard',
+          memo: 'مسودة محدثة',
+          lines: [{ itemId, qty: 3, price: 200, unitFactor: 1, unitName: 'حبة', discount: 0 }],
+        },
+      });
+      assert.equal(saleDraftUpd.status, 200);
+
+      // Delete draft succeeds
+      assert.equal((await api(`/api/docs/${sDraftId}`, { method: 'DELETE', token: tokA })).status, 200);
+
+      // Deleting posted document is blocked
+      assert.equal((await api(`/api/docs/${purDiscId}`, { method: 'DELETE', token: tokA })).status, 403);
+
+      // Credit sale without customer must be rejected
+      assert.equal(
+        (await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'sale', payMethod: 'credit', taxKind: 'zero', lines: [{ itemId, qty: 1, price: 200 }] } })).status,
+        400,
+        'Credit sale without customer must be rejected',
+      );
+
+      // Quote is non-financial, then converts to posted sale
+      const quoteRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: { kind: 'quote', partyId: custId, payMethod: 'credit', paid: 0, taxKind: 'standard', lines: [{ itemId, qty: 2, price: 200, discount: 0 }] },
+      });
+      assert.equal(quoteRes.status, 200);
+      const quoteId = quoteRes.data.doc.id as string;
+      const itAfterQuote = ((await api('/api/inventory/items', { token: tokA })).data.items as Array<{ id: string; stockQty: number }>).find((i) => i.id === itemId)!;
+      assert.equal(itAfterQuote.stockQty, 16, 'Quote must not deduct stock');
+
+      const saleFromQuote = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          kind: 'sale',
+          origDocId: quoteId,
+          partyId: custId,
+          payMethod: 'cash',
+          paid: 460,
+          taxKind: 'standard',
+          lines: [{ itemId, qty: 2, price: 200, discount: 0 }],
+        },
+      });
+      assert.equal(saleFromQuote.status, 200, JSON.stringify(saleFromQuote.data));
+      assert.equal(Number(saleFromQuote.data.doc.total), 460);
+
+      // lockPriceOnSale enforcement for non-owner seller
+      assert.equal((await api('/api/settings', { method: 'PUT', token: tokA, body: { lockPriceOnSale: true } })).status, 200);
+      const sellerEmail = `seller6_${Date.now()}@test.local`;
+      const sellerUser = await api('/api/hr/users', {
+        method: 'POST',
+        token: tokA,
+        body: { name: 'بائع مقفل السعر', email: sellerEmail, password: 'Password123!', roleKey: 'sales', perms: { 'ORV-013': ['view', 'add', 'post'], 'ORV-012': ['view'] } },
+      });
+      assert.equal(sellerUser.status, 200);
+      const sellerTok = (await api('/api/auth/login', { method: 'POST', body: { email: sellerEmail, password: 'Password123!' } })).data.token as string;
+      assert.equal(
+        (await api('/api/docs/post', { method: 'POST', token: sellerTok, body: { kind: 'sale', payMethod: 'cash', lines: [{ itemId, qty: 1, price: 150 }] } })).status,
+        403,
+        'lockPriceOnSale must block non-owner changing price',
+      );
+      assert.equal(
+        (await api('/api/docs/post', { method: 'POST', token: sellerTok, body: { kind: 'sale', payMethod: 'cash', lines: [{ itemId, qty: 1, price: 200, discount: 20 }] } })).status,
+        403,
+        'lockPriceOnSale must block non-owner applying discount',
+      );
+
+      // --- ORV-012: Paginated sales list with filters, sort & tenant isolation ---
+      const listA = await api('/api/docs?kinds=sale,pos&paginated=1&page=1&pageSize=10&sort=newest', { token: tokA });
+      assert.equal(listA.status, 200);
+      assert.ok((listA.data.docs as Array<{ kind: string }>).length >= 1);
+      assert.ok(listA.data.pagination && listA.data.summary);
+
+      const listB = await api('/api/docs?kinds=sale,pos&paginated=1&page=1&pageSize=10', { token: tokB });
+      assert.equal(listB.status, 200);
+      assert.equal((listB.data.docs as Array<unknown>).length, 0, 'Tenant B must not see Tenant A sales');
+
+      // Trial balance stays balanced after PO -> receive -> purchase -> discounted purchase -> return -> quote -> sale
+      const tbFinal = await api('/api/accounting/overview', { token: tokA });
+      assert.equal(tbFinal.status, 200);
+      assert.equal(tbFinal.data.trialBalance.balanced, true, 'Trial balance must stay balanced across Batch 6 flows');
+
+      // UI source verification for Batch 6 edits
+      const spSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/SalesPurchasesViews.tsx'), 'utf8');
+      const siSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/SalesInvoiceScreen.tsx'), 'utf8');
+      assert.ok(spSrc.includes('computeReturnLinesFromOrig') && spSrc.includes('pendingVoidPo') && spSrc.includes('avgCostSearch'), 'Batch 6 ORV-038..041 UI checks');
+      assert.ok(siSrc.includes('editUnitFactor') && siSrc.includes('deletingDraftId') && siSrc.includes('canCreateQuote'), 'Batch 6 ORV-013..015 UI checks');
+    });
+
+    await test('46. Batch 7 (ORV-016..021, ORV-142, ORV-022): void guards, quote lifecycle, sales return RBAC/damaged, quick price checker, customers list RBAC', async () => {
+      const regA = await api('/api/auth/register', {
+        method: 'POST',
+        body: { companyName: 'منشأة الدفعة 7 أ', name: 'مالك 7أ', email: `b7a_${Date.now()}@test.local`, password: 'Password123!' },
+      });
+      assert.ok(regA.status === 200 || regA.status === 201, JSON.stringify(regA.data));
+      const tokA = regA.data.token as string;
+      const regB = await api('/api/auth/register', {
+        method: 'POST',
+        body: { companyName: 'منشأة الدفعة 7 ب', name: 'مالك 7ب', email: `b7b_${Date.now()}@test.local`, password: 'Password123!' },
+      });
+      assert.ok(regB.status === 200 || regB.status === 201);
+      const tokB = regB.data.token as string;
+
+      // Setup customer, supplier, item with opening stock 10 @ cost 40 / price 100
+      const custRes = await api('/api/parties', { method: 'POST', token: tokA, body: { type: 'customer', name: 'عميل سابعة', shopName: 'محل سابعة', phone: '0550007771', city: 'الرياض' } });
+      assert.equal(custRes.status, 200);
+      const custId = custRes.data.party.id as string;
+
+      const supRes = await api('/api/parties', { method: 'POST', token: tokA, body: { type: 'supplier', name: 'مورد سابعة', phone: '0550007772' } });
+      assert.equal(supRes.status, 200);
+      const supId = supRes.data.party.id as string;
+
+      const itemRes = await api('/api/inventory/items', { method: 'POST', token: tokA, body: { name: 'منتج الدفعة 7', barcode: 'B7-ITEM-01', price: 100, cost: 40, openingQty: 10 } });
+      assert.equal(itemRes.status, 200);
+      const itemId = itemRes.data.item.id as string;
+
+      // --- ORV-019 / ORV-020: Quote RBAC, creation (non-financial), voiding, and safe conversion ---
+      const quoteUserEmail = `quote7_${Date.now()}@test.local`;
+      const qUserRes = await api('/api/hr/users', {
+        method: 'POST',
+        token: tokA,
+        body: { name: 'مختص عروض', email: quoteUserEmail, password: 'Password123!', roleKey: 'sales', perms: { 'ORV-019': ['view', 'add'] } },
+      });
+      assert.equal(qUserRes.status, 200);
+      const qTok = (await api('/api/auth/login', { method: 'POST', body: { email: quoteUserEmail, password: 'Password123!' } })).data.token as string;
+
+      const q1 = await api('/api/docs/post', {
+        method: 'POST',
+        token: qTok,
+        body: { kind: 'quote', partyId: custId, expiresAt: '2026-12-31', lines: [{ itemId, qty: 2, price: 100 }] },
+      });
+      assert.equal(q1.status, 200, JSON.stringify(q1.data));
+      const q1Id = q1.data.doc.id as string;
+
+      const qList = await api('/api/docs?kind=quote', { token: qTok });
+      assert.equal(qList.status, 200);
+      assert.ok((qList.data.docs as Array<{ id: string }>).some((d) => d.id === q1Id));
+
+      // Stock unchanged by quote
+      const stockAfterQ = ((await api('/api/inventory/items', { token: tokA })).data.items as Array<{ id: string; stockQty: number }>).find((i) => i.id === itemId)!;
+      assert.equal(stockAfterQ.stockQty, 10, 'Quote must not affect stock');
+
+      // Quote user without ORV-018:void cannot void
+      assert.equal((await api(`/api/docs/${q1Id}/void`, { method: 'POST', token: qTok, body: { reason: 'محاولة غير مصرح بها' } })).status, 403);
+
+      // Owner voids q1 with empty reason -> 400, valid reason -> 200
+      assert.equal((await api(`/api/docs/${q1Id}/void`, { method: 'POST', token: tokA, body: { reason: '   ' } })).status, 400, 'Void must require non-empty reason');
+      assert.equal((await api(`/api/docs/${q1Id}/void`, { method: 'POST', token: tokA, body: { reason: 'رفض العميل العرض' } })).status, 200);
+      // Double void -> 400
+      assert.equal((await api(`/api/docs/${q1Id}/void`, { method: 'POST', token: tokA, body: { reason: 'إلغاء مكرر' } })).status, 400);
+
+      // Converting voided quote -> 400
+      assert.equal(
+        (await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'sale', origDocId: q1Id, partyId: custId, payMethod: 'credit', lines: [{ itemId, qty: 2, price: 100 }] } })).status,
+        400,
+        'Voided quote must not convert to sale',
+      );
+
+      // Cross-tenant quote conversion -> 400
+      const qB = await api('/api/inventory/items', { method: 'POST', token: tokB, body: { name: 'صنف ب', price: 50, cost: 20, openingQty: 5 } });
+      const quoteB = await api('/api/docs/post', { method: 'POST', token: tokB, body: { kind: 'quote', lines: [{ itemId: qB.data.item.id, qty: 1, price: 50 }] } });
+      assert.equal(quoteB.status, 200);
+      assert.equal(
+        (await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'sale', origDocId: quoteB.data.doc.id, payMethod: 'cash', lines: [{ itemId, qty: 1, price: 100 }] } })).status,
+        400,
+        'Cross-tenant quote must not convert',
+      );
+
+      // Valid quote -> sale conversion, then block voiding converted quote while sale is posted
+      const q2 = await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'quote', partyId: custId, lines: [{ itemId, qty: 3, price: 100 }] } });
+      assert.equal(q2.status, 200);
+      const q2Id = q2.data.doc.id as string;
+      const saleFromQ2 = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          kind: 'sale',
+          origDocId: q2Id,
+          partyId: custId,
+          payMethod: 'credit',
+          taxKind: 'zero',
+          discountType: 'amount',
+          discountValue: 30,
+          lines: [{ itemId, qty: 3, price: 100 }],
+        },
+      });
+      assert.equal(saleFromQ2.status, 200, JSON.stringify(saleFromQ2.data));
+      const saleFromQ2Id = saleFromQ2.data.doc.id as string;
+      assert.equal(Number(saleFromQ2.data.doc.total), 270, '3x100 minus 30 invoice discount = 270');
+
+      const q2Row = db.prepare('SELECT quote_status FROM docs WHERE id = ?').get(q2Id) as { quote_status: string };
+      assert.equal(q2Row.quote_status, 'converted');
+
+      assert.equal(
+        (await api(`/api/docs/${q2Id}/void`, { method: 'POST', token: tokA, body: { reason: 'محاولة إلغاء عرض محول' } })).status,
+        400,
+        'Cannot void quote linked to active posted sale',
+      );
+
+      // --- ORV-016 / ORV-018: Cross-tenant void blocked, valid return & void reversal ---
+      assert.equal((await api(`/api/docs/${saleFromQ2Id}/void`, { method: 'POST', token: tokB, body: { reason: 'اختراق' } })).status, 404);
+
+      // --- ORV-021: User with ONLY ORV-021:view can access GET /api/docs (only sale_return) ---
+      const retUserEmail = `ret7_${Date.now()}@test.local`;
+      const retUserRes = await api('/api/hr/users', {
+        method: 'POST',
+        token: tokA,
+        body: { name: 'موظف مرتجعات', email: retUserEmail, password: 'Password123!', roleKey: 'sales', perms: { 'ORV-021': ['view'] } },
+      });
+      assert.equal(retUserRes.status, 200);
+      const retTok = (await api('/api/auth/login', { method: 'POST', body: { email: retUserEmail, password: 'Password123!' } })).data.token as string;
+
+      // Return 1 good + 1 damaged from discounted sale (effective unit price = 90)
+      const sRet = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          kind: 'sale_return',
+          origDocId: saleFromQ2Id,
+          partyId: custId,
+          payMethod: 'credit',
+          reason: 'إرجاع جزئي',
+          lines: [
+            { itemId, qty: 1, price: 100, condition: 'good' },
+            { itemId, qty: 1, price: 100, condition: 'damaged' },
+          ],
+        },
+      });
+      assert.equal(sRet.status, 200, JSON.stringify(sRet.data));
+      assert.equal(Number(sRet.data.doc.total), 180, 'Discounted sale return must enforce net unit price (2 x 90 = 180)');
+      const sRetId = sRet.data.doc.id as string;
+
+      // Over-return (remaining is 1, requesting 2) -> 400
+      assert.equal(
+        (await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'sale_return', origDocId: saleFromQ2Id, partyId: custId, payMethod: 'credit', lines: [{ itemId, qty: 2, price: 90 }] } })).status,
+        400,
+        'Over-return must be rejected',
+      );
+
+      // ORV-021:view user gets only sale_return
+      const retDocsRes = await api('/api/docs', { token: retTok });
+      assert.equal(retDocsRes.status, 200);
+      const retDocs = retDocsRes.data.docs as Array<{ id: string; kind: string }>;
+      assert.ok(retDocs.some((d) => d.id === sRetId));
+      assert.ok(retDocs.every((d) => d.kind === 'sale_return'), 'ORV-021:view-only user must receive only sale_return docs');
+
+      // Check damaged stock recorded separately from good stock (10 - 3 + 1 good = 8 good, 1 damaged)
+      const itAfterRet = ((await api('/api/inventory/items', { token: tokA })).data.items as Array<{ id: string; whQty: number; damagedQty: number }>).find((i) => i.id === itemId)!;
+      assert.equal(itAfterRet.whQty, 8, 'Good warehouse should have 8 units');
+      assert.equal(itAfterRet.damagedQty, 1, 'Damaged stock should have 1 unit');
+
+      // Voiding sale while return is active must be blocked
+      assert.equal((await api(`/api/docs/${saleFromQ2Id}/void`, { method: 'POST', token: tokA, body: { reason: 'محاولة مع مرتجع' } })).status, 400);
+
+      // Void return then void sale -> stock returns to 10 & damaged to 0
+      assert.equal((await api(`/api/docs/${sRetId}/void`, { method: 'POST', token: tokA, body: { reason: 'تصحيح مرتجع' } })).status, 200);
+      assert.equal((await api(`/api/docs/${saleFromQ2Id}/void`, { method: 'POST', token: tokA, body: { reason: 'إلغاء الفاتورة' } })).status, 200);
+      const itAfterVoidAll = ((await api('/api/inventory/items', { token: tokA })).data.items as Array<{ id: string; whQty: number; damagedQty: number }>).find((i) => i.id === itemId)!;
+      assert.equal(itAfterVoidAll.whQty, 10, 'Voiding return and sale must restore good stock to 10');
+      assert.equal(itAfterVoidAll.damagedQty, 0, 'Voiding damaged return must restore damaged stock to 0');
+
+      // --- ORV-142: User with ONLY ORV-142:view can read items with cost & stockValue masked ---
+      const priceEmail = `price7_${Date.now()}@test.local`;
+      const pUserRes = await api('/api/hr/users', {
+        method: 'POST',
+        token: tokA,
+        body: { name: 'فاحص أسعار', email: priceEmail, password: 'Password123!', roleKey: 'sales', perms: { 'ORV-142': ['view'] } },
+      });
+      assert.equal(pUserRes.status, 200);
+      const pTok = (await api('/api/auth/login', { method: 'POST', body: { email: priceEmail, password: 'Password123!' } })).data.token as string;
+      const pItemsRes = await api('/api/inventory/items', { token: pTok });
+      assert.equal(pItemsRes.status, 200, 'ORV-142:view user must be able to read items for price checking');
+      const pItem = (pItemsRes.data.items as Array<{ id: string; price: number; cost: number; stockValue: number }>).find((i) => i.id === itemId)!;
+      assert.equal(pItem.price, 100);
+      assert.equal(pItem.cost, 0, 'Cost must be masked for ORV-142:view-only user');
+      assert.equal(pItem.stockValue, 0, 'Stock value must be masked for ORV-142:view-only user');
+
+      // --- ORV-022: User with ONLY ORV-022:view sees only customers, cannot query suppliers; disable/reactivate ---
+      const custViewEmail = `cview7_${Date.now()}@test.local`;
+      const cvRes = await api('/api/hr/users', {
+        method: 'POST',
+        token: tokA,
+        body: { name: 'عارض عملاء', email: custViewEmail, password: 'Password123!', roleKey: 'sales', perms: { 'ORV-022': ['view'] } },
+      });
+      assert.equal(cvRes.status, 200);
+      const cvTok = (await api('/api/auth/login', { method: 'POST', body: { email: custViewEmail, password: 'Password123!' } })).data.token as string;
+      const cvList = await api('/api/parties', { token: cvTok });
+      assert.equal(cvList.status, 200);
+      assert.ok((cvList.data.parties as Array<{ id: string; type: string }>).some((p) => p.id === custId));
+      assert.ok((cvList.data.parties as Array<{ id: string; type: string }>).every((p) => p.type === 'customer' && p.id !== supId), 'ORV-022:view must not leak suppliers');
+      assert.equal((await api('/api/parties?type=supplier', { token: cvTok })).status, 403);
+
+      // Disable and reactivate customer without deletion
+      const disCust = await api('/api/parties', { method: 'POST', token: tokA, body: { id: custId, type: 'customer', name: 'عميل سابعة', active: 0 } });
+      assert.equal(disCust.status, 200);
+      assert.equal(disCust.data.party.active, 0);
+      const reCust = await api('/api/parties', { method: 'POST', token: tokA, body: { id: custId, type: 'customer', name: 'عميل سابعة', active: 1 } });
+      assert.equal(reCust.status, 200);
+      assert.equal(reCust.data.party.active, 1);
+
+      // Tenant B isolation on parties
+      assert.equal(((await api('/api/parties?type=customer', { token: tokB })).data.parties as Array<{ id: string }>).some((p) => p.id === custId), false);
+
+      // Trial balance stays balanced across Batch 7
+      const tb7 = await api('/api/accounting/overview', { token: tokA });
+      assert.equal(tb7.status, 200);
+      assert.equal(tb7.data.trialBalance.balanced, true, 'Trial balance must stay balanced after Batch 7 operations');
+
+      // UI source assertions for Batch 7 fixes
+      const sp7 = fs.readFileSync(path.join(process.cwd(), 'src/components/SalesPurchasesViews.tsx'), 'utf8');
+      const mu7 = fs.readFileSync(path.join(process.cwd(), 'src/components/MobileUtilitiesViews.tsx'), 'utf8');
+      const pi7 = fs.readFileSync(path.join(process.cwd(), 'src/components/PartiesInventoryViews.tsx'), 'utf8');
+      assert.ok(sp7.includes('appliedItemIdRef') && sp7.includes('safeParseLines(doc.lines_json)') && sp7.includes('isExpiredQuote') && sp7.includes("ctx.can('ORV-019', 'add')") && sp7.includes('الحد الأقصى للإرجاع'), 'Batch 7 ORV-016..021 UI checks');
+      assert.ok(mu7.includes('يُعرض أول 15 من'), 'Batch 7 ORV-142 truncation notice check');
+      assert.ok(pi7.includes("customerFilter === 'inactive'") && pi7.includes("partySaving ? 'جاري الحفظ...' : 'حفظ العميل'"), 'Batch 7 ORV-022 UI checks');
+    });
+
+    // 47. Batch 8 screens: ORV-023, ORV-024, ORV-025, ORV-026, ORV-027, ORV-028, ORV-029, ORV-058
+    await test('47. Batch 8 (ORV-023..029 & ORV-058): customers, statements, receipts, aging, credit-only RBAC, reallocation, custody', async () => {
+      const ts = Date.now();
+      const regA = await api('/api/auth/register', {
+        method: 'POST',
+        body: { companyName: 'منشأة ثامنة أ', name: 'مالك ثامنة', email: `b8a_${ts}@test.local`, password: 'Password123!' },
+      });
+      const regB = await api('/api/auth/register', {
+        method: 'POST',
+        body: { companyName: 'منشأة ثامنة ب', name: 'مالك ب', email: `b8b_${ts}@test.local`, password: 'Password123!' },
+      });
+      assert.equal(regA.status, 201, JSON.stringify(regA.data));
+      assert.equal(regB.status, 201, JSON.stringify(regB.data));
+      const tokA = regA.data.token as string;
+      const tokB = regB.data.token as string;
+      const tidA = regA.data.user.tenantId as string;
+
+      // Seed opening cash & inventory item
+      assert.equal((await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'receipt', toAccountId: '3000', amount: 5000, payMethod: 'cash', memo: 'رأس مال' } })).status, 200);
+      const itemRes = await api('/api/inventory/items', { method: 'POST', token: tokA, body: { name: 'صنف ثامن', price: 100, cost: 50, openingQty: 30, barcode: `B8-${ts}` } });
+      assert.equal(itemRes.status, 200);
+      const itemId = itemRes.data.item.id as string;
+
+      // --- ORV-023: Create, reject invalid, disable/reactivate, cross-tenant blocked ---
+      assert.equal((await api('/api/parties', { method: 'POST', token: tokA, body: { type: 'customer', name: '' } })).status, 400);
+      assert.equal((await api('/api/parties', { method: 'POST', token: tokA, body: { type: 'customer', name: 'سلبي', creditLimit: -10 } })).status, 400);
+
+      // Enable requirePartyPhone and verify server rejects missing phone
+      assert.equal((await api('/api/settings', { method: 'PUT', token: tokA, body: { requirePartyPhone: true } })).status, 200);
+      assert.equal((await api('/api/parties', { method: 'POST', token: tokA, body: { type: 'customer', name: 'بلا جوال' } })).status, 400);
+      assert.equal((await api('/api/settings', { method: 'PUT', token: tokA, body: { requirePartyPhone: false } })).status, 200);
+
+      const c1Res = await api('/api/parties', { method: 'POST', token: tokA, body: { type: 'customer', name: 'عميل أول', shopName: 'محل أول', phone: '0500000001', creditLimit: 1000, groupName: 'جملة' } });
+      const c2Res = await api('/api/parties', { method: 'POST', token: tokA, body: { type: 'customer', name: 'عميل ثاني', phone: '0500000002', creditLimit: 500, groupName: 'تجزئة' } });
+      const supRes = await api('/api/parties', { method: 'POST', token: tokA, body: { type: 'supplier', name: 'مورد ثامن' } });
+      assert.equal(c1Res.status, 200);
+      assert.equal(c2Res.status, 200);
+      assert.equal(supRes.status, 200);
+      const c1Id = c1Res.data.party.id as string;
+      const c2Id = c2Res.data.party.id as string;
+      const supId = supRes.data.party.id as string;
+
+      // Cross-tenant edit blocked
+      assert.equal((await api('/api/parties', { method: 'POST', token: tokB, body: { id: c1Id, type: 'customer', name: 'اختراق' } })).status, 403);
+
+      // Disable & reactivate customer preserving record
+      const disRes = await api('/api/parties', { method: 'POST', token: tokA, body: { id: c1Id, type: 'customer', active: false } });
+      assert.equal(disRes.status, 200);
+      assert.equal(disRes.data.party.active, 0);
+      const enRes = await api('/api/parties', { method: 'POST', token: tokA, body: { id: c1Id, type: 'customer', active: true } });
+      assert.equal(enRes.status, 200);
+      assert.equal(enRes.data.party.active, 1);
+
+      // Create 2 credit sales for c1 (300 and 200) + 1 for c2 (150) + 1 purchase for sup (100)
+      const inv1Res = await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'sale', partyId: c1Id, payMethod: 'credit', taxKind: 'zero', lines: [{ itemId, qty: 3, price: 100 }] } });
+      const inv2Res = await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'sale', partyId: c1Id, payMethod: 'credit', taxKind: 'zero', lines: [{ itemId, qty: 2, price: 100 }] } });
+      const invC2Res = await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'sale', partyId: c2Id, payMethod: 'credit', taxKind: 'zero', lines: [{ itemId, qty: 1, price: 150 }] } });
+      const purRes = await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'purchase', partyId: supId, payMethod: 'credit', taxKind: 'zero', lines: [{ itemId, qty: 2, price: 50 }] } });
+      assert.equal(inv1Res.status, 200);
+      assert.equal(inv2Res.status, 200);
+      assert.equal(invC2Res.status, 200);
+      assert.equal(purRes.status, 200);
+      const inv1Id = inv1Res.data.doc.id as string;
+      const inv2Id = inv2Res.data.doc.id as string;
+      const invC2Id = invC2Res.data.doc.id as string;
+      const purId = purRes.data.doc.id as string;
+
+      // --- ORV-024 / ORV-025: Statement & RBAC isolation ---
+      const stmtOnlyEmail = `stmt8_${ts}@test.local`;
+      assert.equal((await api('/api/hr/users', { method: 'POST', token: tokA, body: { name: 'موظف كشف', email: stmtOnlyEmail, password: 'Password123!', roleKey: 'sales', perms: { 'ORV-025': ['view'] } } })).status, 200);
+      const stmtTok = (await api('/api/auth/login', { method: 'POST', body: { email: stmtOnlyEmail, password: 'Password123!' } })).data.token as string;
+      const stmtParties = await api('/api/parties', { token: stmtTok });
+      assert.equal(stmtParties.status, 200, 'ORV-025:view user must list customers');
+      assert.ok((stmtParties.data.parties as Array<{ type: string }>).every((p) => p.type === 'customer'), 'ORV-025:view must not leak suppliers');
+      assert.equal((await api(`/api/parties/${c1Id}/statement`, { token: stmtTok })).status, 200);
+      assert.equal((await api(`/api/parties/${supId}/statement`, { token: stmtTok })).status, 403, 'ORV-025:view must not access supplier statement');
+      assert.equal((await api(`/api/parties/${c1Id}/statement`, { token: tokB })).status, 404, 'Tenant B must not view Tenant A customer statement');
+
+      // --- ORV-026: Customer receipt, idempotency, balance update, RBAC ---
+      const recUserEmail = `rec8_${ts}@test.local`;
+      assert.equal((await api('/api/hr/users', { method: 'POST', token: tokA, body: { name: 'محصل', email: recUserEmail, password: 'Password123!', roleKey: 'sales', perms: { 'ORV-026': ['add', 'post'] } } })).status, 200);
+      const recTok = (await api('/api/auth/login', { method: 'POST', body: { email: recUserEmail, password: 'Password123!' } })).data.token as string;
+      const recParties = await api('/api/parties', { token: recTok });
+      assert.equal(recParties.status, 200, 'ORV-026:add user must list customers for receipt dropdown');
+      assert.ok((recParties.data.parties as Array<{ type: string }>).every((p) => p.type === 'customer'));
+
+      const recOpId = `rec-op-${ts}`;
+      const rec1 = await api('/api/docs/post', {
+        method: 'POST',
+        token: recTok,
+        body: { kind: 'receipt', partyId: c1Id, origDocId: inv1Id, amount: 200, payMethod: 'cash', opId: recOpId, memo: 'دفعة أولى' },
+      });
+      assert.equal(rec1.status, 200, JSON.stringify(rec1.data));
+      const rec1Id = rec1.data.doc.id as string;
+
+      // Duplicate opId must NOT double-post
+      const recDup = await api('/api/docs/post', {
+        method: 'POST',
+        token: recTok,
+        body: { kind: 'receipt', partyId: c1Id, origDocId: inv1Id, amount: 200, payMethod: 'cash', opId: recOpId, memo: 'دفعة أولى' },
+      });
+      assert.equal(recDup.status, 200);
+      assert.equal(recDup.data.doc.id, rec1Id, 'Idempotent opId must return original receipt');
+
+      const c1Stmt = await api(`/api/parties/${c1Id}/statement`, { token: tokA });
+      assert.equal(Number(c1Stmt.data.balance), 300, 'Customer balance should be 500 - 200 = 300');
+
+      // --- ORV-027: Aging buckets ---
+      const agingUserEmail = `age8_${ts}@test.local`;
+      assert.equal((await api('/api/hr/users', { method: 'POST', token: tokA, body: { name: 'متابعة تحصيل', email: agingUserEmail, password: 'Password123!', roleKey: 'sales', perms: { 'ORV-027': ['view'] } } })).status, 200);
+      const ageTok = (await api('/api/auth/login', { method: 'POST', body: { email: agingUserEmail, password: 'Password123!' } })).data.token as string;
+      const ageRec = await api('/api/reports/aging?type=receivable', { token: ageTok });
+      assert.equal(ageRec.status, 200);
+      assert.ok((ageRec.data.parties as Array<{ partyId: string; total: number }>).some((p) => p.partyId === c1Id && Number(p.total) === 300));
+      assert.equal((await api('/api/reports/aging?type=payable', { token: ageTok })).status, 403, 'ORV-027:view must not see supplier aging');
+
+      // --- ORV-028: Field-scoped credit/group edit RBAC ---
+      const credEmail = `cred8_${ts}@test.local`;
+      assert.equal((await api('/api/hr/users', { method: 'POST', token: tokA, body: { name: 'مسؤول ائتمان', email: credEmail, password: 'Password123!', roleKey: 'sales', perms: { 'ORV-028': ['view', 'edit'] } } })).status, 200);
+      const credTok = (await api('/api/auth/login', { method: 'POST', body: { email: credEmail, password: 'Password123!' } })).data.token as string;
+      assert.equal((await api('/api/parties', { token: credTok })).status, 200, 'ORV-028:view user must list customers');
+      const credOk = await api('/api/parties', { method: 'POST', token: credTok, body: { id: c1Id, creditLimit: 2500, groupName: 'كبار العملاء' } });
+      assert.equal(credOk.status, 200, JSON.stringify(credOk.data));
+      assert.equal(credOk.data.party.credit_limit, 2500);
+      assert.equal(credOk.data.party.group_name, 'كبار العملاء');
+      // Must block changing non-credit fields (name / active / phone)
+      assert.equal((await api('/api/parties', { method: 'POST', token: credTok, body: { id: c1Id, name: 'اسم مرفوض', creditLimit: 3000 } })).status, 403);
+      assert.equal((await api('/api/parties', { method: 'POST', token: credTok, body: { id: c1Id, active: false } })).status, 403);
+      assert.equal((await api('/api/parties', { method: 'POST', token: credTok, body: { id: supId, creditLimit: 900 } })).status, 403);
+
+      // --- ORV-029: Reallocation guards + partial reallocation + audit + FIFO ---
+      assert.equal((await api('/api/parties/reallocate', { method: 'POST', token: tokA, body: { receiptId: rec1Id, toInvoice: inv2Id, reason: '  ' } })).status, 400, 'Reason is required');
+      assert.equal((await api('/api/parties/reallocate', { method: 'POST', token: tokA, body: { receiptId: rec1Id, toInvoice: invC2Id, reason: 'خطأ عميل' } })).status, 400, 'Cross-customer reallocation blocked');
+      assert.equal((await api('/api/parties/reallocate', { method: 'POST', token: tokA, body: { receiptId: rec1Id, toInvoice: purId, reason: 'نوع خاطئ' } })).status, 400, 'Wrong doc kind blocked');
+      assert.equal((await api('/api/parties/reallocate', { method: 'POST', token: tokA, body: { receiptId: rec1Id, toInvoice: inv2Id, amount: 250, reason: 'زيادة' } })).status, 400, 'Over-amount blocked');
+      assert.equal((await api('/api/parties/reallocate', { method: 'POST', token: tokB, body: { receiptId: rec1Id, toInvoice: inv2Id, reason: 'اختراق' } })).status, 404, 'Cross-tenant reallocation blocked');
+
+      const reallocOk = await api('/api/parties/reallocate', {
+        method: 'POST',
+        token: tokA,
+        body: { receiptId: rec1Id, fromInvoice: inv1Id, toInvoice: inv2Id, amount: 120, reason: 'تحويل جزئي للفاتورة الثانية' },
+      });
+      assert.equal(reallocOk.status, 200, JSON.stringify(reallocOk.data));
+      assert.equal(Number(reallocOk.data.amount), 120);
+      const inv1After = db.prepare('SELECT paid, remaining FROM docs WHERE id = ?').get(inv1Id) as { paid: number; remaining: number };
+      const inv2After = db.prepare('SELECT paid, remaining FROM docs WHERE id = ?').get(inv2Id) as { paid: number; remaining: number };
+      assert.equal(inv1After.paid, 8000, 'inv1 paid drops from 200 to 80 (minor 8000)');
+      assert.equal(inv2After.paid, 12000, 'inv2 paid rises from 0 to 120 (minor 12000)');
+      const auditRealloc = db.prepare("SELECT COUNT(*) as c FROM audit WHERE tenant_id = ? AND action = 'reallocate_payment' AND entity_id = ?").get(tidA, rec1Id) as { c: number };
+      assert.ok(auditRealloc.c >= 1, 'Reallocation must be recorded in audit');
+
+      // Unallocated receipt + FIFO auto-allocate
+      assert.equal((await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'receipt', partyId: c1Id, amount: 100, payMethod: 'cash', memo: 'على الحساب' } })).status, 200);
+      const fifoRes = await api(`/api/parties/${c1Id}/auto-allocate`, { method: 'POST', token: tokA });
+      assert.equal(fifoRes.status, 200);
+      assert.ok(Number(fifoRes.data.allocatedCount) >= 1, 'FIFO should allocate at least 1 invoice');
+
+      // --- ORV-058: Custody summary & statement RBAC and balance formula ---
+      const emp1Res = await api('/api/hr/employees', { method: 'POST', token: tokA, body: { name: 'مندوب أول', job: 'مندوب مبيعات' } });
+      const emp2Res = await api('/api/hr/employees', { method: 'POST', token: tokA, body: { name: 'مندوب ثاني', job: 'مندوب مبيعات' } });
+      assert.equal(emp1Res.status, 200);
+      assert.equal(emp2Res.status, 200);
+      const rep1Id = emp1Res.data.id as string;
+      const rep2Id = emp2Res.data.id as string;
+
+      const repUserEmail = `rep8_${ts}@test.local`;
+      assert.equal((await api('/api/hr/users', { method: 'POST', token: tokA, body: { name: 'مندوب أول', email: repUserEmail, password: 'Password123!', roleKey: 'sales', employeeId: rep1Id, isRep: true, perms: { 'ORV-058': ['view'], 'ORV-065': ['view'] } } })).status, 200);
+      const repTok = (await api('/api/auth/login', { method: 'POST', body: { email: repUserEmail, password: 'Password123!' } })).data.token as string;
+
+      // Reinforce rep1 custody (+1000) -> expense (-200) -> delivery (-300) => expected cash = 500
+      assert.equal((await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'custody_reinforce', repId: rep1Id, amount: 1000, payMethod: 'cash' } })).status, 200);
+      assert.equal((await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'expense', repId: rep1Id, amount: 200, source: 'custody', expenseItem: 'وقود', payMethod: 'cash' } })).status, 200);
+      assert.equal((await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'custody_deliver', repId: rep1Id, amount: 300, payMethod: 'cash' } })).status, 200);
+
+      const ownerCust = await api('/api/custody/summary', { token: tokA });
+      assert.equal(ownerCust.status, 200);
+      const ownerCustIds = (ownerCust.data.custody as Array<{ repId: string }>).map((c) => c.repId);
+      assert.ok(ownerCustIds.includes(rep1Id) && ownerCustIds.includes(rep2Id), 'Owner sees both reps');
+      const rep1Summary = (ownerCust.data.custody as Array<{ repId: string; cash: number; reinforcements: number; expenses: number; deliveries: number }>).find((c) => c.repId === rep1Id)!;
+      assert.equal(Number(rep1Summary.reinforcements), 1000);
+      assert.equal(Number(rep1Summary.expenses), 200);
+      assert.equal(Number(rep1Summary.deliveries), 300);
+      assert.equal(Number(rep1Summary.cash), 500, 'Custody cash must equal 1000 - 200 - 300 = 500');
+
+      const repCust = await api('/api/custody/summary', { token: repTok });
+      assert.equal(repCust.status, 200);
+      assert.equal((repCust.data.custody as Array<{ repId: string }>).length, 1, 'Field rep sees only own custody');
+      assert.equal((repCust.data.custody as Array<{ repId: string }>)[0].repId, rep1Id);
+      assert.equal((await api(`/api/custody/statement/${rep2Id}`, { token: repTok })).status, 403, 'Field rep cannot read another rep statement');
+      assert.equal((await api(`/api/custody/statement/${rep1Id}`, { token: tokB })).status, 404, 'Tenant B cannot read Tenant A custody statement');
+
+      // Trial balance stays balanced across Batch 8
+      const tb8 = await api('/api/accounting/overview', { token: tokA });
+      assert.equal(tb8.status, 200);
+      assert.equal(tb8.data.trialBalance.balanced, true, 'Trial balance must stay balanced after Batch 8 operations');
+
+      // UI source assertions for Batch 8 fixes
+      const pi8 = fs.readFileSync(path.join(process.cwd(), 'src/components/PartiesInventoryViews.tsx'), 'utf8');
+      const cc8 = fs.readFileSync(path.join(process.cwd(), 'src/components/CustodyCashExpensesViews.tsx'), 'utf8');
+      assert.ok(pi8.includes("isSup ? 'حالة المورد (نشط)' : 'حالة العميل (نشط)'"), 'ORV-023 customer active toggle');
+      assert.ok(pi8.includes("ctx.can('ORV-025', 'view')") && pi8.includes("isVoid ? 'ملغى' : converted ? 'تم التحويل' : isExpired ? 'منتهي'"), 'ORV-024 guards and quote status');
+      assert.ok(pi8.includes("!isSup && ctx.can('ORV-026', 'add')") && pi8.includes('setStatementReloadNonce((n) => n + 1)'), 'ORV-025 customer receipt button & refresh');
+      assert.ok(pi8.includes("(معطل)") && pi8.includes('allocBusyId') && pi8.includes('creditSaving'), 'ORV-026/027/028 busy & inactive guards');
+      assert.ok(pi8.includes('تخصيص على الفاتورة المفتوحة') && pi8.includes('reallocAmount') && pi8.includes('reallocBusy'), 'ORV-029 partial amount & filtering');
+      assert.ok(pi8.includes("creditFilter === 'over'") && pi8.includes('creditSearch'), 'ORV-028 search & filter');
+      assert.ok(cc8.includes('repStmtError') && cc8.includes('· ملغى'), 'ORV-058 error retry & void indicator');
+    });
+
+    await test('48. Batch 9: Custody reinforcement, expenses, delivery, load, approval center, settlement, statement & daily close (ORV-059..066)', async () => {
+      const ts = Date.now();
+      const regA = await api('/api/auth/register', {
+        method: 'POST',
+        body: { companyName: 'منشأة عهد تاسعة أ', name: 'مالك تاسعة', email: `b9a_${ts}@test.local`, password: 'Password123!' },
+      });
+      const regB = await api('/api/auth/register', {
+        method: 'POST',
+        body: { companyName: 'منشأة عهد تاسعة ب', name: 'مالك ب', email: `b9b_${ts}@test.local`, password: 'Password123!' },
+      });
+      assert.equal(regA.status, 201, JSON.stringify(regA.data));
+      assert.equal(regB.status, 201, JSON.stringify(regB.data));
+      const tokA = regA.data.token as string;
+      const tokB = regB.data.token as string;
+
+      // Seed capital cash so cashbox has funds
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: tokA,
+          body: { kind: 'receipt', toAccountId: '3000', amount: 10000, payMethod: 'cash', memo: 'رأس مال أولي' },
+        })).status,
+        200,
+      );
+
+      // Create representative employees
+      const emp1 = await api('/api/hr/employees', { method: 'POST', token: tokA, body: { name: 'مندوب العهدة 1', job: 'مندوب مبيعات' } });
+      const emp2 = await api('/api/hr/employees', { method: 'POST', token: tokA, body: { name: 'مندوب العهدة 2', job: 'مندوب مبيعات' } });
+      assert.equal(emp1.status, 200);
+      assert.equal(emp2.status, 200);
+      const rep1Id = emp1.data.id as string;
+      const rep2Id = emp2.data.id as string;
+
+      // Worker 1: Custody manager / rep with full custody perms
+      const w1Email = `w9_rep1_${ts}@test.local`;
+      const w1Res = await api('/api/hr/users', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          name: 'مندوب العهدة 1',
+          email: w1Email,
+          password: 'Password123!',
+          roleKey: 'sales',
+          employeeId: rep1Id,
+          isRep: true,
+          perms: {
+            'ORV-058': ['view'],
+            'ORV-059': ['view', 'add', 'post'],
+            'ORV-060': ['view', 'add', 'post'],
+            'ORV-061': ['view', 'add', 'post'],
+            'ORV-062': ['view', 'add', 'post'],
+            'ORV-063': ['view', 'approve'],
+            'ORV-064': ['view', 'add', 'approve'],
+            'ORV-065': ['view'],
+            'ORV-066': ['view', 'add', 'approve'],
+            'ORV-068': ['view', 'add', 'post'],
+          },
+        },
+      });
+      assert.equal(w1Res.status, 200);
+      const w1Tok = (await api('/api/auth/login', { method: 'POST', body: { email: w1Email, password: 'Password123!' } })).data.token as string;
+
+      // Worker 2: Viewer only (no add/post/approve)
+      const w2Email = `w9_view_${ts}@test.local`;
+      const w2Res = await api('/api/hr/users', {
+        method: 'POST',
+        token: tokA,
+        body: {
+          name: 'مشاهد فقط',
+          email: w2Email,
+          password: 'Password123!',
+          roleKey: 'sales',
+          perms: {
+            'ORV-058': ['view'],
+            'ORV-059': ['view'],
+            'ORV-060': ['view'],
+            'ORV-061': ['view'],
+            'ORV-062': ['view'],
+            'ORV-063': ['view'],
+            'ORV-064': ['view'],
+            'ORV-065': ['view'],
+            'ORV-066': ['view'],
+          },
+        },
+      });
+      assert.equal(w2Res.status, 200);
+      const w2Tok = (await api('/api/auth/login', { method: 'POST', body: { email: w2Email, password: 'Password123!' } })).data.token as string;
+
+      // --- ORV-059: Custody Reinforcement ---
+      // 1. Block unauthorized user (viewer)
+      assert.equal((await api('/api/docs/post', { method: 'POST', token: w2Tok, body: { kind: 'custody_reinforce', repId: rep1Id, amount: 1000 } })).status, 403);
+      // 2. Reject zero or negative amount
+      assert.equal((await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'custody_reinforce', repId: rep1Id, amount: 0 } })).status, 400);
+      assert.equal((await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'custody_reinforce', repId: rep1Id, amount: -50 } })).status, 400);
+      // 3. Post valid reinforcement of 2000 SAR using w1Tok (worker with ORV-059:add)
+      const rfcRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: w1Tok,
+        body: { kind: 'custody_reinforce', repId: rep1Id, amount: 2000, memo: 'تعزيز أولي للعهدة' },
+      });
+      assert.equal(rfcRes.status, 200, JSON.stringify(rfcRes.data));
+      const custSummary1 = await api('/api/custody/summary', { token: tokA });
+      const rep1Cust1 = (custSummary1.data.custody as Array<{ repId: string; cash: number }>).find((c) => c.repId === rep1Id)!;
+      assert.equal(Number(rep1Cust1.cash), 2000, 'Cash custody must be 2000');
+
+      // --- ORV-060: Custody Expense ---
+      // 1. Block unauthorized user
+      assert.equal((await api('/api/docs/post', { method: 'POST', token: w2Tok, body: { kind: 'expense', repId: rep1Id, source: 'custody', expenseItem: 'وقود', amount: 100 } })).status, 403);
+      // 2. Post custody expense of 250 SAR from custody (worker with ORV-060:add)
+      const exp1Res = await api('/api/docs/post', {
+        method: 'POST',
+        token: w1Tok,
+        body: { kind: 'expense', repId: rep1Id, source: 'custody', expenseItem: 'وقود', amount: 250, memo: 'وقود سيارة المندوب' },
+      });
+      assert.equal(exp1Res.status, 200, JSON.stringify(exp1Res.data));
+      // 3. Post personal expense (does not deduct cash custody)
+      const exp2Res = await api('/api/docs/post', {
+        method: 'POST',
+        token: w1Tok,
+        body: { kind: 'expense', repId: rep1Id, source: 'personal', expenseItem: 'ضيافة', amount: 150, memo: 'ضيافة عميل من ماله الخاص' },
+      });
+      assert.equal(exp2Res.status, 200, JSON.stringify(exp2Res.data));
+      const custSummary2 = await api('/api/custody/summary', { token: tokA });
+      const rep1Cust2 = (custSummary2.data.custody as Array<{ repId: string; cash: number }>).find((c) => c.repId === rep1Id)!;
+      assert.equal(Number(rep1Cust2.cash), 1750, 'Cash custody must be 2000 - 250 = 1750');
+
+      // --- ORV-061: Custody Cash Delivery to Management ---
+      // 1. Block unauthorized user
+      assert.equal((await api('/api/docs/post', { method: 'POST', token: w2Tok, body: { kind: 'custody_deliver', repId: rep1Id, amount: 500 } })).status, 403);
+      // 2. Field rep delivery triggers Maker-Checker (202 pendingApproval) -> Owner approves in ORV-063
+      const del1Res = await api('/api/docs/post', {
+        method: 'POST',
+        token: w1Tok,
+        body: { kind: 'custody_deliver', repId: rep1Id, amount: 500, memo: 'تسليم نقدي للإدارة' },
+      });
+      assert.equal(del1Res.status, 202, JSON.stringify(del1Res.data));
+      assert.equal(del1Res.data.pendingApproval, true);
+      const delAppId = del1Res.data.approvalId as string;
+      assert.equal((await api(`/api/approvals/${delAppId}/decide`, { method: 'POST', token: tokA, body: { decision: 'approved' } })).status, 200);
+      const custSummary3 = await api('/api/custody/summary', { token: tokA });
+      const rep1Cust3 = (custSummary3.data.custody as Array<{ repId: string; cash: number }>).find((c) => c.repId === rep1Id)!;
+      assert.equal(Number(rep1Cust3.cash), 1250, 'Cash custody must be 1750 - 500 = 1250');
+
+      // --- ORV-062: Goods Custody Load ---
+      // 1. Add item with opening stock
+      const itemRes = await api('/api/inventory/items', {
+        method: 'POST',
+        token: tokA,
+        body: { name: 'صنف عهدة بضاعية', unit: 'حبة', price: 100, cost: 60, openingQty: 50 },
+      });
+      assert.equal(itemRes.status, 200);
+      const itemId = itemRes.data.item.id as string;
+      // 2. Load missing repId blocked
+      assert.equal((await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'load', lines: [{ itemId, qty: 5, price: 100, cost: 60 }] } })).status, 400);
+      // 3. Load exceeding warehouse stock blocked
+      assert.equal((await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'load', repId: rep1Id, lines: [{ itemId, qty: 999, price: 100, cost: 60 }] } })).status, 400);
+      // 4. Post valid load of 10 units to rep1 (worker with ORV-062:add)
+      const loadRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: w1Tok,
+        body: { kind: 'load', repId: rep1Id, lines: [{ itemId, qty: 10, price: 100, cost: 60 }] },
+      });
+      assert.equal(loadRes.status, 200, JSON.stringify(loadRes.data));
+      const custSummary4 = await api('/api/custody/summary', { token: tokA });
+      const rep1Cust4 = (custSummary4.data.custody as Array<{ repId: string; cash: number; goods: number }>).find((c) => c.repId === rep1Id)!;
+      assert.equal(Number(rep1Cust4.goods), 600, 'Goods custody must equal 10 * 60 = 600 cost');
+
+      // --- ORV-064 & ORV-063: Custody Settlement & Approvals Center ---
+      // 1. Settlement with variance requires notes
+      assert.equal(
+        (await api('/api/custody/settle', {
+          method: 'POST',
+          token: w1Tok,
+          body: { repId: rep1Id, cashActual: 1200, goodsActualVal: 600, notes: '   ' },
+        })).status,
+        400,
+        'Notes mandatory when custody variance exists',
+      );
+
+      // 2. Settlement with variance creates pending approval
+      const settleRes = await api('/api/custody/settle', {
+        method: 'POST',
+        token: w1Tok,
+        body: {
+          repId: rep1Id,
+          periodStart: '2026-01-01',
+          periodEnd: '2026-01-31',
+          cashActual: 1200, // variance -50
+          goodsActualVal: 600, // exact match
+          notes: 'عجز نقدي طفيف في الفكة',
+        },
+      });
+      assert.equal(settleRes.status, 200);
+      assert.equal(settleRes.data.pendingApproval, true, 'Variance must trigger pending approval');
+
+      // Verify pending settlement blocks daily close (ORV-066 rule)
+      const blockedDailyClose = await api('/api/shifts/daily-close', {
+        method: 'POST',
+        token: tokA,
+        body: { repId: rep1Id, cashActual: 1200, notes: 'محاولة إغلاق بوجود تسوية معلقة' },
+      });
+      assert.equal(blockedDailyClose.status, 400, 'Daily close must be blocked while variance is pending approval');
+
+      // 3. Approval Center (ORV-063): list approvals
+      const appListRes = await api('/api/approvals', { token: tokA });
+      assert.equal(appListRes.status, 200);
+      const pendingApp = (appListRes.data.approvals as Array<{ id: string; status: string; kind: string }>).find(
+        (a) => a.kind === 'custody_variance' && a.status === 'pending',
+      );
+      assert.ok(pendingApp, 'Pending custody settlement must appear in approvals');
+
+      // 4. Rejecting requires reason
+      assert.equal((await api(`/api/approvals/${pendingApp.id}/decide`, { method: 'POST', token: tokA, body: { decision: 'rejected', reason: '' } })).status, 400);
+
+      // 5. Approve the settlement
+      const appDecideRes = await api(`/api/approvals/${pendingApp.id}/decide`, {
+        method: 'POST',
+        token: tokA,
+        body: { decision: 'approved' },
+      });
+      assert.equal(appDecideRes.status, 200);
+
+      // Verify settlement status is now 'settled'
+      const settlementsAfter = await api('/api/custody/settlements', { token: w1Tok });
+      assert.equal(settlementsAfter.status, 200);
+      const rep1Settlement = (settlementsAfter.data.settlements as Array<{ id: string; status: string; cash_variance: number }>).find(
+        (s) => s.id === settleRes.data.settlementId,
+      );
+      assert.equal(rep1Settlement?.status, 'settled');
+      assert.equal(Number(rep1Settlement?.cash_variance), -50);
+
+      // --- ORV-065: Custody Account Statement ---
+      const stmtRes = await api(`/api/custody/statement/${rep1Id}`, { token: w1Tok });
+      assert.equal(stmtRes.status, 200);
+      assert.equal(stmtRes.data.employee.id, rep1Id);
+      assert.equal(Number(stmtRes.data.summary.cash), 1200, 'Custody cash after approved settlement is 1200');
+      assert.equal(Number(stmtRes.data.summary.goods), 600, 'Custody goods value is 600');
+      assert.ok(Array.isArray(stmtRes.data.cashDocs) && stmtRes.data.cashDocs.length >= 3, 'Statement contains cashDocs');
+      assert.ok(Array.isArray(stmtRes.data.goodsMoves) && stmtRes.data.goodsMoves.length >= 1, 'Statement contains goodsMoves');
+      assert.ok(Array.isArray(stmtRes.data.settlements) && stmtRes.data.settlements.length >= 1, 'Statement contains settlements');
+
+      // Isolation check: Tenant B cannot read Tenant A statement
+      assert.equal((await api(`/api/custody/statement/${rep1Id}`, { token: tokB })).status, 404);
+
+      // --- ORV-066: Daily Shift / Register Close ---
+      // 1. Unapproved user blocked
+      assert.equal((await api('/api/shifts/daily-close', { method: 'POST', token: w2Tok, body: { cashActual: 1200 } })).status, 403);
+      // 2. Perform daily close with exact match for today's docs (2000 - 250 - 500 = 1250 cash)
+      const dcRes = await api('/api/shifts/daily-close', {
+        method: 'POST',
+        token: w1Tok,
+        body: { repId: rep1Id, cashActual: 1250, notes: 'إغلاق يومي مطابق' },
+      });
+      assert.equal(dcRes.status, 200, JSON.stringify(dcRes.data));
+      assert.equal(Number(dcRes.data.dailyClose.cashVariance), 0);
+
+      // 3. Query daily closes history
+      const dcListRes = await api('/api/shifts/daily-closes', { token: w1Tok });
+      assert.equal(dcListRes.status, 200);
+      assert.ok(Array.isArray(dcListRes.data.dailyCloses) && dcListRes.data.dailyCloses.length >= 1);
+
+      // Financial Trial Balance check across all Batch 9 operations
+      const tb9 = await api('/api/accounting/overview', { token: tokA });
+      assert.equal(tb9.status, 200);
+      assert.equal(tb9.data.trialBalance.balanced, true, 'Trial balance must be balanced after Batch 9 operations');
+
+      // UI source assertions for Batch 9 screens
+      const ccViews = fs.readFileSync(path.join(process.cwd(), 'src/components/CustodyCashExpensesViews.tsx'), 'utf8');
+      const spViews = fs.readFileSync(path.join(process.cwd(), 'src/components/SalesPurchasesViews.tsx'), 'utf8');
+      assert.ok(ccViews.includes('approvalSearch') && ccViews.includes('approvalFilter') && ccViews.includes('approvingId'), 'ORV-063 search, filter & busy guard');
+      assert.ok(ccViews.includes('الرصيد النقدي الحالي للعهدة') && ccViews.includes('المبلغ (إلزامي)'), 'ORV-059 & ORV-061 balance feedback and validation');
+      assert.ok(ccViews.includes('showCustomExpItem') && ccViews.includes('+ بند مخصص') && ccViews.includes('isOverCustody'), 'ORV-060 custom expense item & custody check');
+      assert.ok(spViews.includes("kind === 'load' && !repId") && spViews.includes('-- اختر المندوب المستلم للعهدة --'), 'ORV-062 rep required on custody load');
+      assert.ok(ccViews.includes('توضيح سبب العجز أو الزيادة إلزامي عند وجود فارق بالعهدة'), 'ORV-064 mandatory variance note');
+      assert.ok(ccViews.includes('settlementSearch') && ccViews.includes('settlementFilter'), 'ORV-064 settlements search & filter');
+      assert.ok(ccViews.includes('cashDocsSearch') && ccViews.includes('cashDocsKindFilter') && ccViews.includes('كشف حركات العهدة'), 'ORV-065 statement movements search & filter');
+      assert.ok(ccViews.includes('dailyCloseSearch') && ccViews.includes('dailyCloseFilter') && ccViews.includes('لا يمكن إدخال جرد نقدي سالب'), 'ORV-066 daily close search, filter & non-negative guard');
+    });
+
+    await test('49) Batch 10 (ORV-067..070 Expenses & ORV-087..090 Accounting): CRUD, filters, server RBAC, isolation, journal lines & reversals', async () => {
+      const ts = Date.now();
+      // Setup Tenant A & Tenant B
+      const regA = await api('/api/auth/register', {
+        method: 'POST',
+        body: { name: 'مالك العاشرة أ', email: `b10_a_${ts}@test.local`, password: 'Password123!', companyName: 'شركة الدفعة العاشرة أ' },
+      });
+      assert.equal(regA.status, 201);
+      const tokA = regA.data.token as string;
+
+      const regB = await api('/api/auth/register', {
+        method: 'POST',
+        body: { name: 'مالك العاشرة ب', email: `b10_b_${ts}@test.local`, password: 'Password123!', companyName: 'شركة الدفعة العاشرة ب' },
+      });
+      assert.equal(regB.status, 201);
+      const tokB = regB.data.token as string;
+
+      // Seed initial cash & bank funds via owner receipt
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: tokA,
+          body: { kind: 'receipt', toAccountId: '3000', amount: 20000, payMethod: 'cash', memo: 'تمويل نقدي افتتاحي' },
+        })).status,
+        200,
+      );
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: tokA,
+          body: { kind: 'receipt', toAccountId: '3000', amount: 15000, payMethod: 'bank', memo: 'تمويل بنكي افتتاحي' },
+        })).status,
+        200,
+      );
+
+      // Create employee/rep for custody & rep_paid expenses
+      const repRes = await api('/api/hr/employees', { method: 'POST', token: tokA, body: { name: 'مندوب مصاريف 10', job: 'مندوب مبيعات' } });
+      assert.equal(repRes.status, 200);
+      const repId = repRes.data.id as string;
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: tokA,
+          body: { kind: 'custody_reinforce', repId, amount: 3000, memo: 'عهدة نقدية' },
+        })).status,
+        200,
+      );
+
+      // Create scoped workers for Expenses & Accounting
+      const wExpViewEmail = `b10_exp_view_${ts}@test.local`;
+      assert.equal(
+        (await api('/api/hr/users', {
+          method: 'POST',
+          token: tokA,
+          body: {
+            name: 'مراجع مصروفات',
+            email: wExpViewEmail,
+            password: 'Password123!',
+            roleKey: 'accountant',
+            perms: { 'ORV-070': ['view'] },
+          },
+        })).status,
+        200,
+      );
+      const wExpViewTok = (await api('/api/auth/login', { method: 'POST', body: { email: wExpViewEmail, password: 'Password123!' } })).data.token as string;
+
+      const wExpAddEmail = `b10_exp_add_${ts}@test.local`;
+      assert.equal(
+        (await api('/api/hr/users', {
+          method: 'POST',
+          token: tokA,
+          body: {
+            name: 'مدخل مصروفات',
+            email: wExpAddEmail,
+            password: 'Password123!',
+            roleKey: 'accountant',
+            perms: { 'ORV-068': ['view', 'add', 'post'], 'ORV-069': ['view', 'add', 'edit', 'delete'] },
+          },
+        })).status,
+        200,
+      );
+      const wExpAddTok = (await api('/api/auth/login', { method: 'POST', body: { email: wExpAddEmail, password: 'Password123!' } })).data.token as string;
+
+      const wAccUserEmail = `b10_acc_user_${ts}@test.local`;
+      assert.equal(
+        (await api('/api/hr/users', {
+          method: 'POST',
+          token: tokA,
+          body: {
+            name: 'محاسب قيود',
+            email: wAccUserEmail,
+            password: 'Password123!',
+            roleKey: 'accountant',
+            perms: { 'ORV-088': ['view', 'add', 'edit'], 'ORV-089': ['view', 'add', 'post'], 'ORV-090': ['view'] },
+          },
+        })).status,
+        200,
+      );
+      const wAccUserTok = (await api('/api/auth/login', { method: 'POST', body: { email: wAccUserEmail, password: 'Password123!' } })).data.token as string;
+
+      // === 1. ORV-069 Expense Items (KV validation & RBAC) ===
+      // Unauthorized viewer cannot write expItems
+      assert.equal((await api('/api/kv/expItems', { method: 'POST', token: wExpViewTok, body: { value: ['إيجار'] } })).status, 403);
+      // Permitted viewer with ORV-070:view can read expItems
+      assert.equal((await api('/api/kv/expItems', { token: wExpViewTok })).status, 200);
+      // Reject non-array or empty string item
+      assert.equal((await api('/api/kv/expItems', { method: 'POST', token: wExpAddTok, body: { value: 'invalid' } })).status, 400);
+      assert.equal((await api('/api/kv/expItems', { method: 'POST', token: wExpAddTok, body: { value: ['   '] } })).status, 400);
+      // Save with deduplication & trim
+      const kvSaveRes = await api('/api/kv/expItems', {
+        method: 'POST',
+        token: wExpAddTok,
+        body: { value: [' إيجار ', 'وقود', 'إيجار', 'قرطاسية'] },
+      });
+      assert.equal(kvSaveRes.status, 200);
+      assert.deepEqual(kvSaveRes.data.value, ['إيجار', 'وقود', 'قرطاسية']);
+
+      // === 2. ORV-068 Expense Entry ===
+      // Viewer without ORV-068:add/post blocked
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: wExpViewTok,
+          body: { kind: 'expense', source: 'cashbox', expenseItem: 'إيجار', amount: 500 },
+        })).status,
+        403,
+      );
+      // Invalid amount & invalid source rejected
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: wExpAddTok,
+          body: { kind: 'expense', source: 'cashbox', expenseItem: 'إيجار', amount: 0 },
+        })).status,
+        400,
+      );
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: wExpAddTok,
+          body: { kind: 'expense', source: 'unknown_src', expenseItem: 'إيجار', amount: 100 },
+        })).status,
+        400,
+      );
+
+      // Post valid expenses across cashbox, bank, custody, rep_paid, personal
+      const expCashbox = await api('/api/docs/post', {
+        method: 'POST',
+        token: wExpAddTok,
+        body: { kind: 'expense', source: 'cashbox', expenseItem: 'إيجار', amount: 1200, memo: 'إيجار المحل' },
+      });
+      assert.equal(expCashbox.status, 200, JSON.stringify(expCashbox.data));
+
+      const expBank = await api('/api/docs/post', {
+        method: 'POST',
+        token: wExpAddTok,
+        body: { kind: 'expense', source: 'bank', expenseItem: 'قرطاسية', amount: 300, memo: 'أوراق ومستلزمات' },
+      });
+      assert.equal(expBank.status, 200, JSON.stringify(expBank.data));
+
+      const expCustody = await api('/api/docs/post', {
+        method: 'POST',
+        token: wExpAddTok,
+        body: { kind: 'expense', source: 'custody', repId, expenseItem: 'وقود', amount: 400, memo: 'بنزين توزيع' },
+      });
+      assert.equal(expCustody.status, 200, JSON.stringify(expCustody.data));
+
+      const expRepPaid = await api('/api/docs/post', {
+        method: 'POST',
+        token: wExpAddTok,
+        body: { kind: 'expense', source: 'rep_paid', repId, expenseItem: 'وقود', amount: 100, memo: 'دفع من المندوب' },
+      });
+      assert.equal(expRepPaid.status, 200, JSON.stringify(expRepPaid.data));
+
+      // === 3. ORV-067 & ORV-070 Expense List, Report Filters & Void Reversal ===
+      // Worker with ONLY ORV-070:view can list filtered expense docs and query report summary
+      const expDocsCashRes = await api('/api/docs?paginated=1&kinds=expense&source=cashbox&expenseItem=%D8%A5%D9%8A%D8%AC%D8%A7%D8%B1', { token: wExpViewTok });
+      assert.equal(expDocsCashRes.status, 200, JSON.stringify(expDocsCashRes.data));
+      assert.equal(expDocsCashRes.data.docs.length, 1);
+      assert.equal(Number(expDocsCashRes.data.docs[0].total), 1200);
+
+      const expSumRes = await api('/api/reports/summary?kinds=expense', { token: wExpViewTok });
+      assert.equal(expSumRes.status, 200, JSON.stringify(expSumRes.data));
+      assert.equal(Number(expSumRes.data.totals.expensesTotal), 2000, 'Total expenses before void = 1200 + 300 + 400 + 100 = 2000');
+      assert.equal(Number(expSumRes.data.totals.expensesBySource.custody), 400);
+      assert.equal(Number(expSumRes.data.totals.expensesBySource.rep_paid), 100);
+
+      // Tenant B cannot access Tenant A's expense doc
+      assert.equal((await api(`/api/docs/${expBank.data.doc.id}`, { token: tokB })).status, 404);
+
+      // Void/reverse the bank expense with mandatory reason and verify summary decreases
+      assert.equal((await api(`/api/docs/${expBank.data.doc.id}/void`, { method: 'POST', token: tokA, body: { reason: '' } })).status, 400);
+      const voidExpRes = await api(`/api/docs/${expBank.data.doc.id}/void`, {
+        method: 'POST',
+        token: tokA,
+        body: { reason: 'خطأ في مبلغ الفاتورة' },
+      });
+      assert.equal(voidExpRes.status, 200);
+
+      const expSumAfterVoid = await api('/api/reports/summary?kinds=expense', { token: wExpViewTok });
+      assert.equal(expSumAfterVoid.status, 200);
+      assert.equal(Number(expSumAfterVoid.data.totals.expensesTotal), 1700, 'Voided bank expense (300) excluded from summary');
+
+      // === 4. ORV-087 & ORV-088 Accounting Overview & Chart of Accounts ===
+      // Worker with ORV-088/090 view (without ORV-087:view) can load accounting overview
+      const accOvWorker = await api('/api/accounting/overview', { token: wAccUserTok });
+      assert.equal(accOvWorker.status, 200, JSON.stringify(accOvWorker.data));
+      assert.ok(Array.isArray(accOvWorker.data.accounts) && accOvWorker.data.accounts.length > 0);
+      assert.ok(Array.isArray(accOvWorker.data.journals) && accOvWorker.data.journals.some((j: { doc_status?: string }) => j.doc_status === 'void'));
+
+      // Add custom unused account (6850) and custom used account (6860)
+      const addUnusedAcc = await api('/api/accounting/accounts', {
+        method: 'POST',
+        token: wAccUserTok,
+        body: { code: '6850', nameAr: 'مصروف تسويق مؤقت', type: 'expense' },
+      });
+      assert.equal(addUnusedAcc.status, 200);
+      const unusedAccId = addUnusedAcc.data.id as string;
+
+      const addUsedAcc = await api('/api/accounting/accounts', {
+        method: 'POST',
+        token: wAccUserTok,
+        body: { code: '6860', nameAr: 'مصروف إعلانات', type: 'expense' },
+      });
+      assert.equal(addUsedAcc.status, 200);
+      const usedAccId = addUsedAcc.data.id as string;
+
+      // Rename custom account (ORV-088:edit) + cross-tenant blocked (404)
+      assert.equal(
+        (await api(`/api/accounting/accounts/${unusedAccId}`, { method: 'PUT', token: wAccUserTok, body: { nameAr: 'مصروف تسويق محدث' } })).status,
+        200,
+      );
+      assert.equal(
+        (await api(`/api/accounting/accounts/${unusedAccId}`, { method: 'PUT', token: tokB, body: { nameAr: 'اختراق' } })).status,
+        404,
+      );
+      // Worker without ORV-088:delete blocked (403)
+      assert.equal((await api(`/api/accounting/accounts/${unusedAccId}`, { method: 'DELETE', token: wAccUserTok })).status, 403);
+      // Owner cannot delete core system account (1000) -> 400
+      const cashAccA = (accOvWorker.data.accounts as Array<{ id: string; code: string }>).find((a) => a.code === '1000')!;
+      assert.equal((await api(`/api/accounting/accounts/${cashAccA.id}`, { method: 'DELETE', token: tokA })).status, 400);
+      // Owner deletes unused custom account -> 200
+      assert.equal((await api(`/api/accounting/accounts/${unusedAccId}`, { method: 'DELETE', token: tokA })).status, 200);
+
+      // === 5. ORV-089 & ORV-090 Manual Journal Validation, Posting & Reversal ===
+      // Find Tenant B account to verify cross-tenant account injection is blocked
+      const accOvB = await api('/api/accounting/overview', { token: tokB });
+      const foreignAccB = (accOvB.data.accounts as Array<{ id: string; code: string }>).find((a) => a.code === '1000')!;
+
+      // Reject < 2 lines
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: wAccUserTok,
+          body: { kind: 'manual_journal', journalLines: [{ accountId: cashAccA.id, debit: 100, credit: 0 }] },
+        })).status,
+        400,
+      );
+      // Reject same line with both debit & credit > 0
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: wAccUserTok,
+          body: {
+            kind: 'manual_journal',
+            journalLines: [
+              { accountId: usedAccId, debit: 100, credit: 50 },
+              { accountId: cashAccA.id, debit: 0, credit: 50 },
+            ],
+          },
+        })).status,
+        400,
+      );
+      // Reject unbalanced journal
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: wAccUserTok,
+          body: {
+            kind: 'manual_journal',
+            journalLines: [
+              { accountId: usedAccId, debit: 500, credit: 0 },
+              { accountId: cashAccA.id, debit: 0, credit: 400 },
+            ],
+          },
+        })).status,
+        400,
+      );
+      // Reject foreign tenant account ID
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: wAccUserTok,
+          body: {
+            kind: 'manual_journal',
+            journalLines: [
+              { accountId: usedAccId, debit: 250, credit: 0 },
+              { accountId: foreignAccB.id, debit: 0, credit: 250 },
+            ],
+          },
+        })).status,
+        400,
+      );
+
+      // Post valid balanced manual journal using custom account 6860
+      const mjRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: wAccUserTok,
+        body: {
+          kind: 'manual_journal',
+          memo: 'إثبات مصروف إعلانات نقدي',
+          journalLines: [
+            { accountId: usedAccId, debit: 650, credit: 0 },
+            { accountId: cashAccA.id, debit: 0, credit: 650 },
+          ],
+        },
+      });
+      assert.equal(mjRes.status, 200, JSON.stringify(mjRes.data));
+      const mjDocId = mjRes.data.doc.id as string;
+
+      // Deleting used account 6860 must now fail with 409
+      assert.equal((await api(`/api/accounting/accounts/${usedAccId}`, { method: 'DELETE', token: tokA })).status, 409);
+
+      // Reverse the manual journal in ORV-090 (requires reason)
+      assert.equal((await api(`/api/docs/${mjDocId}/void`, { method: 'POST', token: tokA, body: { reason: '' } })).status, 400);
+      const revRes = await api(`/api/docs/${mjDocId}/void`, {
+        method: 'POST',
+        token: tokA,
+        body: { reason: 'عكس قيد تسوية خاطئ' },
+      });
+      assert.equal(revRes.status, 200);
+
+      const finalAccOv = await api('/api/accounting/overview', { token: tokA });
+      assert.equal(finalAccOv.status, 200);
+      assert.equal(finalAccOv.data.trialBalance.balanced, true, 'Trial balance must stay balanced after all Batch 10 posts & reversals');
+      const origJournal = (finalAccOv.data.journals as Array<{ id: string; reversal_of?: string | null; doc_id?: string | null; doc_status?: string | null }>).find(
+        (j) => j.doc_id === mjDocId && !j.reversal_of,
+      );
+      const revJournal = (finalAccOv.data.journals as Array<{ reversal_of?: string | null; doc_id?: string | null; doc_status?: string | null }>).find(
+        (j) => j.reversal_of === origJournal?.id && j.doc_id === mjDocId,
+      );
+      assert.ok(origJournal, 'Original journal must exist');
+      assert.ok(revJournal, 'Reversal journal must exist in ledger');
+      assert.equal(origJournal?.doc_status, 'void', 'Original journal marked void');
+
+      // UI source assertions for Batch 10 screens
+      const ccViews = fs.readFileSync(path.join(process.cwd(), 'src/components/CustodyCashExpensesViews.tsx'), 'utf8');
+      const accViews = fs.readFileSync(path.join(process.cwd(), 'src/components/AccountingReportsViews.tsx'), 'utf8');
+      assert.ok(ccViews.includes('expItemSearch') && ccViews.includes('editingExpItem') && ccViews.includes('pendingDeleteExpItem'), 'ORV-069 search, edit & delete');
+      assert.ok(ccViews.includes('value="cashbox"') && ccViews.includes('value="bank"') && ccViews.includes('showCustomExpItem'), 'ORV-068 all sources & custom item');
+      assert.ok(ccViews.includes('expLoading') && ccViews.includes('expStatusFilter') && ccViews.includes('pendingVoidExp'), 'ORV-067 & ORV-070 filters, loading & void reversal');
+      assert.ok(ccViews.includes('expenses-report-view') && ccViews.includes('expenses-report-breakdown'), 'ORV-070 testids preserved');
+      assert.ok(accViews.includes('accSaving') && accViews.includes('editingAccount') && accViews.includes('pendingDeleteAccount'), 'ORV-088 add, edit & delete account');
+      assert.ok(accViews.includes('jSubmitting') && accViews.includes('hasMixedRow') && accViews.includes('jLines.length <= 2'), 'ORV-089 journal validation & busy lock');
+      assert.ok(accViews.includes('jSearch') && accViews.includes('jKindFilter') && accViews.includes('pendingVoidJournal'), 'ORV-090 search, filter & journal reversal');
+    });
+
+    await test('50) Batch 11 (ORV-091..097 & ORV-126): Ledger, TB, Statements, Cost Centers, Period Close/Reopen & Fixed Assets', async () => {
+      const ts = Date.now();
+      const regA = await api('/api/auth/register', {
+        method: 'POST',
+        body: { name: 'مالك الحادية عشرة أ', email: `b11_a_${ts}@test.local`, password: 'Password123!', companyName: 'شركة الدفعة 11 أ' },
+      });
+      assert.equal(regA.status, 201);
+      const tokA = regA.data.token as string;
+
+      const regB = await api('/api/auth/register', {
+        method: 'POST',
+        body: { name: 'مالك الحادية عشرة ب', email: `b11_b_${ts}@test.local`, password: 'Password123!', companyName: 'شركة الدفعة 11 ب' },
+      });
+      assert.equal(regB.status, 201);
+      const tokB = regB.data.token as string;
+
+      // Seed cash (1000) & bank (1010)
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: tokA,
+          body: { kind: 'receipt', toAccountId: '3000', amount: 30000, payMethod: 'cash', memo: 'تمويل نقدي افتتاحي' },
+        })).status,
+        200,
+      );
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: tokA,
+          body: { kind: 'receipt', toAccountId: '3000', amount: 50000, payMethod: 'bank', memo: 'تمويل بنكي افتتاحي' },
+        })).status,
+        200,
+      );
+
+      // Scoped workers
+      const wViewEmail = `b11_view_${ts}@test.local`;
+      assert.equal(
+        (await api('/api/hr/users', {
+          method: 'POST',
+          token: tokA,
+          body: {
+            name: 'قارئ تقارير مالية',
+            email: wViewEmail,
+            password: 'Password123!',
+            roleKey: 'accountant',
+            perms: { 'ORV-091': ['view'], 'ORV-095': ['view'], 'ORV-096': ['view'], 'ORV-097': ['view'], 'ORV-126': ['view'] },
+          },
+        })).status,
+        200,
+      );
+      const wViewTok = (await api('/api/auth/login', { method: 'POST', body: { email: wViewEmail, password: 'Password123!' } })).data.token as string;
+
+      const wAssetDepEmail = `b11_dep_${ts}@test.local`;
+      assert.equal(
+        (await api('/api/hr/users', {
+          method: 'POST',
+          token: tokA,
+          body: {
+            name: 'محاسب أصول وإهلاك',
+            email: wAssetDepEmail,
+            password: 'Password123!',
+            roleKey: 'accountant',
+            perms: { 'ORV-126': ['view', 'add', 'edit'], 'ORV-127': ['view', 'post'] },
+          },
+        })).status,
+        200,
+      );
+      const wAssetDepTok = (await api('/api/auth/login', { method: 'POST', body: { email: wAssetDepEmail, password: 'Password123!' } })).data.token as string;
+
+      // === 1. ORV-091..095 Custom Revenue/Expense Accounts & Statement Reconciliation ===
+      const revAccRes = await api('/api/accounting/accounts', {
+        method: 'POST',
+        token: tokA,
+        body: { code: '4200', nameAr: 'إيرادات خدمات استشارية', type: 'revenue' },
+      });
+      assert.equal(revAccRes.status, 200);
+      const rev4200Id = revAccRes.data.id as string;
+
+      const expAccRes = await api('/api/accounting/accounts', {
+        method: 'POST',
+        token: tokA,
+        body: { code: '6890', nameAr: 'مصروف اشتراكات برمجية', type: 'expense' },
+      });
+      assert.equal(expAccRes.status, 200);
+      const exp6890Id = expAccRes.data.id as string;
+
+      const ov0 = await api('/api/accounting/overview', { token: wViewTok });
+      assert.equal(ov0.status, 200, JSON.stringify(ov0.data));
+      const cashAccId = (ov0.data.accounts as Array<{ id: string; code: string }>).find((a) => a.code === '1000')!.id;
+      const bankAccId = (ov0.data.accounts as Array<{ id: string; code: string }>).find((a) => a.code === '1010')!.id;
+
+      // Post balanced journals into 4200 (+2500) and 6890 (-700)
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: tokA,
+          body: {
+            kind: 'manual_journal',
+            memo: 'إيراد استشارة بنكي',
+            journalLines: [
+              { accountId: bankAccId, debit: 2500, credit: 0 },
+              { accountId: rev4200Id, debit: 0, credit: 2500 },
+            ],
+          },
+        })).status,
+        200,
+      );
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: tokA,
+          body: {
+            kind: 'manual_journal',
+            memo: 'سداد اشتراك سحابي',
+            journalLines: [
+              { accountId: exp6890Id, debit: 700, credit: 0 },
+              { accountId: cashAccId, debit: 0, credit: 700 },
+            ],
+          },
+        })).status,
+        200,
+      );
+
+      // Verify Trial Balance, Income Statement, Balance Sheet & Cash Flow reconciliation
+      const today = new Date().toISOString().slice(0, 10);
+      const ov1 = await api(`/api/accounting/overview?from=${today}&to=${today}`, { token: wViewTok });
+      assert.equal(ov1.status, 200);
+      assert.equal(ov1.data.trialBalance.balanced, true, 'Trial balance must remain balanced');
+      assert.equal(Number(ov1.data.incomeStatement.otherRevenue), 2500, 'ORV-093 otherRevenue must include 4200');
+      assert.equal(Number(ov1.data.incomeStatement.otherOpex), 700, 'ORV-093 otherOpex must include 6890');
+      assert.equal(Number(ov1.data.incomeStatement.netSales), 2500);
+      assert.equal(Number(ov1.data.incomeStatement.profit), 1800, 'Profit = 2500 - 700 = 1800');
+      assert.equal(Number(ov1.data.balanceSheet.check), 0, 'ORV-094 balance sheet check must equal 0');
+      assert.equal(
+        Number((Number(ov1.data.cashFlow.cashAtStart) + Number(ov1.data.cashFlow.netCashFlow)).toFixed(2)),
+        Number(ov1.data.cashFlow.cashAtEnd),
+        'ORV-095 opening + net = closing cash',
+      );
+
+      // Tenant B isolation check
+      const ovB = await api('/api/accounting/overview', { token: tokB });
+      assert.equal(ovB.status, 200);
+      assert.equal(Number(ovB.data.incomeStatement.netSales), 0);
+      assert.equal(Number(ovB.data.balanceSheet.totalAssets), 0);
+
+      // === 2. ORV-096 Cost Centers CRUD, Protection & RBAC ===
+      // Worker with only view cannot add/edit/delete
+      assert.equal((await api('/api/accounting/cost-centers', { method: 'POST', token: wViewTok, body: { name: 'مرفوض', code: 'DENY' } })).status, 403);
+
+      // Add unused and used cost centers
+      const cc1Res = await api('/api/accounting/cost-centers', {
+        method: 'POST',
+        token: tokA,
+        body: { name: 'فرع الرياض', code: 'CC-RUH' },
+      });
+      assert.equal(cc1Res.status, 200);
+      const cc1Id = cc1Res.data.id as string;
+
+      const cc2Res = await api('/api/accounting/cost-centers', {
+        method: 'POST',
+        token: tokA,
+        body: { name: 'مشروع جدة', code: 'CC-JED' },
+      });
+      assert.equal(cc2Res.status, 200);
+      const cc2Id = cc2Res.data.id as string;
+
+      // Duplicate name or code rejected with 409
+      assert.equal((await api('/api/accounting/cost-centers', { method: 'POST', token: tokA, body: { name: 'فرع الرياض', code: 'CC-NEW' } })).status, 409);
+      assert.equal((await api('/api/accounting/cost-centers', { method: 'POST', token: tokA, body: { name: 'جديد', code: 'CC-RUH' } })).status, 409);
+
+      // Cross-tenant edit/delete returns 404
+      assert.equal((await api(`/api/accounting/cost-centers/${cc1Id}`, { method: 'PUT', token: tokB, body: { name: 'اختراق' } })).status, 404);
+      assert.equal((await api(`/api/accounting/cost-centers/${cc1Id}`, { method: 'DELETE', token: tokB })).status, 404);
+
+      // Worker without edit/delete gets 403
+      assert.equal((await api(`/api/accounting/cost-centers/${cc1Id}`, { method: 'PUT', token: wViewTok, body: { name: 'تعديل مرفوض' } })).status, 403);
+      assert.equal((await api(`/api/accounting/cost-centers/${cc1Id}`, { method: 'DELETE', token: wViewTok })).status, 403);
+
+      // Owner updates & disables unused cost center, then deletes it
+      assert.equal(
+        (await api(`/api/accounting/cost-centers/${cc1Id}`, {
+          method: 'PUT',
+          token: tokA,
+          body: { name: 'فرع الرياض الرئيسي', code: 'CC-RUH1', active: 0 },
+        })).status,
+        200,
+      );
+      assert.equal((await api(`/api/accounting/cost-centers/${cc1Id}`, { method: 'DELETE', token: tokA })).status, 200);
+
+      // Attach cc2Id to a posted manual journal -> DELETE blocked (409), disable (PUT active:0) allowed
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: tokA,
+          body: {
+            kind: 'manual_journal',
+            costCenterId: cc2Id,
+            memo: 'مصروف مرتبط بمركز تكلفة جدة',
+            journalLines: [
+              { accountId: exp6890Id, debit: 300, credit: 0 },
+              { accountId: cashAccId, debit: 0, credit: 300 },
+            ],
+          },
+        })).status,
+        200,
+      );
+      assert.equal((await api(`/api/accounting/cost-centers/${cc2Id}`, { method: 'DELETE', token: tokA })).status, 409);
+      assert.equal((await api(`/api/accounting/cost-centers/${cc2Id}`, { method: 'PUT', token: tokA, body: { active: 0 } })).status, 200);
+
+      // === 3. ORV-097 Period Close & Reopen ===
+      const closePeriod = '2025-11';
+      // Unauthorized worker blocked
+      assert.equal((await api('/api/docs/post', { method: 'POST', token: wViewTok, body: { kind: 'period_close', period: closePeriod } })).status, 403);
+      assert.equal((await api('/api/accounting/reopen-period', { method: 'POST', token: wViewTok, body: { period: closePeriod, reason: 'اختبار' } })).status, 403);
+
+      // Cannot reopen non-closed period, invalid period format, or empty reason
+      assert.equal((await api('/api/accounting/reopen-period', { method: 'POST', token: tokA, body: { period: 'bad-period', reason: 'x' } })).status, 400);
+      assert.equal((await api('/api/accounting/reopen-period', { method: 'POST', token: tokA, body: { period: closePeriod, reason: '' } })).status, 400);
+      assert.equal((await api('/api/accounting/reopen-period', { method: 'POST', token: tokA, body: { period: closePeriod, reason: 'ليست مقفلة' } })).status, 400);
+
+      // Close period 2025-11
+      const closeRes = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: { kind: 'period_close', period: closePeriod, reason: 'إقفال شهر نوفمبر 2025' },
+      });
+      assert.equal(closeRes.status, 200, JSON.stringify(closeRes.data));
+
+      // Posting inside closed period 2025-11 must fail with 400
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: tokA,
+          body: {
+            kind: 'manual_journal',
+            date: '2025-11-15',
+            memo: 'محاولة ترحيل في فترة مقفلة',
+            journalLines: [
+              { accountId: exp6890Id, debit: 50, credit: 0 },
+              { accountId: cashAccId, debit: 0, credit: 50 },
+            ],
+          },
+        })).status,
+        400,
+      );
+
+      // Reopen 2025-11 with mandatory reason -> succeeds & status becomes 'reopened'
+      const reopenRes = await api('/api/accounting/reopen-period', {
+        method: 'POST',
+        token: tokA,
+        body: { period: closePeriod, reason: 'تسوية مصروف متأخر' },
+      });
+      assert.equal(reopenRes.status, 200);
+      const ovAfterReopen = await api('/api/accounting/overview', { token: tokA });
+      const periodRow = (ovAfterReopen.data.closedPeriods as Array<{ period: string; status: string }>).find((p) => p.period === closePeriod);
+      assert.equal(periodRow?.status, 'reopened');
+
+      // Posting inside reopened period 2025-11 succeeds again
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: tokA,
+          body: {
+            kind: 'manual_journal',
+            date: '2025-11-15',
+            memo: 'ترحيل بعد إعادة فتح الفترة',
+            journalLines: [
+              { accountId: exp6890Id, debit: 50, credit: 0 },
+              { accountId: cashAccId, debit: 0, credit: 50 },
+            ],
+          },
+        })).status,
+        200,
+      );
+
+      // === 4. ORV-126 Fixed Assets: Atomic Creation, Edit, Depreciation & Disposal ===
+      // Invalid asset payloads rejected (400)
+      assert.equal((await api('/api/assets', { method: 'POST', token: wAssetDepTok, body: { name: 'سيارة', cost: 0, lifeYears: 5 } })).status, 400);
+      assert.equal((await api('/api/assets', { method: 'POST', token: wAssetDepTok, body: { name: 'سيارة', cost: 1000, lifeYears: 0 } })).status, 400);
+
+      // Close current period briefly to verify atomic rollback on POST /api/assets
+      const currentYm = today.slice(0, 7);
+      assert.equal((await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'period_close', period: currentYm } })).status, 200);
+      const failedAssetAdd = await api('/api/assets', {
+        method: 'POST',
+        token: tokA,
+        body: { name: 'أصل في فترة مقفلة', category: 'معدات', cost: 5000, lifeYears: 5, payMethod: 'bank' },
+      });
+      assert.equal(failedAssetAdd.status, 400);
+      const bundleAfterFailedAdd = await api('/api/operations/bundle', { token: tokA });
+      assert.equal((bundleAfterFailedAdd.data.assets as Array<{ name: string }>).some((a) => a.name === 'أصل في فترة مقفلة'), false, 'Failed asset creation must roll back cleanly');
+
+      // Reopen current period and create valid asset paid via bank
+      assert.equal((await api('/api/accounting/reopen-period', { method: 'POST', token: tokA, body: { period: currentYm, reason: 'استئناف التسجيل' } })).status, 200);
+      const addAssetRes = await api('/api/assets', {
+        method: 'POST',
+        token: wAssetDepTok,
+        body: { name: 'سيارة توصيل', category: 'مركبات', cost: 10000, lifeYears: 4, payMethod: 'bank' },
+      });
+      assert.equal(addAssetRes.status, 200, JSON.stringify(addAssetRes.data));
+      const assetId = addAssetRes.data.id as string;
+
+      // Edit metadata (ORV-126:edit) + RBAC + cross-tenant isolation
+      assert.equal((await api(`/api/assets/${assetId}`, { method: 'PUT', token: wViewTok, body: { name: 'تعديل مرفوض' } })).status, 403);
+      assert.equal((await api(`/api/assets/${assetId}`, { method: 'PUT', token: tokB, body: { name: 'اختراق' } })).status, 404);
+      assert.equal(
+        (await api(`/api/assets/${assetId}`, {
+          method: 'PUT',
+          token: wAssetDepTok,
+          body: { name: 'سيارة توصيل مبردة', category: 'أسطول النقل', lifeYears: 5 },
+        })).status,
+        200,
+      );
+
+      // Depreciation (ORV-127:post): partial succeeds, exceeding remaining BV fails (400), unauthorized fails (403)
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: wViewTok,
+          body: { kind: 'depreciation', assetId, amount: 2000 },
+        })).status,
+        403,
+      );
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: wAssetDepTok,
+          body: { kind: 'depreciation', assetId, amount: 12000 },
+        })).status,
+        400,
+      );
+      const depOk = await api('/api/docs/post', {
+        method: 'POST',
+        token: wAssetDepTok,
+        body: { kind: 'depreciation', assetId, amount: 2500, memo: 'إهلاك ربع سنوي' },
+      });
+      assert.equal(depOk.status, 200, JSON.stringify(depOk.data));
+
+      // Disposal (ORV-128:post): asset worker lacks ORV-128:post -> 403; owner disposes -> 200
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: wAssetDepTok,
+          body: { kind: 'asset_disposal', assetId, salePrice: 6000 },
+        })).status,
+        403,
+      );
+      const dispOk = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: { kind: 'asset_disposal', assetId, salePrice: 6000, memo: 'بيع السيارة' },
+      });
+      assert.equal(dispOk.status, 200, JSON.stringify(dispOk.data));
+
+      // Disposed asset cannot be depreciated or disposed a second time
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: tokA,
+          body: { kind: 'depreciation', assetId, amount: 500 },
+        })).status,
+        400,
+      );
+      assert.equal(
+        (await api('/api/docs/post', {
+          method: 'POST',
+          token: tokA,
+          body: { kind: 'asset_disposal', assetId, salePrice: 1000 },
+        })).status,
+        400,
+      );
+
+      // Final Trial Balance & Balance Sheet check
+      const finalOv11 = await api('/api/accounting/overview', { token: tokA });
+      assert.equal(finalOv11.status, 200);
+      assert.equal(finalOv11.data.trialBalance.balanced, true, 'Trial balance must stay balanced after asset purchase, depreciation, disposal & period reopen');
+      assert.equal(Number(finalOv11.data.balanceSheet.check), 0, 'Balance sheet must stay balanced');
+
+      // UI source assertions for Batch 11 screens
+      const accViews = fs.readFileSync(path.join(process.cwd(), 'src/components/AccountingReportsViews.tsx'), 'utf8');
+      assert.ok(accViews.includes('ledgerSearch') && accViews.includes('ledgerFromDate') && accViews.includes("ctx.can('ORV-091', 'export')"), 'ORV-091 search, dates & export');
+      assert.ok(accViews.includes('tbSearch') && accViews.includes('tbTypeFilter') && accViews.includes("ctx.can('ORV-091', 'view')"), 'ORV-092 search, type filter & drill-down');
+      assert.ok(accViews.includes('otherRevenue') && accViews.includes('otherOpex') && accViews.includes('customAssets'), 'ORV-093 & ORV-094 custom accounts reconciliation');
+      assert.ok(accViews.includes('cashflow-report-view') && accViews.includes('cfError') && accViews.includes('cfRetryTick'), 'ORV-095 testids, error handling & exports');
+      assert.ok(accViews.includes('ccSearch') && accViews.includes('ccStatusFilter') && accViews.includes('pendingDeleteCc'), 'ORV-096 search, filter, edit & delete');
+      assert.ok(accViews.includes('pendingPeriodAction') && accViews.includes('periodSearch') && accViews.includes('periodFilter'), 'ORV-097 confirmation, search & filter');
+      assert.ok(accViews.includes('assetSearch') && accViews.includes('editingAsset') && accViews.includes("ctx.can('ORV-127', 'post')") && accViews.includes("ctx.can('ORV-128', 'post')"), 'ORV-126 search, edit & split RBAC guards');
+    });
+
+    await test('51) Batch 12 (ORV-127..129, ORV-147, ORV-098..101): Depreciation/Disposal Reversals, Recurring CRUD & Reports RBAC/Scoping', async () => {
+      const ts = Date.now();
+      const regA = await api('/api/auth/register', {
+        method: 'POST',
+        body: { name: 'مالك الثانية عشرة أ', email: `b12_a_${ts}@test.local`, password: 'Password123!', companyName: 'شركة الدفعة 12 أ' },
+      });
+      assert.equal(regA.status, 201);
+      const tokA = regA.data.token as string;
+      const tenantAId = (regA.data.user as { tenantId: string }).tenantId;
+
+      const regB = await api('/api/auth/register', {
+        method: 'POST',
+        body: { name: 'مالك الثانية عشرة ب', email: `b12_b_${ts}@test.local`, password: 'Password123!', companyName: 'شركة الدفعة 12 ب' },
+      });
+      assert.equal(regB.status, 201);
+      const tokB = regB.data.token as string;
+
+      // Seed capital in cash & bank
+      assert.equal((await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'receipt', toAccountId: '3000', amount: 40000, payMethod: 'cash', memo: 'تمويل نقدي 12' } })).status, 200);
+      assert.equal((await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'receipt', toAccountId: '3000', amount: 60000, payMethod: 'bank', memo: 'تمويل بنكي 12' } })).status, 200);
+
+      // Seed customer, supplier, item & secondary warehouse
+      const custRes = await api('/api/parties', { method: 'POST', token: tokA, body: { name: 'عميل الدفعة 12', type: 'customer', phone: '0501112233' } });
+      assert.equal(custRes.status, 200);
+      const custId = (custRes.data.party as { id: string }).id;
+      const suppRes = await api('/api/parties', { method: 'POST', token: tokA, body: { name: 'مورد الدفعة 12', type: 'supplier', phone: '0504445566' } });
+      assert.equal(suppRes.status, 200);
+      const suppId = (suppRes.data.party as { id: string }).id;
+      const itemRes = await api('/api/inventory/items', { method: 'POST', token: tokA, body: { name: 'صنف الدفعة 12', price: 200, cost: 100 } });
+      assert.equal(itemRes.status, 200);
+      const itemId = (itemRes.data.item as { id: string }).id;
+      const wh2Res = await api('/api/inventory/meta', { method: 'POST', token: tokA, body: { kind: 'warehouse', name: 'مستودع فرعي 12' } });
+      assert.equal(wh2Res.status, 200);
+      const wh2Id = wh2Res.data.id as string;
+
+      // Purchase inventory into main warehouse and sell from wh2
+      const invMeta12 = await api('/api/inventory/items', { token: tokA });
+      assert.equal(invMeta12.status, 200);
+      const whList12 = invMeta12.data.warehouses as Array<{ id: string; name: string }>;
+      const mainWhId = (whList12.find((w) => w.id.endsWith(':wh-main') || w.name.includes('الرئيسي')) || whList12[0]).id;
+      const pur12 = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: { kind: 'purchase', partyId: suppId, warehouseId: mainWhId, payMethod: 'credit', lines: [{ itemId, qty: 20, price: 100 }] },
+      });
+      assert.equal(pur12.status, 200, JSON.stringify(pur12.data));
+      const trf12 = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: { kind: 'stock_transfer', warehouseId: mainWhId, toWarehouseId: wh2Id, lines: [{ itemId, qty: 5, cost: 100 }] },
+      });
+      assert.equal(trf12.status, 200, JSON.stringify(trf12.data));
+      const sale12 = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: { kind: 'sale', partyId: custId, warehouseId: wh2Id, payMethod: 'credit', lines: [{ itemId, qty: 3, price: 200 }] },
+      });
+      assert.equal(sale12.status, 200, JSON.stringify(sale12.data));
+
+      // 1) ORV-127 & ORV-128 & ORV-129: Asset purchase -> Depreciation -> Disposal -> Void constraints & Reversals
+      const assetAdd = await api('/api/assets', {
+        method: 'POST',
+        token: tokA,
+        body: { name: 'مطبعة ألوان', category: 'معدات طباعة', cost: 12000, lifeYears: 5, payMethod: 'bank' },
+      });
+      assert.equal(assetAdd.status, 200);
+      const assetId = assetAdd.data.id as string;
+
+      // Invalid assetId or amount exceeding remaining book value on depreciation must return 400
+      assert.equal(
+        (await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'depreciation', assetId: 'missing-asset-id', amount: 500 } })).status,
+        400,
+      );
+      assert.equal(
+        (await api('/api/docs/post', { method: 'POST', token: tokA, body: { kind: 'depreciation', assetId, amount: 999999 } })).status,
+        400,
+      );
+
+      const dep1 = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: { kind: 'depreciation', assetId, amount: 2000, memo: 'قسط إهلاك أول' },
+      });
+      assert.equal(dep1.status, 200, JSON.stringify(dep1.data));
+      const dep1Id = (dep1.data.doc as { id: string }).id;
+
+      // Disposal stores salePrice in docs.total and sets asset.status = 'disposed'
+      const disp1 = await api('/api/docs/post', {
+        method: 'POST',
+        token: tokA,
+        body: { kind: 'asset_disposal', assetId, salePrice: 7500, payMethod: 'bank', reason: 'بيع لمشتري خارجي', memo: 'بيع مطبعة ألوان' },
+      });
+      assert.equal(disp1.status, 200, JSON.stringify(disp1.data));
+      const disp1Doc = disp1.data.doc as { id: string; total: number };
+      assert.equal(disp1Doc.total, 7500, 'asset_disposal doc total must equal salePrice');
+
+      // Cannot void depreciation while linked asset is disposed
+      assert.equal(
+        (await api(`/api/docs/${dep1Id}/void`, { method: 'POST', token: tokA, body: { reason: 'اختبار المنع' } })).status,
+        400,
+      );
+
+      // Void disposal first -> restores asset.status = 'active'
+      assert.equal(
+        (await api(`/api/docs/${disp1Doc.id}/void`, { method: 'POST', token: tokA, body: { reason: 'تراجع عن البيع' } })).status,
+        200,
+      );
+      const bundleAfterDispVoid = await api('/api/operations/bundle', { token: tokA });
+      const assetAfterDispVoid = (bundleAfterDispVoid.data.assets as Array<{ id: string; status: string; accum: number }>).find((a) => a.id === assetId)!;
+      assert.equal(assetAfterDispVoid.status, 'active', 'Voiding disposal must restore asset status to active');
+      assert.equal(assetAfterDispVoid.accum, 2000);
+
+      // Now voiding depreciation succeeds and restores accum to 0
+      assert.equal(
+        (await api(`/api/docs/${dep1Id}/void`, { method: 'POST', token: tokA, body: { reason: 'تصحيح الإهلاك' } })).status,
+        200,
+      );
+      const bundleAfterDepVoid = await api('/api/operations/bundle', { token: tokA });
+      const assetAfterDepVoid = (bundleAfterDepVoid.data.assets as Array<{ id: string; status: string; accum: number }>).find((a) => a.id === assetId)!;
+      assert.equal(assetAfterDepVoid.accum, 0, 'Voiding depreciation must decrement assets.accum');
+
+      // ORV-129 worker RBAC: can view assets in bundle, overview, and asset docs
+      const wAssetRepEmail = `b12_assetrep_${ts}@test.local`;
+      assert.equal(
+        (await api('/api/hr/users', {
+          method: 'POST',
+          token: tokA,
+          body: { name: 'قارئ أصول', email: wAssetRepEmail, password: 'Password123!', roleKey: 'accountant', perms: { 'ORV-129': ['view'] } },
+        })).status,
+        200,
+      );
+      const wAssetRepTok = (await api('/api/auth/login', { method: 'POST', body: { email: wAssetRepEmail, password: 'Password123!' } })).data.token as string;
+      assert.equal((await api('/api/accounting/overview', { token: wAssetRepTok })).status, 200);
+      const repBundle = await api('/api/operations/bundle', { token: wAssetRepTok });
+      assert.equal(repBundle.status, 200);
+      assert.ok((repBundle.data.assets as Array<unknown>).length >= 1, 'ORV-129:view worker sees assets');
+      const assetDocsRes = await api('/api/docs?kinds=asset_buy,depreciation,asset_disposal', { token: wAssetRepTok });
+      assert.equal(assetDocsRes.status, 200);
+      assert.ok((assetDocsRes.data.docs as Array<unknown>).length >= 3, 'ORV-129:view worker sees asset documents');
+
+      // 2) ORV-147: Recurring Invoices & Expenses full CRUD, validation, process-due, run, RBAC & Tenant Isolation
+      const wRecEmail = `b12_rec_${ts}@test.local`;
+      assert.equal(
+        (await api('/api/hr/users', {
+          method: 'POST',
+          token: tokA,
+          body: {
+            name: 'منسق فواتير متكررة',
+            email: wRecEmail,
+            password: 'Password123!',
+            roleKey: 'accountant',
+            perms: { 'ORV-147': ['view', 'add', 'edit', 'post'] },
+          },
+        })).status,
+        200,
+      );
+      const wRecTok = (await api('/api/auth/login', { method: 'POST', body: { email: wRecEmail, password: 'Password123!' } })).data.token as string;
+
+      // Worker with ORV-147:view/add can also load parties & items
+      assert.equal((await api('/api/parties', { token: wRecTok })).status, 200);
+      assert.equal((await api('/api/inventory/items', { token: wRecTok })).status, 200);
+      // Worker without ORV-147:view gets 403
+      assert.equal((await api('/api/recurring', { token: wAssetRepTok })).status, 403);
+      assert.equal((await api('/api/recurring/process-due', { method: 'POST', token: wAssetRepTok })).status, 403);
+
+      // Validation checks on POST /api/recurring
+      assert.equal(
+        (await api('/api/recurring', { method: 'POST', token: wRecTok, body: { title: 'إيجار ناقص', kind: 'expense', amount: 0 } })).status,
+        400,
+      );
+      assert.equal(
+        (await api('/api/recurring', {
+          method: 'POST',
+          token: wRecTok,
+          body: { title: 'آجل بدون عميل', kind: 'sale', payMethod: 'credit', lines: [{ itemId, qty: 1, price: 200 }] },
+        })).status,
+        400,
+      );
+      assert.equal(
+        (await api('/api/recurring', {
+          method: 'POST',
+          token: wRecTok,
+          body: { title: 'طرف خاطئ', kind: 'sale', partyId: suppId, payMethod: 'cash', lines: [{ itemId, qty: 1, price: 200 }] },
+        })).status,
+        400,
+      );
+      assert.equal(
+        (await api('/api/recurring', {
+          method: 'POST',
+          token: wRecTok,
+          body: { title: 'تاريخ غير صالح', kind: 'expense', amount: 100, nextRunDate: '2026-05-10', endDate: '2026-05-01' },
+        })).status,
+        400,
+      );
+
+      // Create valid recurring expense (bank) and recurring sale (credit)
+      const recExp = await api('/api/recurring', {
+        method: 'POST',
+        token: wRecTok,
+        body: {
+          title: 'اشتراك إنترنت شهري',
+          kind: 'expense',
+          frequency: 'monthly',
+          nextRunDate: '2025-01-01',
+          payMethod: 'bank',
+          source: 'bank',
+          expenseItem: 'اتصالات وإنترنت',
+          amount: 350,
+          memo: 'باقة الألياف',
+        },
+      });
+      assert.equal(recExp.status, 200, JSON.stringify(recExp.data));
+      const recExpId = (recExp.data.template as { id: string; source: string }).id;
+      assert.equal((recExp.data.template as { source: string }).source, 'bank');
+
+      const recSale = await api('/api/recurring', {
+        method: 'POST',
+        token: wRecTok,
+        body: {
+          title: 'توريد شهري للعميل',
+          kind: 'sale',
+          frequency: 'quarterly',
+          nextRunDate: '2099-01-01',
+          partyId: custId,
+          payMethod: 'credit',
+          autoPost: true,
+          lines: [{ itemId, name: 'صنف الدفعة 12', qty: 2, price: 200, discount: 0 }],
+        },
+      });
+      assert.equal(recSale.status, 200, JSON.stringify(recSale.data));
+      const recSaleId = (recSale.data.template as { id: string }).id;
+
+      // PUT must update lines, partyId, amount, and reject invalid updates
+      assert.equal(
+        (await api(`/api/recurring/${recExpId}`, { method: 'PUT', token: wRecTok, body: { amount: 0 } })).status,
+        400,
+      );
+      const recSaleUpd = await api(`/api/recurring/${recSaleId}`, {
+        method: 'PUT',
+        token: wRecTok,
+        body: {
+          title: 'توريد ربع سنوي محدث',
+          lines: [{ itemId, name: 'صنف الدفعة 12', qty: 3, price: 250, discount: 0 }],
+          amount: 750,
+        },
+      });
+      assert.equal(recSaleUpd.status, 200, JSON.stringify(recSaleUpd.data));
+      assert.equal((recSaleUpd.data.template as { title: string; amount: number }).amount, 750);
+      const updatedLines = JSON.parse((recSaleUpd.data.template as { lines_json: string }).lines_json) as Array<{ qty: number; price: number }>;
+      assert.equal(updatedLines[0].qty, 3);
+      assert.equal(updatedLines[0].price, 250);
+
+      // Process due executes only due expense (nextRunDate <= today)
+      const procDue = await api('/api/recurring/process-due', { method: 'POST', token: wRecTok });
+      assert.equal(procDue.status, 200, JSON.stringify(procDue.data));
+      assert.equal(Array.isArray(procDue.data.executed), true);
+      assert.equal((procDue.data.executed as Array<unknown>).length, 1);
+
+      // Manual run on future sale template
+      const manualRun = await api(`/api/recurring/${recSaleId}/run`, { method: 'POST', token: wRecTok });
+      assert.equal(manualRun.status, 200, JSON.stringify(manualRun.data));
+      assert.equal((manualRun.data.template as { run_count: number }).run_count, 1);
+
+      // Tenant B isolation + delete permission check
+      assert.equal((await api('/api/recurring', { token: tokB })).data.templates.length, 0);
+      assert.equal((await api(`/api/recurring/${recExpId}`, { method: 'PUT', token: tokB, body: { title: 'اختراق' } })).status, 404);
+      assert.equal((await api(`/api/recurring/${recExpId}`, { method: 'DELETE', token: wRecTok })).status, 403, 'Worker lacks ORV-147:delete');
+      assert.equal((await api(`/api/recurring/${recExpId}`, { method: 'DELETE', token: tokA })).status, 200);
+
+      // 3) ORV-098..101: Report Worker Permissions, Warehouse Filtering & Tenant Isolation
+      const wSalesRepEmail = `b12_rep99_${ts}@test.local`;
+      const wDebtRepEmail = `b12_rep100_${ts}@test.local`;
+      const wCustRepEmail = `b12_rep101_${ts}@test.local`;
+      for (const [email, permCode] of [
+        [wSalesRepEmail, 'ORV-099'],
+        [wDebtRepEmail, 'ORV-100'],
+        [wCustRepEmail, 'ORV-101'],
+      ] as const) {
+        assert.equal(
+          (await api('/api/hr/users', {
+            method: 'POST',
+            token: tokA,
+            body: { name: `قارئ ${permCode}`, email, password: 'Password123!', roleKey: 'sales', perms: { [permCode]: ['view'] } },
+          })).status,
+          200,
+        );
+      }
+      const w99Tok = (await api('/api/auth/login', { method: 'POST', body: { email: wSalesRepEmail, password: 'Password123!' } })).data.token as string;
+      const w100Tok = (await api('/api/auth/login', { method: 'POST', body: { email: wDebtRepEmail, password: 'Password123!' } })).data.token as string;
+      const w101Tok = (await api('/api/auth/login', { method: 'POST', body: { email: wCustRepEmail, password: 'Password123!' } })).data.token as string;
+
+      // ORV-099 standalone access & non-access to aging/accounting overview
+      assert.equal((await api('/api/parties', { token: w99Tok })).status, 200);
+      assert.equal((await api('/api/inventory/items', { token: w99Tok })).status, 200);
+      assert.equal((await api('/api/reports/summary', { token: w99Tok })).status, 200);
+      const w99Docs = await api(`/api/docs?warehouseId=${encodeURIComponent(wh2Id)}`, { token: w99Tok });
+      assert.equal(w99Docs.status, 200);
+      assert.ok((w99Docs.data.docs as Array<{ warehouse_id: string }>).every((d) => d.warehouse_id === wh2Id), 'warehouseId filter must scope /api/docs');
+      const w99WhSum = await api(`/api/reports/summary?warehouseId=${encodeURIComponent(wh2Id)}`, { token: w99Tok });
+      assert.equal(w99WhSum.status, 200);
+      assert.equal((w99WhSum.data.filters as { warehouseId: string }).warehouseId, wh2Id);
+      assert.equal((await api('/api/reports/aging?type=receivable', { token: w99Tok })).status, 403);
+      assert.equal((await api('/api/accounting/overview', { token: w99Tok })).status, 403);
+
+      // ORV-100 standalone access to both receivable and payable aging
+      assert.equal((await api('/api/reports/aging?type=receivable', { token: w100Tok })).status, 200);
+      assert.equal((await api('/api/reports/aging?type=payable', { token: w100Tok })).status, 200);
+      assert.equal((await api('/api/parties', { token: w100Tok })).status, 200);
+      assert.equal((await api('/api/docs', { token: w100Tok })).status, 200);
+
+      // ORV-101 standalone access to summary, docs & custody summary
+      assert.equal((await api('/api/reports/summary', { token: w101Tok })).status, 200);
+      assert.equal((await api('/api/docs?kinds=expense,custody_reinforce,custody_deliver,load', { token: w101Tok })).status, 200);
+      assert.equal((await api('/api/custody/summary', { token: w101Tok })).status, 200);
+      assert.equal((await api('/api/reports/aging?type=receivable', { token: w101Tok })).status, 403);
+
+      // Warehouse tenant isolation check
+      assert.equal((await api(`/api/reports/summary?warehouseId=${encodeURIComponent(wh2Id)}`, { token: tokB })).status, 400);
+      const sumB = await api('/api/reports/summary', { token: tokB });
+      assert.equal(sumB.status, 200);
+      assert.equal((sumB.data.counts as { postedDocs: number }).postedDocs, 0);
+
+      // Final Trial Balance & Balance Sheet integrity
+      const finalOv12 = await api('/api/accounting/overview', { token: tokA });
+      assert.equal(finalOv12.status, 200);
+      assert.equal(finalOv12.data.trialBalance.balanced, true);
+      assert.equal(Number(finalOv12.data.balanceSheet.check), 0);
+
+      // UI source assertions for Batch 12 screens
+      const recView = fs.readFileSync(path.join(process.cwd(), 'src/components/RecurringTransactionsView.tsx'), 'utf8');
+      assert.ok(recView.includes('Array.isArray(res.executed)') && recView.includes('recSearch') && recView.includes('statusFilter'), 'ORV-147 process-due & search/status filter');
+      assert.ok(recView.includes('quarterly') && recView.includes('endDate') && recView.includes('autoPost'), 'ORV-147 quarterly, endDate & autoPost fields');
+      const accViews = fs.readFileSync(path.join(process.cwd(), 'src/components/AccountingReportsViews.tsx'), 'utf8');
+      assert.ok(accViews.includes('pendingConfirmDisposal') && accViews.includes('pendingVoidAssetDoc') && accViews.includes('categoryStats'), 'ORV-127..129 forms, reversals & exports');
+      assert.ok(accViews.includes('repSubKind') && accViews.includes('repStatusFilter') && accViews.includes('filteredCustodyList') && accViews.includes('filteredAgingParties'), 'ORV-098..101 sub-filters, rep_paid separation & filtering');
     });
 
     console.log(`\nALL TESTS PASSED (${passed}/${passed})`);

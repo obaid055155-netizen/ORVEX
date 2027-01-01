@@ -370,8 +370,8 @@ export function buildDashboardPayloadForRole(
   const whBf = branchFilterSql('branch_id', u);
   const whScopeIds = getUserWarehouseScopeIds(u);
   const allWhRows = db
-    .prepare(`SELECT id FROM warehouses WHERE tenant_id = ?${whBf.clause}`)
-    .all(tId, ...whBf.params) as Array<{ id: string }>;
+    .prepare(`SELECT id, kind FROM warehouses WHERE tenant_id = ?${whBf.clause}`)
+    .all(tId, ...whBf.params) as Array<{ id: string; kind: string }>;
   const warehousesRows = whScopeIds ? allWhRows.filter((w) => whScopeIds.has(w.id)) : allWhRows;
   const warehousesCount = warehousesRows.length;
   const scopedWhIds = whScopeIds ? Array.from(whScopeIds) : branchScoped ? getBranchWarehouseIds(tId, u.branchId!) : [];
@@ -384,10 +384,23 @@ export function buildDashboardPayloadForRole(
     if (it.is_service) continue;
     if (!hasExplicitWarehouseScope) {
       const st = getStockOf(tId, it.id, null);
-      const dmg = getStockOf(tId, it.id, `${tId}:wh-damaged`);
-      const dmgMain = getStockOf(tId, it.id, `damaged:${tId}:wh-main`);
+      let dmgTotal = 0;
+      const seenDmgLocs = new Set<string>();
+      for (const wh of allWhRows) {
+        for (const dmgLoc of [`damaged:${wh.id}`, `damaged:wh:${wh.id}`, ...(wh.kind === 'damaged' ? [`wh:${wh.id}`] : [])]) {
+          if (seenDmgLocs.has(dmgLoc)) continue;
+          seenDmgLocs.add(dmgLoc);
+          dmgTotal = roundQty(dmgTotal + Math.max(0, getStockOf(tId, it.id, dmgLoc).qty));
+        }
+      }
+      if (!seenDmgLocs.has(`${tId}:wh-damaged`)) {
+        dmgTotal = roundQty(dmgTotal + Math.max(0, getStockOf(tId, it.id, `${tId}:wh-damaged`).qty));
+      }
+      if (!seenDmgLocs.has(`damaged:${tId}:wh-main`)) {
+        dmgTotal = roundQty(dmgTotal + Math.max(0, getStockOf(tId, it.id, `damaged:${tId}:wh-main`).qty));
+      }
       inventoryValue = roundMoneyMajor(inventoryValue + st.value, curr);
-      damagedQtyTotal = roundQty(damagedQtyTotal + Math.max(0, dmg.qty) + Math.max(0, dmgMain.qty));
+      damagedQtyTotal = roundQty(damagedQtyTotal + dmgTotal);
       if (st.qty <= it.min_stock) lowStockCount += 1;
     } else {
       let qtySum = 0;

@@ -4,7 +4,7 @@ import * as XLSX from 'xlsx';
 import type { DocRow, PartyRow } from './appTypes';
 import { formatDateAr, formatMoney, formatNum, getLocalToday, labelKind, labelPayMethod, tafqeetArabic, type Lang } from './i18n';
 import type { TenantSettings } from '../shared/types';
-import { generateZatcaTlv } from '../shared/zatca';
+import { generateZatcaTlv, normalizeZatcaTimestamp } from '../shared/zatca';
 import {
   buildBarcodeSvgMarkup,
   drawBarcodeOnCanvas,
@@ -104,11 +104,12 @@ function saveCanvasPagesAsPdf(canvases: HTMLCanvasElement[], filename: string): 
 }
 
 function sanitizePdfFilename(raw: string): string {
-  const base = String(raw || 'ORVEX_Invoice')
-    .replace(/[\\/:*?"<>|\r\n]+/g, '_')
-    .trim();
-  const withExt = base.toLowerCase().endsWith('.pdf') ? base : `${base}.pdf`;
-  return withExt || 'ORVEX_Invoice.pdf';
+  const withoutExt = String(raw || 'ORVEX_Invoice').replace(/\.pdf$/i, '');
+  const ascii = withoutExt
+    .replace(/[^A-Za-z0-9._-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  const base = ascii || 'ORVEX_Invoice';
+  return `${base}.pdf`;
 }
 
 export type SharePdfResult = 'shared' | 'downloaded' | 'cancelled';
@@ -586,6 +587,10 @@ export async function exportReportTablePDF(options: {
 
 export interface InvoiceFieldLines {
   isPurchaseDoc: boolean;
+  isSaleInvoiceDoc: boolean;
+  isTaxRegistered: boolean;
+  docTitle: string;
+  dateTimeDisplay: string;
   orgName: string;
   orgMeta: string;
   orgTaxLine: string;
@@ -599,9 +604,92 @@ export interface InvoiceFieldLines {
   hasRealTaxNo: boolean;
 }
 
+function roundMoney2(n: number): number {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
 /**
- * Pure helper that builds only actually entered invoice metadata lines.
- * Empty fields are completely omitted (no placeholder dashes, no fabricated city/phone/address).
+ * Formats invoice date AND time cleanly using tenant timezone when an ISO timestamp is available.
+ */
+export function formatInvoiceDateTime(
+  doc: Pick<DocRow, 'date' | 'posted_at' | 'created_at'>,
+  settings: Pick<TenantSettings, 'tz' | 'timeFormat' | 'dateFormat'>,
+  lang: Lang = 'ar',
+): string {
+  const rawTs = (doc.posted_at || doc.created_at || '').trim();
+  const baseDate = formatDateAr(doc.date, lang);
+  if (!rawTs) return baseDate;
+  const isoCandidate = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(rawTs) ? `${rawTs.replace(' ', 'T')}Z` : rawTs;
+  const dt = new Date(isoCandidate);
+  if (Number.isNaN(dt.getTime())) return baseDate;
+  const tz = (settings.tz || 'Asia/Riyadh').trim() || 'Asia/Riyadh';
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(dt);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
+    const yyyy = get('year');
+    const mm = get('month');
+    const dd = get('day');
+    const hh24 = Number(get('hour'));
+    const min = get('minute');
+    const dateFmt =
+      settings.dateFormat === 'DD/MM/YYYY'
+        ? `${dd}/${mm}/${yyyy}`
+        : settings.dateFormat === 'YYYY-MM-DD'
+          ? `${yyyy}-${mm}-${dd}`
+          : `${yyyy}/${mm}/${dd}`;
+    if (settings.timeFormat === '12h') {
+      const suffix = lang === 'ar' ? (hh24 >= 12 ? 'م' : 'ص') : hh24 >= 12 ? 'PM' : 'AM';
+      const h12 = hh24 % 12 || 12;
+      return `${dateFmt} · ${String(h12).padStart(2, '0')}:${min} ${suffix}`;
+    }
+    return `${dateFmt} · ${String(hh24).padStart(2, '0')}:${min}`;
+  } catch {
+    return formatDateAr(isoCandidate, lang, true);
+  }
+}
+
+/**
+ * Computes consistent invoice summary amounts honoring tax-registration and inclusive/exclusive VAT.
+ * When the tenant is NOT registered for tax (`!isTaxRegistered`), tax is strictly 0.
+ */
+export function computeDisplayInvoiceTotals(
+  doc: Pick<DocRow, 'kind' | 'sub_total' | 'discount_amount' | 'discount_type' | 'discount_value' | 'tax_rate' | 'tax_amount' | 'total' | 'paid' | 'remaining'>,
+  isTaxRegistered: boolean,
+) {
+  const rawTotal = roundMoney2(Number(doc.total || 0));
+  const rawTax = roundMoney2(Number(doc.tax_amount || 0));
+  const isSaleLike = ['sale', 'pos', 'sale_return'].includes(doc.kind);
+  const showTax = isTaxRegistered || (!isSaleLike && rawTax > 0);
+  const taxAmount = showTax ? rawTax : 0;
+  const total = isSaleLike && !isTaxRegistered ? roundMoney2(Math.max(0, rawTotal - rawTax)) : rawTotal;
+  const totalBeforeTax = roundMoney2(Math.max(0, total - taxAmount));
+  const paid = roundMoney2(Number(doc.paid || 0));
+  const remaining = roundMoney2(Math.max(0, total - paid));
+  const invDiscount = roundMoney2(Number(doc.discount_amount || 0));
+  const taxRate = showTax ? Number(doc.tax_rate || 0) : 0;
+  return {
+    showTax,
+    totalBeforeTax,
+    taxAmount,
+    taxRate,
+    total,
+    paid,
+    remaining,
+    invDiscount,
+  };
+}
+
+/**
+ * Pure helper that builds invoice metadata lines.
+ * Strict non-tax-registered rule: if `!settings.taxEnabled`, omits VAT number and never labels as tax invoice.
  */
 export function buildInvoiceFieldLines(options: {
   doc: DocRow;
@@ -611,6 +699,7 @@ export function buildInvoiceFieldLines(options: {
 }): InvoiceFieldLines {
   const { doc, settings, party, lang = 'ar' } = options;
   const isPurchaseDoc = doc.kind === 'purchase' || doc.kind === 'purchase_return' || doc.kind === 'payment';
+  const isSaleInvoiceDoc = doc.kind === 'sale' || doc.kind === 'pos' || doc.kind === 'sale_return';
 
   const orgName = (settings.commercialName || settings.name || '').trim();
   const orgCity = (settings.city || '').trim();
@@ -620,14 +709,21 @@ export function buildInvoiceFieldLines(options: {
 
   const trimmedTaxNo = (settings.taxNo || '').trim();
   const hasRealTaxNo = trimmedTaxNo.length >= 9;
-  const orgTaxLine = settings.printShowTaxNo !== false && trimmedTaxNo ? `الرقم الضريبي: ${trimmedTaxNo}` : '';
+  const isTaxRegistered = Boolean(settings.taxEnabled) && hasRealTaxNo;
+  const orgTaxLine = isTaxRegistered && settings.printShowTaxNo !== false ? `الرقم الضريبي: ${trimmedTaxNo}` : '';
 
   const trimmedCrNo = (settings.crNo || '').trim();
   const orgCrLine = trimmedCrNo ? `السجل التجاري: ${trimmedCrNo}` : '';
 
+  const docTitle =
+    isTaxRegistered && (doc.kind === 'sale' || doc.kind === 'pos')
+      ? 'فاتورة ضريبية مبسطة'
+      : labelKind(doc.kind, lang);
+  const dateTimeDisplay = formatInvoiceDateTime(doc, settings, lang);
+
   const isVoucherKind = ['receipt', 'payment', 'expense', 'transfer', 'custody_issue', 'custody_return', 'custody_settle'].includes(doc.kind);
   const enteredPartyName = (party?.name || doc.party_name || '').trim();
-  const partyName = enteredPartyName || '';
+  const partyName = enteredPartyName || (doc.kind === 'sale' || doc.kind === 'pos' ? 'عميل نقدي' : '');
   const partyPhone = (party?.phone || '').trim();
   const partyCity = (party?.city || '').trim();
   const partyAddress = (party?.address || '').trim();
@@ -653,10 +749,14 @@ export function buildInvoiceFieldLines(options: {
             ? 'بيانات المورد'
             : isVoucherKind
               ? 'الطرف'
-              : 'بيانات العميل';
+              : 'العميل';
 
   return {
     isPurchaseDoc,
+    isSaleInvoiceDoc,
+    isTaxRegistered,
+    docTitle,
+    dateTimeDisplay,
     orgName,
     orgMeta,
     orgTaxLine,
@@ -712,29 +812,27 @@ export function isTaxInvoiceKindForQr(
   settings: Pick<TenantSettings, 'taxEnabled' | 'taxNo' | 'printShowQr'>,
 ): boolean {
   if (settings.printShowQr === false) return false;
+  if (!settings.taxEnabled) return false;
   const cleanTax = (settings.taxNo || '').trim();
-  const hasRealTaxNo = cleanTax.length >= 9;
-  if (!hasRealTaxNo) return false;
+  if (cleanTax.length < 9) return false;
   const isTaxSaleDoc = ['sale', 'pos', 'sale_return'].includes(doc.kind);
-  const isTaxPurchaseDoc =
-    ['purchase', 'purchase_return'].includes(doc.kind) &&
-    Boolean(settings.taxEnabled) &&
-    Number(doc.tax_amount || 0) > 0;
+  const isTaxPurchaseDoc = ['purchase', 'purchase_return'].includes(doc.kind) && Number(doc.tax_amount || 0) > 0;
   return isTaxSaleDoc || isTaxPurchaseDoc;
 }
 
 async function computeZatcaQrDataUrl(doc: DocRow, settings: TenantSettings, fields: InvoiceFieldLines): Promise<string> {
-  if (!isTaxInvoiceKindForQr(doc, settings) || !fields.hasRealTaxNo) {
+  if (!isTaxInvoiceKindForQr(doc, settings) || !fields.isTaxRegistered) {
     return '';
   }
+  const timestamp = normalizeZatcaTimestamp(doc.posted_at || doc.created_at || doc.date);
   const tlv = generateZatcaTlv(
-    fields.orgName,
+    fields.orgName || 'ORVEX',
     (settings.taxNo || '').trim(),
-    doc.posted_at || doc.created_at || `${doc.date}T12:00:00Z`,
+    timestamp,
     Number(doc.total || 0),
     Number(doc.tax_amount || 0),
   );
-  return QRCode.toDataURL(tlv, { width: 170, margin: 1 }).catch(() => '');
+  return QRCode.toDataURL(tlv, { width: 240, margin: 1, errorCorrectionLevel: 'M' }).catch(() => '');
 }
 
 export function paginateInvoiceLines<T extends { note?: string }>(
@@ -803,7 +901,7 @@ async function buildInvoicePDFDoc(options: {
     ctx.textAlign = 'right';
     ctx.fillStyle = palette.ink;
     ctx.font = 'bold 22px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText(`${labelKind(doc.kind, lang)} #${doc.code} (تابع)`, W - marginX, y);
+    ctx.fillText(`${fields.docTitle} #${doc.code} (تابع)`, W - marginX, y);
     ctx.textAlign = 'left';
     ctx.fillStyle = palette.muted;
     ctx.font = '500 17px "IBM Plex Sans Arabic", sans-serif';
@@ -825,10 +923,18 @@ async function buildInvoicePDFDoc(options: {
     y += 26;
 
     if (logoImg) {
-      ctx.drawImage(logoImg, W - marginX - 82, y, 82, 82);
+      const box = 88;
+      const ratio = logoImg.naturalWidth > 0 && logoImg.naturalHeight > 0
+        ? logoImg.naturalWidth / logoImg.naturalHeight
+        : 1;
+      const drawW = ratio >= 1 ? box : Math.round(box * ratio);
+      const drawH = ratio >= 1 ? Math.round(box / ratio) : box;
+      const drawX = W - marginX - drawW;
+      const drawY = y + Math.round((box - drawH) / 2);
+      ctx.drawImage(logoImg, drawX, drawY, drawW, drawH);
     }
 
-    const textRightOffset = logoImg ? W - marginX - 98 : W - marginX;
+    const textRightOffset = logoImg ? W - marginX - 104 : W - marginX;
     ctx.textAlign = 'right';
     let orgY = y + 4;
     if (fields.orgName) {
@@ -857,15 +963,15 @@ async function buildInvoicePDFDoc(options: {
     ctx.textAlign = 'left';
     ctx.fillStyle = palette.brand;
     ctx.font = 'bold 28px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText(labelKind(doc.kind, lang), marginX, y + 4);
+    ctx.fillText(fields.docTitle, marginX, y + 4);
     ctx.fillStyle = palette.ink;
     ctx.font = 'bold 22px "IBM Plex Sans Arabic", sans-serif';
     ctx.fillText(`#${doc.code}`, marginX, y + 42);
     ctx.fillStyle = palette.muted;
-    ctx.font = '400 17px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText(`التاريخ: ${formatDateAr(doc.date, lang)}`, marginX, y + 72);
+    ctx.font = '400 16.5px "IBM Plex Sans Arabic", sans-serif';
+    ctx.fillText(`التاريخ والوقت: ${fields.dateTimeDisplay}`, marginX, y + 72);
 
-    y = Math.max(orgY + 18, y + (logoImg ? 104 : 108));
+    y = Math.max(orgY + 18, y + (logoImg ? 110 : 108));
 
     // Party & Payment Info Card
     const hasPartyName = Boolean(fields.partyName);
@@ -1036,9 +1142,10 @@ async function buildInvoicePDFDoc(options: {
 
           const lineTotal = line.total ?? line.qty * line.price;
           const lineName = (line.name || line.itemName || line.itemId || '').trim() || 'صنف';
+          const qtyFormatted = Number.isInteger(Number(line.qty)) ? formatNum(line.qty, 0) : formatNum(line.qty, 2);
           const vals = [
             lineName,
-            formatNum(line.qty, 0),
+            qtyFormatted,
             formatMoney(line.price, curr, lang),
             formatMoney(lineTotal, curr, lang),
           ];
@@ -1062,29 +1169,43 @@ async function buildInvoicePDFDoc(options: {
 
     y += 26;
 
-    const invDiscount = Number(doc.discount_amount || 0);
+    const disp = computeDisplayInvoiceTotals(doc, fields.isTaxRegistered);
     const discLabel =
       doc.discount_type === 'percent' && Number(doc.discount_value || 0) > 0
         ? `الخصم (${formatNum(doc.discount_value || 0, 2)}%)`
         : 'الخصم';
-    const summaryRows =
-      invDiscount > 0
-        ? [
-            { label: 'المجموع قبل الخصم', val: formatMoney(Number(doc.sub_total || 0) + invDiscount, curr, lang), bold: false },
-            { label: discLabel, val: `-${formatMoney(invDiscount, curr, lang)}`, bold: false },
-            { label: 'الصافي بعد الخصم', val: formatMoney(doc.sub_total, curr, lang), bold: false },
-            { label: `الضريبة (${formatNum(doc.tax_rate || 0, 0)}%)`, val: formatMoney(doc.tax_amount, curr, lang), bold: false },
-            { label: 'الإجمالي النهائي', val: formatMoney(doc.total, curr, lang), bold: true },
-            { label: 'المدفوع', val: formatMoney(doc.paid, curr, lang), bold: false },
-            { label: 'المتبقي', val: formatMoney(doc.remaining, curr, lang), bold: true },
-          ]
-        : [
-            { label: 'المجموع الفرعي', val: formatMoney(doc.sub_total, curr, lang), bold: false },
-            { label: `الضريبة (${formatNum(doc.tax_rate || 0, 0)}%)`, val: formatMoney(doc.tax_amount, curr, lang), bold: false },
-            { label: 'الإجمالي النهائي', val: formatMoney(doc.total, curr, lang), bold: true },
-            { label: 'المدفوع', val: formatMoney(doc.paid, curr, lang), bold: false },
-            { label: 'المتبقي', val: formatMoney(doc.remaining, curr, lang), bold: true },
-          ];
+    const summaryRows: Array<{ label: string; val: string; bold: boolean }> = [];
+    if (disp.invDiscount > 0) {
+      summaryRows.push({
+        label: 'المجموع قبل الخصم',
+        val: formatMoney(disp.totalBeforeTax + disp.invDiscount, curr, lang),
+        bold: false,
+      });
+      summaryRows.push({
+        label: discLabel,
+        val: `-${formatMoney(disp.invDiscount, curr, lang)}`,
+        bold: false,
+      });
+    }
+    summaryRows.push({
+      label: disp.showTax ? 'الإجمالي قبل الضريبة' : 'المجموع',
+      val: formatMoney(disp.totalBeforeTax, curr, lang),
+      bold: false,
+    });
+    if (disp.showTax) {
+      summaryRows.push({
+        label: `الضريبة (${formatNum(disp.taxRate, 0)}%)`,
+        val: formatMoney(disp.taxAmount, curr, lang),
+        bold: false,
+      });
+    }
+    summaryRows.push({
+      label: disp.showTax ? 'الإجمالي شامل الضريبة' : 'الإجمالي النهائي',
+      val: formatMoney(disp.total, curr, lang),
+      bold: true,
+    });
+    summaryRows.push({ label: 'المدفوع', val: formatMoney(disp.paid, curr, lang), bold: false });
+    summaryRows.push({ label: 'المتبقي', val: formatMoney(disp.remaining, curr, lang), bold: true });
 
     const summaryBlockH = Math.max(210, summaryRows.length * 38 + 20) + 70;
     ensureSpace(summaryBlockH);
@@ -1094,11 +1215,11 @@ async function buildInvoicePDFDoc(options: {
       const { ctx, W } = page;
       ctx.direction = 'rtl';
       if (qrImg) {
-        ctx.drawImage(qrImg, marginX, y, 165, 165);
+        ctx.drawImage(qrImg, marginX, y, 175, 175);
         ctx.textAlign = 'center';
         ctx.fillStyle = palette.muted;
         ctx.font = '500 13px "IBM Plex Sans Arabic", sans-serif';
-        ctx.fillText('رمز الفاتورة الإلكترونية (QR)', marginX + 82, y + 172);
+        ctx.fillText('رمز الفاتورة الإلكترونية (ZATCA QR)', marginX + 87.5, y + 182);
       }
 
       const totW = 540;
@@ -1124,7 +1245,7 @@ async function buildInvoicePDFDoc(options: {
       ctx.textAlign = 'right';
       ctx.fillStyle = palette.ink;
       ctx.font = 'bold 17px "IBM Plex Sans Arabic", sans-serif';
-      const tafqeetLines = wrapTextLines(ctx, `المبلغ كتابةً: ${tafqeetArabic(Number(doc.total || 0), curr)}`, contentW);
+      const tafqeetLines = wrapTextLines(ctx, `المبلغ كتابةً: ${tafqeetArabic(disp.total, curr)}`, contentW);
       tafqeetLines.forEach((tl) => {
         ensureSpace(28);
         page.ctx.direction = 'rtl';
@@ -1244,9 +1365,10 @@ export function buildInvoiceHtml(options: {
   const safeQrDataUrl = isTaxInvoiceKindForQr(doc, settings) ? qrDataUrl : '';
   const curr = doc.currency || settings.currency || 'SAR';
   const fields = buildInvoiceFieldLines({ doc, settings, party, lang });
+  const disp = computeDisplayInvoiceTotals(doc, fields.isTaxRegistered);
   const lines = parseDocLines(doc);
   const voucherMode = isVoucherDocument(doc) && lines.length === 0;
-  const kindTitle = labelKind(doc.kind, lang);
+  const kindTitle = fields.docTitle;
   const hasBankInfo = Boolean(settings.bankName || settings.bankAccountName || settings.bankAccountNo || settings.bankIban);
   const footerText = (settings.printNotes || settings.footer || '').trim();
 
@@ -1340,23 +1462,27 @@ export function buildInvoiceHtml(options: {
               : ''
           }
         </div>
-        <table style="width:280px;border-collapse:collapse;font-size:13px;">
+        <table style="width:290px;border-collapse:collapse;font-size:13px;">
           <tbody>
             ${
-              Number(doc.discount_amount || 0) > 0
-                ? `<tr><td style="padding:6px 10px;border:1px solid #d1d5db;color:#555;">المجموع قبل الخصم</td><td style="padding:6px 10px;border:1px solid #d1d5db;text-align:left;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(Number(doc.sub_total || 0) + Number(doc.discount_amount || 0), curr, lang))}</td></tr>
-                   <tr><td style="padding:6px 10px;border:1px solid #d1d5db;color:#555;">الخصم</td><td style="padding:6px 10px;border:1px solid #d1d5db;text-align:left;font-variant-numeric:tabular-nums;">-${escapeHtml(formatMoney(doc.discount_amount || 0, curr, lang))}</td></tr>`
+              disp.invDiscount > 0
+                ? `<tr><td style="padding:6px 10px;border:1px solid #d1d5db;color:#555;">المجموع قبل الخصم</td><td style="padding:6px 10px;border:1px solid #d1d5db;text-align:left;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(disp.totalBeforeTax + disp.invDiscount, curr, lang))}</td></tr>
+                   <tr><td style="padding:6px 10px;border:1px solid #d1d5db;color:#555;">الخصم</td><td style="padding:6px 10px;border:1px solid #d1d5db;text-align:left;font-variant-numeric:tabular-nums;">-${escapeHtml(formatMoney(disp.invDiscount, curr, lang))}</td></tr>`
                 : ''
             }
-            <tr><td style="padding:6px 10px;border:1px solid #d1d5db;color:#555;">المجموع الفرعي</td><td style="padding:6px 10px;border:1px solid #d1d5db;text-align:left;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(doc.sub_total, curr, lang))}</td></tr>
-            <tr><td style="padding:6px 10px;border:1px solid #d1d5db;color:#555;">الضريبة (${escapeHtml(formatNum(doc.tax_rate || 0, 0))}%)</td><td style="padding:6px 10px;border:1px solid #d1d5db;text-align:left;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(doc.tax_amount, curr, lang))}</td></tr>
-            <tr style="background:#f0fdfa;font-weight:800;"><td style="padding:8px 10px;border:1px solid #0f766e;color:#111;">الإجمالي النهائي</td><td style="padding:8px 10px;border:1px solid #0f766e;text-align:left;color:#0f766e;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(doc.total, curr, lang))}</td></tr>
-            <tr><td style="padding:6px 10px;border:1px solid #d1d5db;color:#555;">المدفوع</td><td style="padding:6px 10px;border:1px solid #d1d5db;text-align:left;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(doc.paid, curr, lang))}</td></tr>
-            <tr style="background:#f9fafb;font-weight:700;"><td style="padding:6px 10px;border:1px solid #d1d5db;color:#111;">المتبقي</td><td style="padding:6px 10px;border:1px solid #d1d5db;text-align:left;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(doc.remaining, curr, lang))}</td></tr>
+            <tr><td style="padding:6px 10px;border:1px solid #d1d5db;color:#555;">${disp.showTax ? 'الإجمالي قبل الضريبة' : 'المجموع'}</td><td style="padding:6px 10px;border:1px solid #d1d5db;text-align:left;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(disp.totalBeforeTax, curr, lang))}</td></tr>
+            ${
+              disp.showTax
+                ? `<tr><td style="padding:6px 10px;border:1px solid #d1d5db;color:#555;">الضريبة (${escapeHtml(formatNum(disp.taxRate, 0))}%)</td><td style="padding:6px 10px;border:1px solid #d1d5db;text-align:left;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(disp.taxAmount, curr, lang))}</td></tr>`
+                : ''
+            }
+            <tr style="background:#f0fdfa;font-weight:800;"><td style="padding:8px 10px;border:1px solid #0f766e;color:#111;">${disp.showTax ? 'الإجمالي شامل الضريبة' : 'الإجمالي النهائي'}</td><td style="padding:8px 10px;border:1px solid #0f766e;text-align:left;color:#0f766e;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(disp.total, curr, lang))}</td></tr>
+            <tr><td style="padding:6px 10px;border:1px solid #d1d5db;color:#555;">المدفوع</td><td style="padding:6px 10px;border:1px solid #d1d5db;text-align:left;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(disp.paid, curr, lang))}</td></tr>
+            <tr style="background:#f9fafb;font-weight:700;"><td style="padding:6px 10px;border:1px solid #d1d5db;color:#111;">المتبقي</td><td style="padding:6px 10px;border:1px solid #d1d5db;text-align:left;font-variant-numeric:tabular-nums;">${escapeHtml(formatMoney(disp.remaining, curr, lang))}</td></tr>
           </tbody>
         </table>
       </div>
-      <div style="margin-top:14px;font-size:13px;font-weight:700;color:#111;">المبلغ كتابةً: ${escapeHtml(tafqeetArabic(Number(doc.total || 0), curr))}</div>
+      <div style="margin-top:14px;font-size:13px;font-weight:700;color:#111;">المبلغ كتابةً: ${escapeHtml(tafqeetArabic(disp.total, curr))}</div>
       ${
         hasBankInfo
           ? `<div style="margin-top:14px;padding:10px 14px;border:1px solid #d1d5db;border-radius:8px;background:#f9fafb;font-size:12px;">
@@ -1406,8 +1532,8 @@ export function buildInvoiceHtml(options: {
       </div>
       <div style="text-align:left;">
         <div style="font-size:18px;font-weight:800;color:#0f766e;">${escapeHtml(kindTitle)}</div>
-        <div style="font-size:14px;font-weight:700;color:#111;font-variant-numeric:tabular-nums;">#${escapeHtml(doc.code)}</div>
-        <div style="font-size:12px;color:#555;margin-top:2px;">التاريخ: ${escapeHtml(formatDateAr(doc.date, lang))}</div>
+        <div style="font-size:14px;font-weight:700;color:#111;font-variant-numeric:tabular-nums;"><bdi dir="ltr">#${escapeHtml(doc.code)}</bdi></div>
+        <div style="font-size:12px;color:#555;margin-top:2px;">التاريخ والوقت: <bdi dir="ltr">${escapeHtml(fields.dateTimeDisplay)}</bdi></div>
       </div>
     </div>
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;background:#f9fafb;border:1px solid #d1d5db;border-radius:8px;padding:12px 14px;">
@@ -1469,11 +1595,12 @@ export async function shareInvoicePDF(options: {
   settings: TenantSettings;
   party?: PartyRow | null;
   lang?: Lang;
+  onBlobReady?: (blob: Blob, filename: string) => void;
 }): Promise<SharePdfResult> {
-  const { doc, lang = 'ar' } = options;
+  const { doc, onBlobReady } = options;
   const { blob, filename, fields } = await buildInvoicePdfBlob(options);
-  const kindTitle = labelKind(doc.kind, lang);
-  const title = `${kindTitle} #${doc.code}`;
+  onBlobReady?.(blob, filename);
+  const title = `${fields.docTitle} #${doc.code}`;
   const textParts = [fields.orgName, title, fields.partyName].filter(Boolean);
   return sharePdfBlobOrDownload(blob, filename, {
     title,

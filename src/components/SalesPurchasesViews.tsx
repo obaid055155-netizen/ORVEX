@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Barcode,
   Bluetooth,
@@ -28,15 +28,15 @@ import {
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { apiFetch } from '../lib/api';
-import type { AppCtx, DocRow } from '../lib/appTypes';
+import type { AppCtx, DocRow, PaginatedDocsResponse } from '../lib/appTypes';
 import { openDocShare } from '../lib/docShareBus';
-import { exportInvoicePDF, printInvoiceHtml } from '../lib/exportPdfExcel';
+import { exportInvoicePDF, printInvoiceHtml, shareInvoicePDF } from '../lib/exportPdfExcel';
 import { formatDateAr, formatMoney, formatNum, getLocalDateOffset, getLocalToday, labelKind, labelPayMethod } from '../lib/i18n';
 import { useDraftState } from '../lib/navContext';
 import { printThermalReceipt } from '../lib/thermalPrint';
 import { buildInvoiceWhatsAppText } from '../lib/whatsapp';
 import { CURRENCIES } from '../shared/catalog';
-import { generateZatcaTlv } from '../shared/zatca';
+import { generateZatcaTlv, normalizeZatcaTimestamp } from '../shared/zatca';
 import { BarcodeScannerSheet } from './BarcodeScannerSheet';
 import { WhatsAppShareSheet } from './WhatsAppShareSheet';
 import {
@@ -61,6 +61,16 @@ import { PurchaseInvoiceScreen } from './PurchaseInvoiceScreen';
 
 type DraftLine = SalesDraftLine;
 
+function safeParseLines(json?: string | null): DraftLine[] {
+  if (!json) return [];
+  try {
+    const parsed = JSON.parse(json);
+    return Array.isArray(parsed) ? (parsed as DraftLine[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
   const sc = ctx.screen;
   const curr = ctx.settings.currency || 'SAR';
@@ -69,6 +79,47 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
   const [sortBy, setSortBy] = useDraftState(ctx, 'sales_sort_by', 'newest');
   const [dateFrom, setDateFrom] = useDraftState(ctx, 'sales_date_from', '');
   const [dateTo, setDateTo] = useDraftState(ctx, 'sales_date_to', '');
+  const [listPage, setListPage] = useState(1);
+  const [listReloadNonce, setListReloadNonce] = useState(0);
+  const [pagedDocsRes, setPagedDocsRes] = useState<PaginatedDocsResponse | null>(null);
+  const [pagedLoading, setPagedLoading] = useState(false);
+  const [pagedError, setPagedError] = useState('');
+  const [postingDraftId, setPostingDraftId] = useState('');
+
+  // ORV-038 Purchase Receiving state
+  const [receiveTab, setReceiveTab] = useState<'orders' | 'invoices' | 'direct'>('orders');
+  const [receiveWhId, setReceiveWhId] = useState<string>('');
+  const [receiveOrderId, setReceiveOrderId] = useState<string>('');
+  const [receiveBusyId, setReceiveBusyId] = useState<string>('');
+  const [receiveDocsList, setReceiveDocsList] = useState<DocRow[] | null>(null);
+  const [receiveLoading, setReceiveLoading] = useState(false);
+  const [receiveError, setReceiveError] = useState('');
+  const [receiveSearch, setReceiveSearch] = useState('');
+  const [receiveStatusFilter, setReceiveStatusFilter] = useState<'all' | 'pending' | 'received' | 'invoiced'>('all');
+  const [receiveCamOpen, setReceiveCamOpen] = useState(false);
+
+  // ORV-041 Purchase Orders state
+  const [poSearch, setPoSearch] = useState('');
+  const [poStatusFilter, setPoStatusFilter] = useState<'all' | 'pending' | 'received' | 'invoiced' | 'void'>('all');
+  const [poItemSearch, setPoItemSearch] = useState('');
+  const [pendingVoidPo, setPendingVoidPo] = useState<{ id: string; code: string } | null>(null);
+  const [poVoidReason, setPoVoidReason] = useState('');
+
+  // ORV-039 / ORV-021 Return extras
+  const [retPayFilter, setRetPayFilter] = useState<'all' | 'cash' | 'bank' | 'credit' | 'void'>('all');
+  const [retWarehouseId, setRetWarehouseId] = useState('');
+
+  // ORV-040 Weighted Average Cost state
+  const [avgCostSearch, setAvgCostSearch] = useState('');
+  const [avgCostCatFilter, setAvgCostCatFilter] = useState('all');
+  const [avgCostStockFilter, setAvgCostStockFilter] = useState<'all' | 'in_stock' | 'zero_cost'>('all');
+  const [avgCostSort, setAvgCostSort] = useState<'value_desc' | 'cost_desc' | 'qty_desc' | 'name'>('value_desc');
+
+  // One-shot screenParam prefill refs so background refreshes never overwrite edits
+  const appliedQuoteIdRef = useRef<string>('');
+  const appliedReturnIdRef = useRef<string>('');
+  const appliedOrderIdRef = useRef<string>('');
+  const appliedItemIdRef = useRef<string>('');
 
   // Confirmation dialogs & invoice action sheets
   const [pendingDeleteDraft, setPendingDeleteDraft] = useState<{ id: string; code: string } | null>(null);
@@ -118,17 +169,16 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
 
   const zatcaTlv = useMemo(() => {
     const cleanTax = (ctx.settings.taxNo || '').trim();
-    if (!selectedDoc || cleanTax.length < 9 || ctx.settings.printShowQr === false) return '';
+    if (!selectedDoc || !ctx.settings.taxEnabled || cleanTax.length < 9 || ctx.settings.printShowQr === false) return '';
     const isTaxSaleDoc = ['sale', 'pos', 'sale_return'].includes(selectedDoc.kind);
     const isTaxPurchaseDoc =
       ['purchase', 'purchase_return'].includes(selectedDoc.kind) &&
-      Boolean(ctx.settings.taxEnabled) &&
       Number(selectedDoc.tax_amount || 0) > 0;
     if (!isTaxSaleDoc && !isTaxPurchaseDoc) return '';
     return generateZatcaTlv(
       ctx.settings.commercialName || ctx.settings.name || 'ORVEX',
       cleanTax,
-      selectedDoc.posted_at || selectedDoc.created_at || selectedDoc.date,
+      normalizeZatcaTimestamp(selectedDoc.posted_at || selectedDoc.created_at || selectedDoc.date),
       selectedDoc.total,
       selectedDoc.tax_amount,
     );
@@ -166,6 +216,7 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
       [
         { id: 'ORV-036', label: 'فواتير الشراء' },
         { id: 'ORV-041', label: 'طلبات الشراء' },
+        { id: 'ORV-038', label: 'استلام البضاعة' },
         { id: 'ORV-040', label: 'متوسط التكلفة' },
       ].filter((t) => ctx.can(t.id, 'view')),
     [ctx],
@@ -181,73 +232,226 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
     }
   }, [sc, lines.length, editingDraftId, ctx.settings.defaultPurchasePayMethod, ctx.settings.defaultSalePayMethod, setPayMethod]);
 
-  // Prefill quote -> sale conversion in ORV-013 via screenParam.quoteId
-  useEffect(() => {
-    const qId = ctx.screenParam?.quoteId;
-    if (sc === 'ORV-013' && qId) {
-      const q = ctx.docs.find((d) => d.id === qId && d.kind === 'quote');
-      if (q) {
-        try {
-          const parsed = JSON.parse(q.lines_json || '[]') as DraftLine[];
-          setOrigDocId(q.id);
-          setEditingDraftId(null);
-          setPartyId(q.party_id || '');
-          setMemo(q.memo || '');
-          setLines(parsed.map((x) => ({ ...x, discount: Number(x.discount || 0), condition: 'good' })));
-        } catch {
-          ctx.notify('تعذر تحميل بنود عرض السعر', 'err');
-        }
+  const computeReturnLinesFromOrig = (inv: DocRow): DraftLine[] => {
+    const parsed = safeParseLines(inv.lines_json);
+    const invDisc = Number(inv.discount_amount || 0);
+    const grossBeforeDisc = Number(inv.sub_total || 0) + invDisc;
+    const netFactor = invDisc > 0 && grossBeforeDisc > 0 ? Number(inv.sub_total || 0) / grossBeforeDisc : 1;
+    const prevRets = ctx.docs.filter(
+      (d) =>
+        d.status === 'posted' &&
+        d.orig_doc_id === inv.id &&
+        d.kind === (inv.kind === 'purchase' ? 'purchase_return' : 'sale_return'),
+    );
+    const returnedByItem = new Map<string, number>();
+    for (const pr of prevRets) {
+      for (const pl of safeParseLines(pr.lines_json)) {
+        const qb = Number(pl.qty || 0) * Number(pl.unitFactor || 1);
+        returnedByItem.set(pl.itemId, (returnedByItem.get(pl.itemId) || 0) + qb);
       }
     }
+    const result: DraftLine[] = [];
+    for (const x of parsed) {
+      const f = Number(x.unitFactor || 1) > 0 ? Number(x.unitFactor || 1) : 1;
+      const origQtyBase = Number(x.qty || 0) * f;
+      const prevQtyBase = returnedByItem.get(x.itemId) || 0;
+      const availBase = Math.max(0, origQtyBase - prevQtyBase);
+      if (availBase <= 0.0001) continue;
+      const deductBase = Math.min(origQtyBase, availBase);
+      returnedByItem.set(x.itemId, Math.max(0, prevQtyBase - (origQtyBase - deductBase)));
+      const remQty = Math.round((deductBase / f) * 1000) / 1000;
+      const lineNetUnit =
+        invDisc > 0 && Number(x.qty || 0) > 0
+          ? Math.round((((Number(x.qty || 0) * Number(x.price || 0) - Number(x.discount || 0)) * netFactor) / Number(x.qty || 1)) * 100) / 100
+          : Number(x.price || 0);
+      result.push({
+        ...x,
+        qty: remQty,
+        price: invDisc > 0 ? lineNetUnit : Number(x.price || 0),
+        discount: invDisc > 0 ? 0 : Number(x.discount || 0),
+        condition: 'good',
+      });
+    }
+    return result;
+  };
+
+  // Prefill quote -> sale conversion in ORV-013 via screenParam.quoteId (once per quoteId)
+  useEffect(() => {
+    const qId = ctx.screenParam?.quoteId;
+    if (sc !== 'ORV-013' || !qId) {
+      if (sc !== 'ORV-013') appliedQuoteIdRef.current = '';
+      return;
+    }
+    if (appliedQuoteIdRef.current === qId) return;
+    const q = ctx.docs.find((d) => d.id === qId && d.kind === 'quote');
+    if (q) {
+      appliedQuoteIdRef.current = qId;
+      const parsed = safeParseLines(q.lines_json);
+      if (parsed.length === 0 && q.lines_json && q.lines_json !== '[]') {
+        ctx.notify('تعذر تحميل بنود عرض السعر', 'err');
+        return;
+      }
+      setOrigDocId(q.id);
+      setEditingDraftId(null);
+      setPartyId(q.party_id || '');
+      setMemo(q.memo || '');
+      setLines(parsed.map((x) => ({ ...x, discount: Number(x.discount || 0), condition: 'good' })));
+    }
   }, [sc, ctx.screenParam?.quoteId, ctx.docs, setOrigDocId, setEditingDraftId, setPartyId, setMemo, setLines, ctx]);
+
+  // Prefill item in ORV-013 from ORV-142 quick price checker via screenParam.itemId (once per itemId)
+  useEffect(() => {
+    const preItemId = ctx.screenParam?.itemId;
+    if (sc !== 'ORV-013' || !preItemId) {
+      if (sc !== 'ORV-013') appliedItemIdRef.current = '';
+      return;
+    }
+    if (appliedItemIdRef.current === preItemId) return;
+    const it = ctx.items.find((x) => x.id === preItemId && x.active !== 0);
+    if (it) {
+      appliedItemIdRef.current = preItemId;
+      addItemToLines(it.id, false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sc, ctx.screenParam?.itemId, ctx.items]);
+
+  // Prefill PO receiving in ORV-038 via screenParam.orderId (once per orderId)
+  useEffect(() => {
+    const oId = ctx.screenParam?.orderId;
+    if (sc !== 'ORV-038' || !oId) {
+      if (sc !== 'ORV-038') appliedOrderIdRef.current = '';
+      return;
+    }
+    if (appliedOrderIdRef.current === oId) return;
+    const sourceDocs = receiveDocsList ?? ctx.docs;
+    const ord = sourceDocs.find((d) => d.id === oId && d.kind === 'order' && d.status === 'posted');
+    if (ord && ord.order_status !== 'received' && ord.order_status !== 'invoiced') {
+      appliedOrderIdRef.current = oId;
+      const parsed = safeParseLines(ord.lines_json);
+      setReceiveTab('orders');
+      setReceiveOrderId(ord.id);
+      setPartyId(ord.party_id || '');
+      setMemo(`استلام طلب شراء ${ord.code}`);
+      setLines(parsed.map((x) => ({ ...x, discount: Number(x.discount || 0), condition: 'good' })));
+    }
+  }, [sc, ctx.screenParam?.orderId, receiveDocsList, ctx.docs, setPartyId, setMemo, setLines]);
 
   const retHubFlag = ctx.screenParam?.returnsHub === '1' ? 'hub' : '';
   useEffect(() => {
     if (sc === 'ORV-021' || sc === 'ORV-039') {
       setRetSearch('');
+      setRetPayFilter('all');
     }
   }, [sc, retHubFlag, setRetSearch]);
 
-  // Prefill return modal in ORV-021 / ORV-039 via screenParam.returnDocId
+  // Prefill return modal in ORV-021 / ORV-039 via screenParam.returnDocId (once per returnDocId)
   useEffect(() => {
     const retId = ctx.screenParam?.returnDocId;
-    if ((sc === 'ORV-021' || sc === 'ORV-039') && retId) {
-      const isPurRet = sc === 'ORV-039' || (!ctx.can('ORV-021', 'view') && ctx.can('ORV-039', 'view'));
-      const inv = ctx.docs.find((d) =>
-        d.id === retId &&
-        d.status === 'posted' &&
-        (isPurRet ? d.kind === 'purchase' : ['sale', 'pos'].includes(d.kind)),
-      );
-      if (inv) {
-        try {
-          const parsed = JSON.parse(inv.lines_json || '[]') as DraftLine[];
-          const invDisc = Number(inv.discount_amount || 0);
-          const grossBeforeDisc = Number(inv.sub_total || 0) + invDisc;
-          const netFactor = invDisc > 0 && grossBeforeDisc > 0 ? Number(inv.sub_total || 0) / grossBeforeDisc : 1;
-          setOrigDocId(inv.id);
-          setPartyId(inv.party_id || '');
-          setLines(
-            parsed.map((x) => {
-              const lineNetUnit =
-                invDisc > 0 && Number(x.qty || 0) > 0
-                  ? Math.round((((Number(x.qty || 0) * Number(x.price || 0) - Number(x.discount || 0)) * netFactor) / Number(x.qty || 1)) * 100) / 100
-                  : Number(x.price || 0);
-              return {
-                ...x,
-                price: invDisc > 0 ? lineNetUnit : Number(x.price || 0),
-                discount: invDisc > 0 ? 0 : Number(x.discount || 0),
-                condition: 'good',
-              };
-            }),
-          );
-          setReturnReason('');
-          setReturnCreateOpen(true);
-        } catch {
-          ctx.notify('تعذر تحميل بنود الفاتورة للمرتجع', 'err');
-        }
+    if ((sc !== 'ORV-021' && sc !== 'ORV-039') || !retId) {
+      if (sc !== 'ORV-021' && sc !== 'ORV-039') appliedReturnIdRef.current = '';
+      return;
+    }
+    if (appliedReturnIdRef.current === retId) return;
+    const isPurRet = sc === 'ORV-039' || (!ctx.can('ORV-021', 'view') && ctx.can('ORV-039', 'view'));
+    const inv = ctx.docs.find((d) =>
+      d.id === retId &&
+      d.status === 'posted' &&
+      (isPurRet ? d.kind === 'purchase' : ['sale', 'pos'].includes(d.kind)),
+    );
+    if (inv) {
+      appliedReturnIdRef.current = retId;
+      const computed = computeReturnLinesFromOrig(inv);
+      setOrigDocId(inv.id);
+      setPartyId(inv.party_id || '');
+      setDocDate(getLocalToday());
+      setRetWarehouseId(inv.warehouse_id || '');
+      setLines(computed);
+      setReturnReason('');
+      setReturnCreateOpen(true);
+      if (computed.length === 0) {
+        ctx.notify('تم إرجاع كامل كميات هذه الفاتورة مسبقاً.', 'warn');
       }
     }
-  }, [sc, ctx.screenParam?.returnDocId, ctx.docs, setOrigDocId, setPartyId, setLines, setReturnReason, ctx]);
+  }, [sc, ctx.screenParam?.returnDocId, ctx.docs, setOrigDocId, setPartyId, setDocDate, setLines, setReturnReason, ctx]);
+
+  useEffect(() => {
+    setListPage(1);
+  }, [sc, search, statusFilter, sortBy, dateFrom, dateTo]);
+
+  useEffect(() => {
+    if (sc !== 'ORV-012' && sc !== 'ORV-036') return;
+    if (!ctx.online) {
+      setPagedDocsRes(null);
+      return;
+    }
+    let cancelled = false;
+    const isPur = sc === 'ORV-036';
+    const qs = new URLSearchParams({
+      paginated: '1',
+      kinds: isPur ? 'purchase' : 'sale,pos',
+      page: String(listPage),
+      pageSize: '25',
+      status: statusFilter,
+      sort: sortBy,
+    });
+    if (dateFrom) qs.set('from', dateFrom);
+    if (dateTo) qs.set('to', dateTo);
+    if (search.trim()) qs.set('q', search.trim());
+
+    const timer = setTimeout(() => {
+      setPagedLoading(true);
+      setPagedError('');
+      apiFetch<PaginatedDocsResponse>(`/api/docs?${qs.toString()}`)
+        .then((res) => {
+          if (!cancelled) setPagedDocsRes(res);
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setPagedDocsRes(null);
+            setPagedError(err instanceof Error ? err.message : 'تعذر تحميل قائمة الفواتير من الخادم.');
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setPagedLoading(false);
+        });
+    }, search.trim() ? 180 : 0);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [sc, listPage, statusFilter, sortBy, dateFrom, dateTo, search, listReloadNonce, ctx.online, ctx.docs.length]);
+
+  useEffect(() => {
+    if (sc !== 'ORV-038') {
+      setReceiveDocsList(null);
+      setReceiveError('');
+      return;
+    }
+    if (!ctx.online) {
+      setReceiveLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setReceiveLoading(true);
+    setReceiveError('');
+    apiFetch<PaginatedDocsResponse>('/api/docs?paginated=1&kinds=order,purchase&page=1&pageSize=100&sort=newest')
+      .then((res) => {
+        if (!cancelled) setReceiveDocsList(res.docs || []);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setReceiveDocsList(null);
+          setReceiveError(err instanceof Error ? err.message : 'تعذر تحميل طلبات وفواتير الشراء من الخادم.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setReceiveLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sc, listReloadNonce, ctx.online, ctx.docs.length]);
 
   const totals = useMemo(() => {
     const sub = lines.reduce((s, l) => s + Math.max(0, l.qty * l.price - l.discount), 0);
@@ -445,10 +649,28 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
     }
   }
 
-  async function submitDoc(kind: string, overridePayMethod?: 'cash' | 'bank') {
+  async function submitDoc(kind: string, overridePayMethod?: 'cash' | 'bank'): Promise<boolean> {
     if (lines.length === 0) {
       ctx.notify('أضف صنفاً واحداً على الأقل.', 'warn');
-      return;
+      return false;
+    }
+    for (const l of lines) {
+      if (!Number.isFinite(Number(l.qty)) || Number(l.qty) <= 0) {
+        ctx.notify('الكمية يجب أن تكون أكبر من صفر لجميع الأصناف.', 'warn');
+        return false;
+      }
+      if (!Number.isFinite(Number(l.price)) || Number(l.price) < 0) {
+        ctx.notify('السعر أو التكلفة غير صالحة.', 'warn');
+        return false;
+      }
+    }
+    if ((kind === 'sale_return' || kind === 'purchase_return') && !origDocId) {
+      ctx.notify(kind === 'purchase_return' ? 'اختر فاتورة الشراء الأصلية أولاً.' : 'اختر فاتورة البيع الأصلية أولاً.', 'warn');
+      return false;
+    }
+    if ((kind === 'sale_return' || kind === 'purchase_return') && (payMethod === 'credit' || payMethod === 'partial') && !partyId) {
+      ctx.notify(kind === 'purchase_return' ? 'المرتجع الآجل يتطلب فاتورة مرتبطة بمورد.' : 'المرتجع الآجل يتطلب فاتورة مرتبطة بعميل.', 'warn');
+      return false;
     }
     const maxDiscPct = Number(ctx.settings.maxDiscountPct ?? 100);
     if ((kind === 'sale' || kind === 'pos') && maxDiscPct < 100) {
@@ -457,7 +679,7 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
         const pct = gross > 0 ? (Number(l.discount || 0) / gross) * 100 : 0;
         if (pct > maxDiscPct + 0.01) {
           ctx.notify(`تجاوز الخصم الحد المسموح به في إعدادات المبيعات (${maxDiscPct}%)`, 'err');
-          return;
+          return false;
         }
       }
     }
@@ -469,7 +691,7 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
           const effectiveLinePrice = Number(l.price || 0) - (Number(l.qty) > 0 ? Number(l.discount || 0) / Number(l.qty) : 0);
           if (effectiveLinePrice < unitCost) {
             ctx.notify(`لا يُسمح بالبيع بأقل من سعر التكلفة للصنف (${it.name}). سعر التكلفة: ${unitCost} والمحدد: ${effectiveLinePrice}`, 'err');
-            return;
+            return false;
           }
         }
       }
@@ -480,11 +702,30 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
       const it = ctx.items.find((x) => x.id === l.itemId);
       const resolvedName = l.name || l.itemName || it?.name || l.itemId || 'صنف';
       const lineTotal = Math.max(0, Number(l.qty || 0) * Number(l.price || 0) - Number(l.discount || 0));
-      return { ...l, name: resolvedName, itemName: resolvedName, barcode: l.barcode || it?.barcode || '', total: lineTotal };
+      const locVal =
+        kind === 'purchase_return' && retWarehouseId
+          ? `wh:${retWarehouseId}`
+          : (l as DraftLine & { loc?: string }).loc;
+      return {
+        ...l,
+        name: resolvedName,
+        itemName: resolvedName,
+        barcode: l.barcode || it?.barcode || '',
+        total: lineTotal,
+        ...(locVal ? { loc: locVal } : {}),
+      };
     });
+    if (kind === 'load' && !repId) {
+      ctx.notify('يجب تحديد المندوب المستلم للعهدة البضاعية', 'warn');
+      return false;
+    }
+    if (kind === 'load' && enrichedLines.length === 0) {
+      ctx.notify('يجب إضافة صنف واحد على الأقل للتحميل', 'warn');
+      return false;
+    }
     setSubmitting(true);
     try {
-      const res = await ctx.postDoc(
+      const res = (await ctx.postDoc(
         {
           id: editingDraftId || undefined,
           kind,
@@ -492,8 +733,9 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
           partyId: partyId || null,
           repId: repId || null,
           shiftId: null,
-          payMethod: effectivePay,
-          paid: effectivePaid,
+          warehouseId: kind === 'purchase_return' && retWarehouseId ? retWarehouseId : undefined,
+          payMethod: kind === 'order' || kind === 'quote' ? 'credit' : effectivePay,
+          paid: kind === 'order' || kind === 'quote' ? 0 : effectivePaid,
           currency,
           exchangeRate,
           taxMode,
@@ -505,13 +747,18 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
           lines: enrichedLines,
         },
         `${labelKind(kind, ctx.lang)} (${formatMoney(totals.total, currency, ctx.lang)})`,
-      );
+      )) as { doc?: { id?: string }; error?: string; pendingApproval?: boolean; queuedOffline?: boolean } | null;
+      if (res?.error) {
+        ctx.notify(res.error, 'warn');
+        return false;
+      }
       setEditingDraftId(null);
       setOrigDocId('');
       setLines([]);
       setMemo('');
       setReturnReason('');
-      const docObj = res.doc as { id?: string } | undefined;
+      setRetWarehouseId('');
+      const docObj = res?.doc;
       if (kind === 'sale_return' || kind === 'purchase_return') {
         setReturnCreateOpen(false);
       } else if (docObj?.id && (kind === 'sale' || kind === 'pos')) {
@@ -520,9 +767,14 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
         ctx.go('ORV-036');
       } else if (kind === 'quote') {
         ctx.go('ORV-019');
+      } else if (kind === 'load') {
+        ctx.notify('تم اعتماد وترحيل سند تحميل العهدة البضاعية بنجاح', 'ok');
+        ctx.go('ORV-058');
       }
+      return true;
     } catch (err) {
       ctx.notify(err instanceof Error ? err.message : 'فشل الترحيل', 'err');
+      return false;
     } finally {
       setSubmitting(false);
     }
@@ -554,18 +806,27 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
       }
       return true;
     });
-    const sortedList = [...list].sort((a, b) => {
+    const localSortedList = [...list].sort((a, b) => {
       if (sortBy === 'oldest') return new Date(a.date).getTime() - new Date(b.date).getTime();
       if (sortBy === 'amount_desc') return Number(b.total) - Number(a.total);
       if (sortBy === 'amount_asc') return Number(a.total) - Number(b.total);
       return new Date(b.date).getTime() - new Date(a.date).getTime();
     });
-    const postedSum = dateFiltered.filter((d) => d.status === 'posted').reduce((s, d) => s + Number(d.total || 0), 0);
-    const draftsCount = rawList.filter((d) => d.status === 'draft').length;
+    const useServerPaging = Boolean(ctx.online && pagedDocsRes?.pagination);
+    const sortedList = useServerPaging && pagedDocsRes ? pagedDocsRes.docs : localSortedList;
+    const postedSum =
+      useServerPaging && pagedDocsRes?.summary
+        ? pagedDocsRes.summary.postedTotal
+        : dateFiltered.filter((d) => d.status === 'posted').reduce((s, d) => s + Number(d.total || 0), 0);
+    const draftsCount =
+      useServerPaging && pagedDocsRes?.summary
+        ? pagedDocsRes.summary.draftsCount
+        : rawList.filter((d) => d.status === 'draft').length;
+    const paginationInfo = useServerPaging ? pagedDocsRes?.pagination : undefined;
 
     const shareInvoiceWhatsApp = (d: DocRow) => {
       const p = d.party_id ? ctx.parties.find((x) => x.id === d.party_id) || null : null;
-      const docLines = JSON.parse(d.lines_json || '[]') as DraftLine[];
+      const docLines = safeParseLines(d.lines_json);
       openDocShare({ ...d, lines_json: JSON.stringify(docLines) }, p);
     };
 
@@ -633,19 +894,17 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
               )}
             </div>
 
-            {isPur && (
-              <select
-                aria-label="ترتيب الفواتير"
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value)}
-                className={`${inputCls} !w-auto min-w-[104px] max-w-[128px] min-h-[40px] py-1.5 px-2.5 text-[12.5px] font-bold shrink-0`}
-              >
-                <option value="newest">الأحدث</option>
-                <option value="oldest">الأقدم</option>
-                <option value="amount_desc">الأعلى مبلغاً</option>
-                <option value="amount_asc">الأقل مبلغاً</option>
-              </select>
-            )}
+            <select
+              aria-label="ترتيب الفواتير"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              className={`${inputCls} !w-auto min-w-[104px] max-w-[128px] min-h-[40px] py-1.5 px-2.5 text-[12.5px] font-bold shrink-0`}
+            >
+              <option value="newest">الأحدث</option>
+              <option value="oldest">الأقدم</option>
+              <option value="amount_desc">الأعلى مبلغاً</option>
+              <option value="amount_asc">الأقل مبلغاً</option>
+            </select>
           </div>
 
           <div className="grid grid-cols-2 gap-2">
@@ -669,12 +928,12 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
             </label>
           </div>
 
-          <div className={`grid gap-1.5 ${draftsCount > 0 ? 'grid-cols-4' : 'grid-cols-3'}`}>
+          <div className={`grid gap-1.5 ${draftsCount > 0 || statusFilter === 'draft' ? 'grid-cols-4' : 'grid-cols-3'}`}>
             {[
               { k: 'all', l: 'الكل' },
               { k: 'unpaid', l: 'غير المسددة' },
               { k: 'void', l: 'ملغاة' },
-              ...(draftsCount > 0 ? [{ k: 'draft', l: `معلقة (${draftsCount})` }] : []),
+              ...(draftsCount > 0 || statusFilter === 'draft' ? [{ k: 'draft', l: `معلقة (${draftsCount})` }] : []),
             ].map((st) => (
               <button
                 key={st.k}
@@ -691,6 +950,12 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
             ))}
           </div>
 
+          {dateFrom && dateTo && dateFrom > dateTo && (
+            <div className="text-[11.5px] font-bold text-[var(--expense)] bg-[var(--expense-soft)] px-2.5 py-1.5 rounded-[var(--r-sm)]">
+              تاريخ البداية بعد تاريخ النهاية — عدّل النطاق الزمني لعرض النتائج.
+            </div>
+          )}
+
           {(dateFrom || dateTo) && (
             <button
               type="button"
@@ -705,9 +970,42 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
           )}
         </div>
 
+        {pagedLoading && (
+          <div className="px-3 py-2 rounded-[var(--r-sm)] bg-[var(--surface-2)] text-[12px] font-semibold text-[var(--mu)]">
+            جاري تحديث قائمة الفواتير...
+          </div>
+        )}
+        {pagedError && (
+          <div className="px-3 py-2 rounded-[var(--r-sm)] bg-[var(--expense-soft)] border border-[var(--expense)]/30 text-[12px] font-semibold text-[var(--expense)] flex items-center justify-between gap-2">
+            <span>{pagedError}</span>
+            <button
+              type="button"
+              onClick={() => setListReloadNonce((n) => n + 1)}
+              className="underline font-bold cursor-pointer shrink-0"
+            >
+              إعادة المحاولة
+            </button>
+          </div>
+        )}
+
         {/* Invoice List */}
         {sortedList.length === 0 ? (
-          <EmptyState text="لا توجد فواتير مطابقة للبحث." />
+          <EmptyState
+            text="لا توجد فواتير مطابقة للبحث."
+            action={
+              isPur && ctx.can('ORV-037', 'add') ? (
+                <button type="button" onClick={() => ctx.go('ORV-037')} className={btnPrimary}>
+                  <Plus className="w-4 h-4" />
+                  <span>فاتورة شراء جديدة</span>
+                </button>
+              ) : !isPur && ctx.can('ORV-013', 'add') ? (
+                <button type="button" onClick={() => ctx.go('ORV-013')} className={btnPrimary}>
+                  <Plus className="w-4 h-4" />
+                  <span>فاتورة بيع جديدة</span>
+                </button>
+              ) : undefined
+            }
+          />
         ) : (
           <div className="space-y-2.5">
             {sortedList.map((d) => {
@@ -738,7 +1036,7 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                         </span>
                       </div>
                       <div className="text-[12px] font-medium text-[var(--mu)] tabular-nums mt-0.5 truncate">
-                        {d.code} · {formatDateAr(d.date, ctx.lang)}
+                        {d.code} · {formatDateAr(d.date, ctx.lang)} · {labelPayMethod(d.pay_method)}
                       </div>
                     </div>
 
@@ -770,7 +1068,7 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                       <button
                         type="button"
                         onClick={() => {
-                          const docLines = JSON.parse(d.lines_json || '[]') as DraftLine[];
+                          const docLines = safeParseLines(d.lines_json);
                           const p = d.party_id ? ctx.parties.find((x) => x.id === d.party_id) || null : null;
                           printInvoiceHtml({ doc: { ...d, lines_json: JSON.stringify(docLines) }, settings: ctx.settings, party: p, lang: ctx.lang }).catch(() =>
                             ctx.notify('تعذر فتح الطباعة — اضغط مشاركة لتنزيل PDF', 'warn'),
@@ -816,16 +1114,25 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                       {ctx.can(isPur ? 'ORV-037' : 'ORV-013', 'post') && (
                         <button
                           type="button"
+                          disabled={postingDraftId === d.id}
                           onClick={async () => {
+                            if (postingDraftId) return;
+                            setPostingDraftId(d.id);
                             try {
-                              const parsed = JSON.parse(d.lines_json || '[]') as DraftLine[];
-                              await ctx.postDoc({
+                              const parsed = safeParseLines(d.lines_json);
+                              const res = (await ctx.postDoc({
                                 id: d.id,
                                 kind: d.kind,
                                 date: d.date,
                                 partyId: d.party_id || null,
                                 repId: d.rep_id || null,
                                 shiftId: d.shift_id || null,
+                                warehouseId: d.warehouse_id || undefined,
+                                origDocId: d.orig_doc_id || null,
+                                supplierInvoiceNo: d.supplier_invoice_no || undefined,
+                                discountType: d.discount_type || undefined,
+                                discountValue: Number(d.discount_value || 0),
+                                discountAmount: Number(d.discount_amount || 0),
                                 payMethod: d.pay_method,
                                 paid: d.paid,
                                 currency: d.currency,
@@ -834,14 +1141,21 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                                 taxKind: d.tax_kind,
                                 memo: d.memo,
                                 lines: parsed,
-                              });
+                              })) as { error?: string } | null;
+                              if (res?.error) {
+                                ctx.notify(res.error, 'warn');
+                                return;
+                              }
+                              setListReloadNonce((n) => n + 1);
                             } catch (err) {
                               ctx.notify(err instanceof Error ? err.message : 'تعذر ترحيل المسودة', 'err');
+                            } finally {
+                              setPostingDraftId('');
                             }
                           }}
-                          className={`${btnEmerald} min-h-[40px] py-1.5 flex-1 text-[13px]`}
+                          className={`${btnEmerald} min-h-[40px] py-1.5 flex-1 text-[13px] disabled:opacity-50`}
                         >
-                          ترحيل
+                          {postingDraftId === d.id ? 'جاري الترحيل...' : 'ترحيل'}
                         </button>
                       )}
                       {ctx.can(isPur ? 'ORV-037' : 'ORV-013', 'delete') && (
@@ -862,6 +1176,32 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
           </div>
         )}
 
+        {paginationInfo && paginationInfo.totalPages > 1 && (
+          <div className={`${cardCls} p-2.5 flex items-center justify-between gap-2`} data-testid="docs-pagination">
+            <button
+              type="button"
+              disabled={pagedLoading || paginationInfo.page <= 1}
+              onClick={() => setListPage((p) => Math.max(1, p - 1))}
+              className={`${btnSecondary} min-h-[38px] px-3 text-[12.5px] disabled:opacity-45`}
+            >
+              <ChevronRight className="w-4 h-4" />
+              <span>السابق</span>
+            </button>
+            <div className="text-[12px] font-bold text-[var(--mu)] tabular-nums text-center">
+              صفحة {paginationInfo.page} من {paginationInfo.totalPages} · {paginationInfo.total} فاتورة
+            </div>
+            <button
+              type="button"
+              disabled={pagedLoading || !paginationInfo.hasMore}
+              onClick={() => setListPage((p) => Math.min(paginationInfo.totalPages, p + 1))}
+              className={`${btnSecondary} min-h-[38px] px-3 text-[12.5px] disabled:opacity-45`}
+            >
+              <span>التالي</span>
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         <ConfirmSheet
           open={Boolean(pendingDeleteDraft)}
           title="تأكيد حذف المسودة"
@@ -876,6 +1216,7 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
             try {
               await ctx.deleteDraft(pendingDeleteDraft.id);
               setPendingDeleteDraft(null);
+              setListReloadNonce((n) => n + 1);
             } catch (err) {
               ctx.notify(err instanceof Error ? err.message : 'تعذر حذف المسودة', 'err');
             } finally {
@@ -964,21 +1305,616 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
     );
   }
 
-  // ==================== ORV-038 / ORV-062 LOAD COMPOSER ====================
-  if (['ORV-038', 'ORV-062'].includes(sc)) {
+  // ==================== ORV-038 PURCHASE GOODS RECEIVING ====================
+  if (sc === 'ORV-038') {
+    const activeWarehouses = ctx.warehouses.filter((w) => w.kind !== 'damaged');
+    const defaultWhId =
+      (ctx.settings.defaultWarehouseId && activeWarehouses.some((w) => w.id === ctx.settings.defaultWarehouseId)
+        ? ctx.settings.defaultWarehouseId
+        : activeWarehouses[0]?.id) || '';
+    const effectiveWhId =
+      receiveWhId && activeWarehouses.some((w) => w.id === receiveWhId) ? receiveWhId : defaultWhId;
+
+    const sourceDocs = receiveDocsList ?? ctx.docs;
+    const rq = receiveSearch.trim().toLowerCase();
+    const allPurchaseOrders = sourceDocs.filter((d) => d.kind === 'order' && d.status === 'posted');
+    const purchaseOrders = allPurchaseOrders.filter((ord) => {
+      const st = ord.order_status === 'invoiced' ? 'invoiced' : ord.order_status === 'received' ? 'received' : 'pending';
+      if (receiveStatusFilter !== 'all' && st !== receiveStatusFilter) return false;
+      if (!rq) return true;
+      return (
+        ord.code.toLowerCase().includes(rq) ||
+        (ord.party_name || '').toLowerCase().includes(rq) ||
+        (ord.party_shop_name || '').toLowerCase().includes(rq)
+      );
+    });
+    const allPostedPurchases = sourceDocs.filter((d) => d.kind === 'purchase' && d.status === 'posted');
+    const postedPurchases = allPostedPurchases.filter((inv) => {
+      const confirmed = inv.order_status === 'received';
+      if (receiveStatusFilter === 'pending' && confirmed) return false;
+      if ((receiveStatusFilter === 'received' || receiveStatusFilter === 'invoiced') && !confirmed) return false;
+      if (!rq) return true;
+      return (
+        inv.code.toLowerCase().includes(rq) ||
+        (inv.party_name || '').toLowerCase().includes(rq) ||
+        (inv.party_shop_name || '').toLowerCase().includes(rq) ||
+        (inv.supplier_invoice_no || '').toLowerCase().includes(rq)
+      );
+    });
+    const activeReceiveOrder = receiveOrderId ? allPurchaseOrders.find((o) => o.id === receiveOrderId) || null : null;
+
+    const submitPurchaseReceive = async () => {
+      if (lines.length === 0) {
+        ctx.notify('أضف صنفاً واحداً على الأقل للاستلام.', 'warn');
+        return;
+      }
+      if (!effectiveWhId) {
+        ctx.notify('اختر المستودع المستلم أولاً.', 'err');
+        return;
+      }
+      for (const l of lines) {
+        if (!Number.isFinite(Number(l.qty)) || Number(l.qty) <= 0) {
+          ctx.notify('الكمية المستلمة يجب أن تكون أكبر من صفر لجميع الأصناف.', 'warn');
+          return;
+        }
+        if (!Number.isFinite(Number(l.price)) || Number(l.price) < 0) {
+          ctx.notify('تكلفة الوحدة غير صالحة.', 'warn');
+          return;
+        }
+      }
+      const effectivePaid = payMethod === 'cash' || payMethod === 'bank' || payMethod === 'card' ? totals.total : totals.paid;
+      const enrichedLines = lines.map((l) => {
+        const it = ctx.items.find((x) => x.id === l.itemId);
+        const resolvedName = l.name || l.itemName || it?.name || l.itemId || 'صنف';
+        const lineTotal = Math.max(0, Number(l.qty || 0) * Number(l.price || 0) - Number(l.discount || 0));
+        return {
+          ...l,
+          name: resolvedName,
+          itemName: resolvedName,
+          barcode: l.barcode || it?.barcode || '',
+          loc: `wh:${effectiveWhId}`,
+          total: lineTotal,
+        };
+      });
+      setSubmitting(true);
+      try {
+        if (receiveOrderId) {
+          await apiFetch(`/api/docs/${receiveOrderId}/receive`, {
+            method: 'POST',
+            body: JSON.stringify({
+              warehouseId: effectiveWhId,
+              date: docDate,
+              memo: memo || 'استلام بضاعة من طلب شراء',
+              lines: enrichedLines,
+            }),
+          });
+          await ctx.refreshAll();
+          setReceiveOrderId('');
+          setLines([]);
+          setMemo('');
+          setListReloadNonce((n) => n + 1);
+          ctx.notify('تم استلام البضاعة للمستودع (بانتظار فاتورة المورد)', 'ok');
+        } else {
+          if ((payMethod === 'credit' || payMethod === 'partial') && !partyId) {
+            ctx.notify('الاستلام الآجل أو الجزئي يتطلب تحديد المورد.', 'warn');
+            return;
+          }
+          const res = (await ctx.postDoc(
+            {
+              kind: 'purchase',
+              date: docDate,
+              partyId: partyId || null,
+              warehouseId: effectiveWhId,
+              payMethod,
+              paid: effectivePaid,
+              currency,
+              exchangeRate,
+              taxMode,
+              taxKind,
+              origDocId: null,
+              memo: memo || 'استلام مشتريات للمستودع',
+              lines: enrichedLines,
+            },
+            `استلام مشتريات (${formatMoney(totals.total, currency, ctx.lang)})`,
+          )) as { error?: string; pendingApproval?: boolean; queuedOffline?: boolean } | null;
+          if (res?.error) {
+            ctx.notify(res.error, 'warn');
+            return;
+          }
+          setLines([]);
+          setMemo('');
+          setListReloadNonce((n) => n + 1);
+        }
+      } catch (err) {
+        ctx.notify(err instanceof Error ? err.message : 'تعذر اعتماد الاستلام', 'err');
+      } finally {
+        setSubmitting(false);
+      }
+    };
+
+    const confirmInvoiceReceiveOnly = async (doc: DocRow) => {
+      if (!effectiveWhId) {
+        ctx.notify('اختر المستودع المستلم أولاً.', 'warn');
+        return;
+      }
+      setReceiveBusyId(doc.id);
+      try {
+        await apiFetch(`/api/docs/${doc.id}/receive`, {
+          method: 'POST',
+          body: JSON.stringify({ warehouseId: effectiveWhId }),
+        });
+        await ctx.refreshAll();
+        setListReloadNonce((n) => n + 1);
+        ctx.notify('تم توثيق استلام فاتورة الشراء دون تكرار إضافة المخزون', 'ok');
+      } catch (err) {
+        ctx.notify(err instanceof Error ? err.message : 'تعذر توثيق الاستلام', 'err');
+      } finally {
+        setReceiveBusyId('');
+      }
+    };
+
+    return (
+      <div className="space-y-3" data-testid="purchase-receiving-view">
+        <ScreenHeader
+          code="ORV-038"
+          lang={ctx.lang}
+          title="استلام البضاعة — المشتريات"
+          subtitle="استلام طلبات وفواتير الشراء للمستودع دون تكرار إضافة المخزون"
+          actions={
+            <button type="button" onClick={() => ctx.go('ORV-036')} className={btnSecondary}>
+              فواتير الشراء
+            </button>
+          }
+        />
+
+        <SectionTabs tabs={purchasesTabs} activeId="ORV-038" onSelect={(id) => ctx.go(id)} />
+
+        <div className={`${cardCls} p-3 space-y-2.5`}>
+          <div className="grid grid-cols-3 gap-1.5">
+            {[
+              { id: 'orders' as const, label: `طلبات الشراء (${allPurchaseOrders.length})` },
+              { id: 'invoices' as const, label: `فواتير الشراء (${allPostedPurchases.length})` },
+              { id: 'direct' as const, label: 'استلام جديد' },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  setReceiveTab(t.id);
+                  if (t.id === 'direct') {
+                    setReceiveOrderId('');
+                  }
+                  if (t.id === 'invoices' && receiveStatusFilter === 'invoiced') {
+                    setReceiveStatusFilter('all');
+                  }
+                }}
+                className={`min-h-[38px] px-1.5 rounded-xl text-[11.5px] font-bold cursor-pointer truncate ${
+                  receiveTab === t.id
+                    ? 'orvex-pri-grad text-[var(--onpri)] font-extrabold shadow-[var(--shadow-sm)]'
+                    : 'bg-[var(--surface-2)] text-[var(--mu)] border border-[var(--bd)]'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">المستودع المستلم</label>
+            <select
+              aria-label="المستودع المستلم"
+              className={inputCls}
+              value={effectiveWhId}
+              onChange={(e) => setReceiveWhId(e.target.value)}
+            >
+              {activeWarehouses.length === 0 && <option value="">لا توجد مستودعات نشطة</option>}
+              {activeWarehouses.map((w) => (
+                <option key={w.id} value={w.id}>{w.name}</option>
+              ))}
+            </select>
+          </div>
+
+          {receiveTab !== 'direct' && (
+            <div className="space-y-2 pt-1 border-t border-[var(--bd)]/70">
+              <div className="relative">
+                <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                <input
+                  value={receiveSearch}
+                  onChange={(e) => setReceiveSearch(e.target.value)}
+                  placeholder="بحث برقم المستند أو اسم المورد..."
+                  className={`${inputCls} min-h-[38px] py-1.5 ps-9 pe-9 text-[12.5px]`}
+                />
+                {receiveSearch && (
+                  <button
+                    type="button"
+                    aria-label="مسح البحث"
+                    onClick={() => setReceiveSearch('')}
+                    className="w-8 h-8 inline-flex items-center justify-center text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+              <div className={`grid gap-1.5 ${receiveTab === 'orders' ? 'grid-cols-4' : 'grid-cols-3'}`}>
+                {(receiveTab === 'orders'
+                  ? [
+                      { k: 'all' as const, l: 'الكل' },
+                      { k: 'pending' as const, l: 'بانتظار' },
+                      { k: 'received' as const, l: 'مستلم' },
+                      { k: 'invoiced' as const, l: 'مفوتر' },
+                    ]
+                  : [
+                      { k: 'all' as const, l: 'الكل' },
+                      { k: 'pending' as const, l: 'غير موثق' },
+                      { k: 'received' as const, l: 'موثق' },
+                    ]
+                ).map((st) => (
+                  <button
+                    key={st.k}
+                    type="button"
+                    onClick={() => setReceiveStatusFilter(st.k)}
+                    className={`min-h-[34px] px-1 rounded-xl text-[11.5px] font-bold cursor-pointer truncate ${
+                      receiveStatusFilter === st.k
+                        ? 'orvex-pri-grad text-[var(--onpri)] font-extrabold'
+                        : 'bg-[var(--surface-2)] text-[var(--mu)] border border-[var(--bd)]'
+                    }`}
+                  >
+                    {st.l}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {receiveLoading && (
+          <div className="px-3 py-2 rounded-[var(--r-sm)] bg-[var(--surface-2)] text-[12px] font-semibold text-[var(--mu)]">
+            جاري تحديث قائمة الاستلام...
+          </div>
+        )}
+        {receiveError && (
+          <div className="px-3 py-2 rounded-[var(--r-sm)] bg-[var(--expense-soft)] border border-[var(--expense)]/30 text-[12px] font-semibold text-[var(--expense)] flex items-center justify-between gap-2">
+            <span>{receiveError}</span>
+            <button
+              type="button"
+              onClick={() => setListReloadNonce((n) => n + 1)}
+              className="underline font-bold cursor-pointer shrink-0"
+            >
+              إعادة المحاولة
+            </button>
+          </div>
+        )}
+
+        {receiveTab === 'orders' && (
+          <div className="space-y-2.5">
+            {purchaseOrders.length === 0 ? (
+              <EmptyState
+                text={receiveSearch || receiveStatusFilter !== 'all' ? 'لا توجد طلبات مطابقة للبحث أو التصفية.' : 'لا توجد طلبات شراء مسجلة حالياً.'}
+                action={
+                  <button type="button" onClick={() => setReceiveTab('direct')} className={btnPrimary}>
+                    تسجيل استلام مشتريات جديد
+                  </button>
+                }
+              />
+            ) : (
+              <div className={listGroupCls}>
+                {purchaseOrders.map((ord) => {
+                  const isInvoiced = ord.order_status === 'invoiced';
+                  const isReceived = ord.order_status === 'received' || isInvoiced;
+                  return (
+                    <div key={ord.id} className="px-3.5 py-3 flex items-center justify-between gap-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-bold text-[14.5px] text-[var(--tx)] truncate">{ord.party_name || 'مورد عام'}</span>
+                          <span className={`text-[11.5px] font-bold shrink-0 ${isReceived ? 'text-[var(--ok)]' : 'text-[var(--wa)]'}`}>
+                            · {isInvoiced ? 'مستلم ومفوتر' : isReceived ? 'تم الاستلام' : 'بانتظار الاستلام'}
+                          </span>
+                        </div>
+                        <div className="text-[12px] text-[var(--mu)] tabular-nums mt-0.5 truncate">
+                          {ord.code} · {formatDateAr(ord.date, ctx.lang)} · {formatMoney(ord.total, ord.currency || curr, ctx.lang)}
+                        </div>
+                      </div>
+                      {!isReceived ? (
+                        ctx.can('ORV-038', 'post') ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const parsed = safeParseLines(ord.lines_json);
+                              setReceiveOrderId(ord.id);
+                              setPartyId(ord.party_id || '');
+                              setMemo(`استلام طلب شراء ${ord.code}`);
+                              setLines(parsed.map((x) => ({ ...x, discount: Number(x.discount || 0), condition: 'good' })));
+                            }}
+                            className={`${btnEmerald} min-h-[36px] px-3 text-[12px] shrink-0`}
+                          >
+                            تحضير الاستلام
+                          </button>
+                        ) : null
+                      ) : !isInvoiced && ctx.can('ORV-037', 'add') ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const parsed = safeParseLines(ord.lines_json);
+                            setEditingDraftId(null);
+                            setOrigDocId(ord.id);
+                            setPartyId(ord.party_id || '');
+                            setMemo(`فوترة طلب شراء ${ord.code}`);
+                            setLines(parsed.map((x) => ({ ...x, discount: Number(x.discount || 0), condition: 'good' })));
+                            ctx.go('ORV-037');
+                          }}
+                          className={`${btnPrimary} min-h-[36px] px-3 text-[12px] shrink-0`}
+                        >
+                          فوترة الآن
+                        </button>
+                      ) : (
+                        <span className="text-[11.5px] font-bold text-[var(--ok)] shrink-0">
+                          {isInvoiced ? 'مفوتر بالكامل' : 'مستلم — بانتظار الفاتورة'}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {receiveTab === 'invoices' && (
+          <div className="space-y-2.5">
+            <div className="px-3 py-2.5 rounded-[var(--r-tile)] bg-[var(--primary-soft)] border border-[var(--brand)]/25 text-[12px] font-semibold text-[var(--brand)]">
+              فواتير الشراء المرحّلة تضيف الكميات للمخزون تلقائياً عند الترحيل؛ تأكيد الاستلام هنا يوثّق التسليم دون تكرار إضافة المخزون.
+            </div>
+            {postedPurchases.length === 0 ? (
+              <EmptyState text={receiveSearch || receiveStatusFilter !== 'all' ? 'لا توجد فواتير مطابقة للبحث أو التصفية.' : 'لا توجد فواتير شراء مرحّلة.'} />
+            ) : (
+              <div className={listGroupCls}>
+                {postedPurchases.map((inv) => {
+                  const confirmed = inv.order_status === 'received';
+                  return (
+                    <div key={inv.id} className="px-3.5 py-3 flex items-center justify-between gap-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-bold text-[14.5px] text-[var(--tx)] truncate">{inv.party_name || 'مورد نقدي'}</span>
+                          <span className={`text-[11.5px] font-bold shrink-0 ${confirmed ? 'text-[var(--ok)]' : 'text-[var(--brand)]'}`}>
+                            · {confirmed ? 'مؤكد الاستلام' : 'أُضيف للمخزون بالفاتورة'}
+                          </span>
+                        </div>
+                        <div className="text-[12px] text-[var(--mu)] tabular-nums mt-0.5 truncate">
+                          {inv.code} · {formatDateAr(inv.date, ctx.lang)} · {formatMoney(inv.total, inv.currency || curr, ctx.lang)}
+                        </div>
+                      </div>
+                      {confirmed ? (
+                        <span className="text-[11.5px] font-bold text-[var(--ok)] shrink-0 inline-flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          موثق
+                        </span>
+                      ) : ctx.can('ORV-038', 'post') ? (
+                        <button
+                          type="button"
+                          disabled={receiveBusyId === inv.id}
+                          onClick={() => confirmInvoiceReceiveOnly(inv)}
+                          className={`${btnSecondary} min-h-[36px] px-2.5 text-[12px] shrink-0`}
+                        >
+                          {receiveBusyId === inv.id ? 'جاري التوثيق...' : 'تأكيد استلام (توثيق)'}
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {(receiveTab === 'direct' || (receiveTab === 'orders' && Boolean(receiveOrderId))) && (
+          <div className="space-y-3">
+            {receiveOrderId && (
+              <div className="px-3 py-2.5 rounded-[var(--r-tile)] bg-[var(--income-soft)] border border-[var(--ok)]/30 text-xs flex items-center justify-between gap-2">
+                <span className="font-bold text-[var(--ok)]">
+                  استلام بنود طلب الشراء {activeReceiveOrder ? `(${activeReceiveOrder.code})` : ''} — يُضاف المخزون مرة واحدة
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReceiveOrderId('');
+                    setLines([]);
+                    setMemo('');
+                  }}
+                  className="text-[var(--ok)] font-bold underline cursor-pointer shrink-0"
+                >
+                  إلغاء
+                </button>
+              </div>
+            )}
+
+            <div className={`${cardCls} p-3.5 grid grid-cols-1 gap-2.5`}>
+              <div>
+                <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">المورد</label>
+                <select
+                  className={inputCls}
+                  value={partyId}
+                  disabled={Boolean(receiveOrderId)}
+                  onChange={(e) => setPartyId(e.target.value)}
+                >
+                  <option value="">مورد نقدي عام</option>
+                  {suppliers.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} {p.shop_name ? `(${p.shop_name})` : ''}{p.active === 0 ? ' — معطل' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className={`grid gap-2 ${receiveOrderId ? 'grid-cols-1' : 'grid-cols-2'}`}>
+                <div>
+                  <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">التاريخ</label>
+                  <input
+                    type="date"
+                    className={`${inputCls} font-mono-num`}
+                    disabled={ctx.user.roleKey !== 'owner' && !ctx.can('ORV-038', 'edit')}
+                    value={docDate}
+                    onChange={(e) => setDocDate(e.target.value)}
+                  />
+                </div>
+                {!receiveOrderId && (
+                  <div>
+                    <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">طريقة السداد</label>
+                    <select className={inputCls} value={payMethod} onChange={(e) => setPayMethod(e.target.value as typeof payMethod)}>
+                      <option value="credit">آجل</option>
+                      <option value="cash">نقدي</option>
+                      <option value="bank">تحويل / شبكة</option>
+                      <option value="partial">جزئي</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+              {!receiveOrderId && payMethod === 'partial' && (
+                <div>
+                  <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">المبلغ المدفوع</label>
+                  <input type="number" min={0} step="any" className={`${inputCls} font-mono-num`} value={paidAmount} onChange={(e) => setPaidAmount(Number(e.target.value))} />
+                </div>
+              )}
+              <div>
+                <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">ملاحظات الاستلام</label>
+                <input className={inputCls} value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="بيان اختياري..." />
+              </div>
+            </div>
+
+            {receiveTab === 'direct' && (
+              <div className={`${cardCls} p-3.5 space-y-2`}>
+                <div className="flex gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <Barcode className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                    <input
+                      value={barcodeInput}
+                      onChange={(e) => setBarcodeInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleBarcodeAdd(true);
+                        }
+                      }}
+                      placeholder="امسح الباركود أو اسم الصنف..."
+                      className={`${inputCls} ps-9`}
+                    />
+                  </div>
+                  <button type="button" onClick={() => handleBarcodeAdd(true)} className={btnSecondary}>
+                    إضافة
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="مسح باركود بالكاميرا"
+                    onClick={() => setReceiveCamOpen(true)}
+                    className={`${btnSecondary} min-w-[44px] px-3`}
+                  >
+                    <Camera className="w-4 h-4 text-[var(--brand)]" />
+                  </button>
+                </div>
+                <select value="" onChange={(e) => e.target.value && addItemToLines(e.target.value, true)} className={inputCls}>
+                  <option value="">+ إضافة صنف للاستلام...</option>
+                  {ctx.items.filter((it) => !it.is_service && it.active !== 0).map((it) => (
+                    <option key={it.id} value={it.id}>
+                      {it.name} — متاح {formatNum(it.stockQty)} ({formatMoney(it.cost, curr, ctx.lang)})
+                    </option>
+                  ))}
+                </select>
+                <BarcodeScannerSheet
+                  open={receiveCamOpen}
+                  muteSound={ctx.settings.muteSounds}
+                  onDetected={(code) => {
+                    const q = code.trim().toLowerCase();
+                    const found = ctx.items.find(
+                      (it) => !it.is_service && it.active !== 0 && ((it.barcode || '').toLowerCase() === q || (it.sku || '').toLowerCase() === q),
+                    );
+                    if (found) {
+                      addItemToLines(found.id, true);
+                      ctx.notify(`تمت إضافة: ${found.name}`, 'ok');
+                    } else {
+                      setBarcodeInput(code);
+                      ctx.notify(`لم يُعثر على صنف مخزني بالباركود: ${code}`, 'warn');
+                    }
+                  }}
+                  onClose={() => setReceiveCamOpen(false)}
+                />
+              </div>
+            )}
+
+            {lines.length > 0 && (
+              <div className={`${cardCls} p-3.5 space-y-2.5`}>
+                {lines.map((l, idx) => {
+                  const it = ctx.items.find((x) => x.id === l.itemId);
+                  return (
+                    <div key={`${l.itemId}-${idx}`} className="p-2.5 rounded-[var(--r-tile)] border border-[var(--bd)] bg-[var(--surface-2)]/60 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[13.5px] text-[var(--tx)] truncate">{it?.name || l.name || l.itemId}</span>
+                        <button
+                          type="button"
+                          aria-label="حذف البند"
+                          onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                          className="w-8 h-8 rounded-[var(--r-sm)] bg-[var(--expense-soft)] text-[var(--expense)] inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] text-[var(--mu)] mb-1">الكمية المستلمة</label>
+                          <input
+                            type="number"
+                            min={0.01}
+                            step="any"
+                            className={`${inputCls} font-mono-num text-center`}
+                            value={l.qty}
+                            onChange={(e) => setLines((prev) => prev.map((r, i) => (i === idx ? { ...r, qty: Number(e.target.value) } : r)))}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--mu)] mb-1">تكلفة الوحدة</label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="any"
+                            className={`${inputCls} font-mono-num text-center`}
+                            value={l.price}
+                            onChange={(e) => setLines((prev) => prev.map((r, i) => (i === idx ? { ...r, price: Number(e.target.value) } : r)))}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+                <div className="flex items-center justify-between pt-2 border-t border-[var(--bd)] text-sm font-bold">
+                  <span>إجمالي الاستلام</span>
+                  <span className="font-mono-num text-[var(--brand)]">{formatMoney(totals.total, currency, ctx.lang)}</span>
+                </div>
+                {ctx.can('ORV-038', 'post') && (
+                  <button type="button" disabled={submitting} onClick={submitPurchaseReceive} className={`${btnPrimary} w-full`}>
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>{submitting ? 'جاري الاستلام...' : 'اعتماد استلام البضاعة للمستودع'}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ==================== ORV-062 CUSTODY LOAD COMPOSER ====================
+  if (sc === 'ORV-062') {
     const isPurchase = false;
     const isLoad = true;
-    const partiesList = isPurchase ? suppliers : customers;
+    const partiesList = customers;
 
     return (
       <div className="space-y-3">
         <ScreenHeader
           code={sc}
           lang={ctx.lang}
-          title={editingDraftId ? 'تعديل مسودة فاتورة' : isPurchase ? 'فاتورة شراء جديدة' : isLoad ? 'تحميل بضاعة عهدة' : 'إنشاء فاتورة بيع'}
+          title={editingDraftId ? 'تعديل مسودة تحميل عهدة' : 'تحميل بضاعة عهدة'}
           actions={
-            <button type="button" onClick={() => ctx.go(isPurchase ? 'ORV-036' : 'ORV-012')} className={btnSecondary}>
-              سجل الفواتير
+            <button type="button" onClick={() => ctx.go('ORV-058')} className={btnSecondary}>
+              أرصدة العهد
             </button>
           }
         />
@@ -1028,14 +1964,16 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
               )}
               {(isLoad || !isPurchase) && (
                 <div>
-                  <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">المندوب / المخزن</label>
+                  <label className="block text-[11.5px] font-semibold text-[var(--text-muted)] mb-1">
+                    {isLoad ? 'المندوب المستلم للعهدة (إلزامي)' : 'المندوب / المخزن'}
+                  </label>
                   <select
                     className={inputCls}
                     value={repId}
                     disabled={Boolean(ctx.user.repId) && !ctx.user.isIndependent}
                     onChange={(e) => setRepId(e.target.value)}
                   >
-                    <option value="">المستودع الرئيسي</option>
+                    <option value="">{isLoad ? '-- اختر المندوب المستلم للعهدة --' : 'المستودع الرئيسي'}</option>
                     {employees.map((e) => (
                       <option key={e.id} value={e.id}>
                         عهدة: {e.name}
@@ -1424,7 +2362,7 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
         />
       );
     }
-    const docLines = JSON.parse(doc.lines_json || '[]') as DraftLine[];
+    const docLines = safeParseLines(doc.lines_json);
     const resolvedDocLines = docLines.map((l) => {
       const it = ctx.items.find((x) => x.id === l.itemId);
       const resolvedName = l.name || l.itemName || it?.name || l.itemId || 'صنف';
@@ -1503,15 +2441,24 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
               <div className="font-mono-num font-bold text-sm text-[var(--brand)]">{doc.code}</div>
               <div className="text-[11px] text-[var(--text-muted)]">{labelKind(doc.kind, ctx.lang)} · {formatDateAr(doc.date, ctx.lang)}</div>
               <div className={`text-[11px] font-bold mt-0.5 ${doc.status === 'void' ? 'text-[var(--expense)]' : doc.status === 'draft' ? 'text-[var(--warning)]' : 'text-[var(--income)]'}`}>
-                {doc.status === 'void' ? `ملغاة (${doc.void_reason || ''})` : doc.status === 'draft' ? 'مسودة غير مرحلة (بدون أثر مالي)' : 'مستند مرحل معتمد'}
+                {doc.status === 'void'
+                  ? doc.void_reason?.trim()
+                    ? `ملغاة (${doc.void_reason})`
+                    : 'ملغاة'
+                  : doc.status === 'draft'
+                    ? 'مسودة غير مرحلة (بدون أثر مالي)'
+                    : 'مستند مرحل معتمد'}
               </div>
             </div>
           </div>
 
           <div className="grid grid-cols-1 gap-2 text-xs mb-3 p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)]">
-            {(doc.party_name || doc.kind.startsWith('purchase')) && (
-              <div>الطرف: <strong>{doc.party_name || 'مورد نقدي'}</strong></div>
-            )}
+            <div>
+              الطرف:{' '}
+              <strong>
+                {doc.party_name || (doc.kind.startsWith('purchase') ? 'مورد نقدي' : 'بدون عميل (نقدي)')}
+              </strong>
+            </div>
             <div>
               السداد: <strong>{labelPayMethod(doc.pay_method)}</strong> · العملة: <strong className="font-mono-num">{doc.currency}</strong>
               {doc.supplier_invoice_no ? (
@@ -1683,6 +2630,7 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
               />
               <button
                 type="button"
+                disabled={confirmBusy}
                 onClick={() => {
                   if (!voidReason.trim()) {
                     ctx.notify('يرجى كتابة سبب الإلغاء الإلزامي أولاً', 'warn');
@@ -1690,7 +2638,7 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                   }
                   setPendingVoidDoc({ id: doc.id, code: doc.code });
                 }}
-                className={btnDanger}
+                className={`${btnDanger} disabled:opacity-50`}
               >
                 <XCircle className="w-4 h-4" />
                 <span>إلغاء عكسي</span>
@@ -1709,9 +2657,13 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
           onCancel={() => setPendingVoidDoc(null)}
           onConfirm={async () => {
             if (!pendingVoidDoc) return;
+            if (!voidReason.trim()) {
+              ctx.notify('يرجى كتابة سبب الإلغاء الإلزامي أولاً', 'warn');
+              return;
+            }
             setConfirmBusy(true);
             try {
-              await apiFetch(`/api/docs/${pendingVoidDoc.id}/void`, { method: 'POST', body: JSON.stringify({ reason: voidReason }) });
+              await apiFetch(`/api/docs/${pendingVoidDoc.id}/void`, { method: 'POST', body: JSON.stringify({ reason: voidReason.trim() }) });
               setVoidReason('');
               setPendingVoidDoc(null);
               await ctx.refreshAll();
@@ -1791,40 +2743,81 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                     setBtPrinting(false);
                   }
                 }}
-                className={btnSecondary}
+                className={`${btnSecondary} w-full`}
               >
                 <Bluetooth className="w-4 h-4 text-[var(--brand)]" />
                 <span>{btPrinting ? 'جاري...' : 'طابعة بلوتوث'}</span>
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setDocMoreOpen(false);
-                setWaOpen(true);
-              }}
-              className={`${btnSecondary} w-full`}
-            >
-              <MessageCircle className="w-4 h-4 text-[var(--income)]" />
-              <span>إرسال نص واتساب</span>
-            </button>
-
-            {doc.status === 'posted' && ctx.can('ORV-021', 'add') && doc.kind === 'sale' && (
+            {['sale', 'pos', 'sale_return'].includes(doc.kind) ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const p = doc.party_id ? ctx.parties.find((x) => x.id === doc.party_id) || null : null;
+                  setDocMoreOpen(false);
+                  void shareInvoicePDF({ doc: enrichedDoc, settings: ctx.settings, party: p, lang: ctx.lang }).catch((err) =>
+                    ctx.notify(err instanceof Error ? err.message : 'تعذر مشاركة ملف PDF', 'err'),
+                  );
+                }}
+                className={`${btnSecondary} w-full`}
+              >
+                <Share2 className="w-4 h-4 text-[var(--income)]" />
+                <span>إرسال</span>
+              </button>
+            ) : (
               <button
                 type="button"
                 onClick={() => {
                   setDocMoreOpen(false);
-                  setOrigDocId(doc.id);
-                  setPartyId(doc.party_id || '');
-                  setLines(docLines.map((l) => ({ ...l, discount: l.discount || 0, condition: 'good' })));
-                  setReturnCreateOpen(true);
-                  ctx.go('ORV-021');
+                  setWaOpen(true);
+                }}
+                className={`${btnSecondary} w-full`}
+              >
+                <MessageCircle className="w-4 h-4 text-[var(--income)]" />
+                <span>إرسال نص واتساب</span>
+              </button>
+            )}
+
+            {doc.status === 'draft' && ['sale', 'purchase'].includes(doc.kind) && ctx.can(doc.kind === 'purchase' ? 'ORV-037' : 'ORV-013', 'add') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDocMoreOpen(false);
+                  loadDraftToComposer(doc);
+                }}
+                className={`${btnSecondary} w-full`}
+              >
+                <Edit3 className="w-4 h-4 text-[var(--pri)]" />
+                <span>تعديل المسودة ومتابعة الترحيل</span>
+              </button>
+            )}
+
+            {doc.status === 'posted' && ctx.can('ORV-021', 'add') && ['sale', 'pos'].includes(doc.kind) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDocMoreOpen(false);
+                  ctx.go('ORV-021', { returnDocId: doc.id });
                 }}
                 className={`${btnSecondary} w-full`}
               >
                 <RotateCcw className="w-4 h-4 text-[var(--warning)]" />
                 <span>إنشاء مرتجع مبيعات من هذه الفاتورة</span>
+              </button>
+            )}
+
+            {doc.status === 'posted' && ctx.can('ORV-039', 'add') && doc.kind === 'purchase' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDocMoreOpen(false);
+                  ctx.go('ORV-039', { returnDocId: doc.id });
+                }}
+                className={`${btnSecondary} w-full`}
+              >
+                <RotateCcw className="w-4 h-4 text-[var(--warning)]" />
+                <span>إنشاء مرتجع مشتريات من هذه الفاتورة</span>
               </button>
             )}
 
@@ -1856,7 +2849,19 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
               type="button"
               onClick={() => {
                 setDocMoreOpen(false);
-                ctx.go(doc.kind === 'purchase' ? 'ORV-036' : 'ORV-012');
+                const backScreen =
+                  doc.kind === 'purchase'
+                    ? 'ORV-036'
+                    : doc.kind === 'purchase_return'
+                      ? 'ORV-039'
+                      : doc.kind === 'sale_return'
+                        ? 'ORV-021'
+                        : doc.kind === 'quote'
+                          ? 'ORV-019'
+                          : doc.kind === 'order'
+                            ? 'ORV-041'
+                            : 'ORV-012';
+                ctx.go(backScreen);
               }}
               className={`${btnSecondary} w-full`}
             >
@@ -1887,7 +2892,48 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
   if (sc === 'ORV-019' || sc === 'ORV-020' || sc === 'ORV-041') {
     const isOrder = sc === 'ORV-041';
     const targetKind = isOrder ? 'order' : 'quote';
-    const list = ctx.docs.filter((d) => d.kind === targetKind);
+    const rawTargetList = ctx.docs.filter((d) => d.kind === targetKind);
+    const pq = poSearch.trim().toLowerCase();
+    const list = rawTargetList
+      .filter((q) => {
+        const isVoid = q.status === 'void';
+        const st = isOrder ? (isVoid ? 'void' : q.order_status || 'pending') : isVoid ? 'void' : q.quote_status || 'open';
+        if (poStatusFilter !== 'all') {
+          if (poStatusFilter === 'pending' && st !== 'pending' && st !== 'open') return false;
+          if (poStatusFilter === 'received' && st !== 'received') return false;
+          if (poStatusFilter === 'invoiced' && st !== 'invoiced' && st !== 'converted') return false;
+          if (poStatusFilter === 'void' && !isVoid) return false;
+        }
+        if (!pq) return true;
+        return (
+          q.code.toLowerCase().includes(pq) ||
+          (q.party_name || '').toLowerCase().includes(pq) ||
+          (q.party_shop_name || '').toLowerCase().includes(pq) ||
+          (q.memo || '').toLowerCase().includes(pq)
+        );
+      })
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+    const activeTotal = rawTargetList.filter((d) => d.status !== 'void').reduce((s, d) => s + Number(d.total || 0), 0);
+    const pendingCount = rawTargetList.filter((d) =>
+      d.status === 'posted' && (isOrder ? !d.order_status || d.order_status === 'pending' : d.quote_status !== 'converted'),
+    ).length;
+
+    const poMatches = poItemSearch.trim()
+      ? ctx.items
+          .filter((it) => {
+            if (it.active === 0) return false;
+            const s = poItemSearch.trim().toLowerCase();
+            return (
+              (it.name || '').toLowerCase().includes(s) ||
+              (it.barcode || '').toLowerCase().includes(s) ||
+              (it.sku || '').toLowerCase().includes(s)
+            );
+          })
+          .slice(0, 6)
+      : [];
+
+    const canCreateTarget = isOrder ? ctx.can('ORV-041', 'add') : ctx.can('ORV-019', 'add');
 
     return (
       <div className="space-y-3">
@@ -1899,90 +2945,261 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
           >
             {isOrder ? 'المشتريات' : 'العملاء'}
           </button>
-          <button
-            type="button"
-            onClick={() => (isOrder ? setQuoteCreateOpen(true) : ctx.go('ORV-013'))}
-            className={`${btnPrimary} min-h-[40px] px-3.5 text-[13px]`}
-          >
-            <Plus className="w-4 h-4" />
-            <span>{isOrder ? 'طلب شراء جديد' : 'عرض سعر جديد'}</span>
-          </button>
+          {canCreateTarget && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isOrder) {
+                  setEditingDraftId(null);
+                  setOrigDocId('');
+                  setPartyId('');
+                  setMemo('');
+                  setLines([]);
+                  setDocDate(getLocalToday());
+                  setQuoteExpiresAt(getLocalDateOffset(14));
+                  setPoItemSearch('');
+                  setQuoteCreateOpen(true);
+                } else {
+                  ctx.go('ORV-013');
+                }
+              }}
+              className={`${btnPrimary} min-h-[40px] px-3.5 text-[13px]`}
+            >
+              <Plus className="w-4 h-4" />
+              <span>{isOrder ? 'طلب شراء جديد' : 'عرض سعر جديد'}</span>
+            </button>
+          )}
         </div>
         {isOrder && <SectionTabs tabs={purchasesTabs} activeId="ORV-041" onSelect={(id) => ctx.go(id)} />}
+        {!isOrder && salesTabs.length > 1 && <SectionTabs tabs={salesTabs} activeId="ORV-019" onSelect={(id) => ctx.go(id)} />}
+
+        {/* Summary + Search + Status Filter */}
+        <div className={`${cardCls} p-3 space-y-2.5`}>
+          <div className="flex items-center justify-between gap-2 text-[12px]">
+            <span className="font-semibold text-[var(--mu)]">
+              {isOrder ? 'طلبات قيد الانتظار' : 'عروض مفتوحة'}: <strong className="text-[var(--tx)] tabular-nums">{pendingCount}</strong>
+            </span>
+            <span className="font-bold text-[var(--brand)] tabular-nums">
+              الإجمالي: {formatMoney(activeTotal, curr, ctx.lang)}
+            </span>
+          </div>
+          <div className="relative">
+            <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+            <input
+              value={poSearch}
+              onChange={(e) => setPoSearch(e.target.value)}
+              placeholder={isOrder ? 'بحث برقم الطلب أو المورد...' : 'بحث برقم العرض أو العميل...'}
+              className={`${inputCls} min-h-[38px] py-1.5 ps-9 pe-9 text-[12.5px]`}
+            />
+            {poSearch && (
+              <button
+                type="button"
+                aria-label="مسح البحث"
+                onClick={() => setPoSearch('')}
+                className="w-8 h-8 inline-flex items-center justify-center text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+          <div className={`grid gap-1.5 ${isOrder ? 'grid-cols-5' : 'grid-cols-4'}`}>
+            {(isOrder
+              ? [
+                  { k: 'all' as const, l: 'الكل' },
+                  { k: 'pending' as const, l: 'انتظار' },
+                  { k: 'received' as const, l: 'مستلم' },
+                  { k: 'invoiced' as const, l: 'مفوتر' },
+                  { k: 'void' as const, l: 'ملغى' },
+                ]
+              : [
+                  { k: 'all' as const, l: 'الكل' },
+                  { k: 'pending' as const, l: 'مفتوح' },
+                  { k: 'invoiced' as const, l: 'محول' },
+                  { k: 'void' as const, l: 'ملغى' },
+                ]
+            ).map((f) => (
+              <button
+                key={f.k}
+                type="button"
+                onClick={() => setPoStatusFilter(f.k)}
+                className={`min-h-[34px] px-1 rounded-xl text-[11.5px] font-bold cursor-pointer truncate ${
+                  poStatusFilter === f.k
+                    ? 'orvex-pri-grad text-[var(--onpri)] font-extrabold'
+                    : 'bg-[var(--surface-2)] text-[var(--mu)] border border-[var(--bd)]'
+                }`}
+              >
+                {f.l}
+              </button>
+            ))}
+          </div>
+        </div>
 
         {list.length === 0 ? (
-          <EmptyState text="لا توجد سجلات محفوظة." />
+          <EmptyState text={poSearch || poStatusFilter !== 'all' ? 'لا توجد سجلات مطابقة للبحث أو التصفية.' : 'لا توجد سجلات محفوظة.'} />
         ) : (
           <div className={listGroupCls}>
             {list.map((q) => {
+              const isVoid = q.status === 'void';
               const st = isOrder ? q.order_status || 'pending' : q.quote_status || 'open';
-              const converted = st === 'converted' || st === 'received';
-              const statusLabel = isOrder ? (st === 'received' ? 'تم التوريد' : 'قيد الانتظار') : st === 'converted' ? 'تم التحويل' : 'مفتوح';
+              const isInvoiced = isOrder && st === 'invoiced';
+              const isReceivedPendingInvoice = isOrder && st === 'received';
+              const converted = isOrder ? isInvoiced : st === 'converted';
+              const isExpiredQuote = !isOrder && !isVoid && !converted && Boolean(q.expires_at && q.expires_at < getLocalToday());
+              const statusLabel = isVoid
+                ? 'ملغى'
+                : isOrder
+                  ? isInvoiced
+                    ? 'تمت الفوترة'
+                    : isReceivedPendingInvoice
+                      ? 'مستلم — بانتظار الفاتورة'
+                      : 'قيد الانتظار'
+                  : st === 'converted'
+                    ? 'تم التحويل'
+                    : isExpiredQuote
+                      ? 'منتهي الصلاحية'
+                      : 'مفتوح';
               return (
-                <div key={q.id} className="px-3.5 py-3 flex items-center justify-between gap-2.5">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="font-bold text-[15.5px] text-[var(--tx)] truncate">{q.party_name || 'عام'}</span>
-                      <span className={`text-[12.5px] font-bold shrink-0 ${converted ? 'text-[var(--ok)]' : 'text-[var(--wa)]'}`}>
-                        · {statusLabel}
-                      </span>
+                <div key={q.id} className="px-3.5 py-3 space-y-2">
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-bold text-[15px] text-[var(--tx)] truncate">{q.party_name || 'عام'}</span>
+                        <span
+                          className={`text-[12px] font-bold shrink-0 ${
+                            isVoid || isExpiredQuote ? 'text-[var(--er)]' : converted ? 'text-[var(--ok)]' : isReceivedPendingInvoice ? 'text-[var(--brand)]' : 'text-[var(--wa)]'
+                          }`}
+                        >
+                          · {statusLabel}
+                        </span>
+                      </div>
+                      <div className="text-[12px] font-medium tabular-nums text-[var(--mu)] mt-0.5 truncate">
+                        {q.code} · {formatDateAr(q.date, ctx.lang)}
+                        {q.expires_at ? ` · ينتهي ${formatDateAr(q.expires_at, ctx.lang)}` : ''}
+                      </div>
                     </div>
-                    <div className="text-[12.5px] font-medium tabular-nums text-[var(--mu)] mt-0.5 truncate">
-                      {q.code} · {formatDateAr(q.date, ctx.lang)}
-                      {q.expires_at ? ` · ينتهي ${formatDateAr(q.expires_at, ctx.lang)}` : ''}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <div className="font-extrabold text-[14.5px] text-[var(--tx)] tabular-nums amt">
+                    <div className="font-extrabold text-[14.5px] text-[var(--tx)] tabular-nums amt shrink-0">
                       {formatMoney(q.total, q.currency || curr, ctx.lang)}
                     </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-[var(--bd)]/60">
                     <button
                       type="button"
                       aria-label={`طباعة ${q.code}`}
                       onClick={() => {
                         const p = q.party_id ? ctx.parties.find((x) => x.id === q.party_id) || null : null;
-                        printInvoiceHtml({ doc: q, settings: ctx.settings, party: p, lang: ctx.lang }).catch(() =>
+                        printInvoiceHtml({ doc: { ...q, lines_json: JSON.stringify(safeParseLines(q.lines_json)) }, settings: ctx.settings, party: p, lang: ctx.lang }).catch(() =>
                           ctx.notify('تعذر فتح الطباعة — اضغط مشاركة لتنزيل PDF', 'warn'),
                         );
                       }}
-                      className="w-9 h-9 rounded-[10px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--pri)] inline-flex items-center justify-center shrink-0 cursor-pointer active:scale-95"
+                      className="min-h-[34px] px-2.5 rounded-[10px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--pri)] inline-flex items-center gap-1 text-[11.5px] font-bold cursor-pointer active:scale-95"
                     >
-                      <Printer className="w-4 h-4" />
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>طباعة</span>
                     </button>
                     <button
                       type="button"
                       aria-label={`مشاركة ${q.code}`}
                       onClick={() => {
                         const p = q.party_id ? ctx.parties.find((x) => x.id === q.party_id) || null : null;
-                        openDocShare(q, p);
+                        openDocShare({ ...q, lines_json: JSON.stringify(safeParseLines(q.lines_json)) }, p);
                       }}
-                      className="w-9 h-9 rounded-[10px] bg-[var(--income-soft)] border border-[var(--ok)]/25 text-[var(--ok)] inline-flex items-center justify-center shrink-0 cursor-pointer active:scale-95"
+                      className="min-h-[34px] px-2.5 rounded-[10px] bg-[var(--income-soft)] border border-[var(--ok)]/25 text-[var(--ok)] inline-flex items-center gap-1 text-[11.5px] font-bold cursor-pointer active:scale-95"
                     >
-                      <Share2 className="w-4 h-4" />
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>مشاركة</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!isOrder) {
-                          ctx.go('ORV-013', { quoteId: q.id });
-                          return;
-                        }
-                        const parsed = JSON.parse(q.lines_json || '[]') as DraftLine[];
-                        setOrigDocId(q.id);
-                        setPartyId(q.party_id || '');
-                        setLines(parsed.map((x) => ({ ...x, discount: x.discount || 0, condition: 'good' })));
-                        ctx.go('ORV-037');
-                      }}
-                      className={`${converted ? btnSecondary : btnEmerald} min-h-[38px] px-2.5 py-1.5 text-[12px]`}
-                    >
-                      {converted ? 'تكرار' : 'تحويل'}
-                    </button>
+                    {!isVoid && isOrder && !isReceivedPendingInvoice && !isInvoiced && ctx.can('ORV-038', 'post') && (
+                      <button
+                        type="button"
+                        onClick={() => ctx.go('ORV-038', { orderId: q.id })}
+                        className={`${btnEmerald} min-h-[34px] px-2.5 text-[11.5px]`}
+                      >
+                        استلام
+                      </button>
+                    )}
+                    {!isVoid && (isOrder ? !isInvoiced && ctx.can('ORV-037', 'add') : ctx.can('ORV-013', 'add')) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!isOrder) {
+                            ctx.go('ORV-013', { quoteId: q.id });
+                            return;
+                          }
+                          const parsed = safeParseLines(q.lines_json);
+                          setEditingDraftId(null);
+                          setOrigDocId(q.id);
+                          setPartyId(q.party_id || '');
+                          setMemo(`فوترة طلب شراء ${q.code}`);
+                          setLines(parsed.map((x) => ({ ...x, discount: Number(x.discount || 0), condition: 'good' })));
+                          ctx.go('ORV-037');
+                        }}
+                        className={`${converted ? btnSecondary : isReceivedPendingInvoice ? btnPrimary : btnSecondary} min-h-[34px] px-2.5 text-[11.5px]`}
+                      >
+                        {isOrder ? (isReceivedPendingInvoice ? 'فوترة' : 'تحويل لفاتورة') : converted ? 'تكرار' : 'تحويل لفاتورة'}
+                      </button>
+                    )}
+                    {!isVoid && (isOrder ? !isReceivedPendingInvoice && !isInvoiced : !converted) && ctx.can('ORV-018', 'void') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPoVoidReason('');
+                          setPendingVoidPo({ id: q.id, code: q.code });
+                        }}
+                        className="min-h-[34px] px-2.5 rounded-[10px] bg-[var(--expense-soft)] border border-[var(--er)]/25 text-[var(--er)] inline-flex items-center gap-1 text-[11.5px] font-bold cursor-pointer ms-auto"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>إلغاء</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               );
             })}
           </div>
         )}
+
+        <ConfirmSheet
+          open={Boolean(pendingVoidPo)}
+          title={`${isOrder ? 'إلغاء طلب الشراء' : 'إلغاء عرض السعر'} (${pendingVoidPo?.code || ''})`}
+          message={
+            isOrder
+              ? 'سيتم توثيق إلغاء الطلب في سجل التدقيق ولن يمكن استلامه أو فوترته.'
+              : 'سيتم توثيق إلغاء عرض السعر في سجل التدقيق ولن يمكن تحويله إلى فاتورة.'
+          }
+          confirmLabel="تأكيد الإلغاء"
+          tone="danger"
+          busy={confirmBusy}
+          onCancel={() => setPendingVoidPo(null)}
+          onConfirm={async () => {
+            if (!pendingVoidPo) return;
+            if (!poVoidReason.trim()) {
+              ctx.notify(isOrder ? 'يرجى كتابة سبب إلغاء الطلب.' : 'يرجى كتابة سبب إلغاء عرض السعر.', 'warn');
+              return;
+            }
+            setConfirmBusy(true);
+            try {
+              await apiFetch(`/api/docs/${pendingVoidPo.id}/void`, {
+                method: 'POST',
+                body: JSON.stringify({ reason: poVoidReason.trim() }),
+              });
+              setPendingVoidPo(null);
+              setPoVoidReason('');
+              await ctx.refreshAll();
+              ctx.notify(isOrder ? 'تم إلغاء طلب الشراء وتوثيقه.' : 'تم إلغاء عرض السعر وتوثيقه.', 'ok');
+            } catch (err) {
+              ctx.notify(err instanceof Error ? err.message : isOrder ? 'تعذر إلغاء طلب الشراء' : 'تعذر إلغاء عرض السعر', 'err');
+            } finally {
+              setConfirmBusy(false);
+            }
+          }}
+        >
+          <input
+            value={poVoidReason}
+            onChange={(e) => setPoVoidReason(e.target.value)}
+            placeholder={isOrder ? 'سبب إلغاء الطلب (إلزامي)...' : 'سبب إلغاء عرض السعر (إلزامي)...'}
+            className={inputCls}
+          />
+        </ConfirmSheet>
 
         <BottomSheet
           open={quoteCreateOpen}
@@ -1997,85 +3214,156 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                 type="button"
                 disabled={submitting}
                 onClick={async () => {
-                  await submitDoc(targetKind);
-                  setQuoteCreateOpen(false);
+                  const ok = await submitDoc(targetKind);
+                  if (ok) {
+                    setPoItemSearch('');
+                    setQuoteCreateOpen(false);
+                  }
                 }}
                 className={btnPrimary}
               >
-                حفظ ({formatMoney(totals.total, currency, ctx.lang)})
+                {submitting ? 'جاري الحفظ...' : `حفظ (${formatMoney(totals.total, currency, ctx.lang)})`}
               </button>
             </>
           }
         >
           <div className="space-y-3">
-            <div>
-              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">{isOrder ? 'المورد' : 'العميل'}</label>
-              <select className={inputCls} value={partyId} onChange={(e) => setPartyId(e.target.value)}>
-                <option value="">اختر {isOrder ? 'المورد' : 'العميل'}...</option>
-                {(isOrder ? suppliers : customers).map((p) => (
-                  <option key={p.id} value={p.id}>{p.shop_name || p.name}</option>
-                ))}
-              </select>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 gap-2">
               <div>
-                <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">بحث وإضافة صنف</label>
-                <input
-                  type="text"
-                  placeholder="ابحث بالاسم أو الباركود..."
-                  onChange={(e) => {
-                    const q = e.target.value.trim().toLowerCase();
-                    if (!q) return;
-                    const found = ctx.items.find(
-                      (it) => (it.name || '').toLowerCase().includes(q) || (it.barcode || '').toLowerCase().includes(q)
-                    );
-                    if (found) {
-                      addItemToLines(found.id, isOrder);
-                      e.target.value = '';
-                    }
-                  }}
-                  className={`${inputCls} mb-1.5`}
-                />
-                <select value="" onChange={(e) => e.target.value && addItemToLines(e.target.value, isOrder)} className={inputCls}>
-                  <option value="">+ اختر صنفاً من القائمة</option>
-                  {ctx.items.map((it) => (
-                    <option key={it.id} value={it.id}>{it.name}</option>
+                <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">{isOrder ? 'المورد' : 'العميل'}</label>
+                <select className={inputCls} value={partyId} onChange={(e) => setPartyId(e.target.value)}>
+                  <option value="">اختر {isOrder ? 'المورد' : 'العميل'}...</option>
+                  {(isOrder ? suppliers : customers).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.shop_name || p.name}{p.active === 0 ? ' — معطل' : ''}
+                    </option>
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">تاريخ الانتهاء</label>
-                <input
-                  type="date"
-                  aria-label="تاريخ الصلاحية"
-                  className={`${inputCls} font-mono-num`}
-                  value={quoteExpiresAt}
-                  onChange={(e) => setQuoteExpiresAt(e.target.value)}
-                />
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">تاريخ الطلب</label>
+                  <input
+                    type="date"
+                    className={`${inputCls} font-mono-num`}
+                    value={docDate}
+                    disabled={ctx.user.roleKey !== 'owner' && !ctx.can(isOrder ? 'ORV-041' : 'ORV-019', 'edit')}
+                    onChange={(e) => setDocDate(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">تاريخ الانتهاء</label>
+                  <input
+                    type="date"
+                    aria-label="تاريخ الصلاحية"
+                    className={`${inputCls} font-mono-num`}
+                    value={quoteExpiresAt}
+                    onChange={(e) => setQuoteExpiresAt(e.target.value)}
+                  />
+                </div>
               </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-[11px] font-semibold text-[var(--text-muted)]">إضافة صنف</label>
+              <input
+                type="text"
+                value={poItemSearch}
+                onChange={(e) => setPoItemSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && poMatches.length > 0) {
+                    e.preventDefault();
+                    addItemToLines(poMatches[0].id, isOrder);
+                    setPoItemSearch('');
+                  }
+                }}
+                placeholder="ابحث بالاسم أو الباركود ثم اضغط لإضافة الصنف..."
+                className={inputCls}
+              />
+              {poMatches.length > 0 && (
+                <div className="rounded-[var(--r-sm)] border border-[var(--bd)] bg-[var(--card)] divide-y divide-[var(--bd)] max-h-[160px] overflow-y-auto">
+                  {poMatches.map((it) => (
+                    <button
+                      key={it.id}
+                      type="button"
+                      onClick={() => {
+                        addItemToLines(it.id, isOrder);
+                        setPoItemSearch('');
+                      }}
+                      className="w-full px-3 py-2 text-start flex items-center justify-between gap-2 hover:bg-[var(--primary-soft)] cursor-pointer text-xs"
+                    >
+                      <span className="font-bold text-[var(--tx)] truncate">{it.name}</span>
+                      <span className="font-mono-num text-[var(--brand)] shrink-0">
+                        {formatMoney(isOrder ? it.cost : it.price, curr, ctx.lang)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <select value="" onChange={(e) => e.target.value && addItemToLines(e.target.value, isOrder)} className={inputCls}>
+                <option value="">+ اختر صنفاً من القائمة</option>
+                {ctx.items.filter((it) => it.active !== 0).map((it) => (
+                  <option key={it.id} value={it.id}>{it.name}</option>
+                ))}
+              </select>
             </div>
 
             {lines.length > 0 && (
               <div className="space-y-2">
                 {lines.map((l, idx) => (
-                  <div key={`${l.itemId}-${idx}`} className="p-2.5 rounded-[var(--r-sm)] border border-[var(--bd)] bg-[var(--surface-2)]/60 flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
+                  <div key={`${l.itemId}-${idx}`} className="p-2.5 rounded-[var(--r-sm)] border border-[var(--bd)] bg-[var(--surface-2)]/60 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
                       <div className="text-xs font-bold text-[var(--tx)] truncate">{ctx.items.find((i) => i.id === l.itemId)?.name || l.name}</div>
-                      <div className="text-[11px] text-[var(--mu)] font-mono-num">{formatMoney(l.price, curr, ctx.lang)}</div>
+                      <button
+                        type="button"
+                        aria-label="حذف الصنف"
+                        onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                        className="w-7 h-7 rounded-[var(--r-xs)] text-[var(--er)] inline-flex items-center justify-center cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button type="button" onClick={() => stepLineQty(idx, -1)} className="w-8 h-8 rounded-[var(--r-xs)] bg-[var(--card)] border border-[var(--bd)] inline-flex items-center justify-center cursor-pointer">
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
-                      <span className="w-8 text-center text-xs font-bold tabular-nums">{l.qty}</span>
-                      <button type="button" onClick={() => stepLineQty(idx, 1)} className="w-8 h-8 rounded-[var(--r-xs)] bg-[var(--card)] border border-[var(--bd)] inline-flex items-center justify-center cursor-pointer">
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10.5px] text-[var(--mu)] mb-0.5">الكمية</label>
+                        <div className="flex items-center gap-1">
+                          <button type="button" onClick={() => stepLineQty(idx, -1)} className="w-8 h-9 rounded-[var(--r-xs)] bg-[var(--card)] border border-[var(--bd)] inline-flex items-center justify-center cursor-pointer">
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <input
+                            type="number"
+                            min={0.01}
+                            step="any"
+                            className={`${inputCls} min-h-[36px] text-center font-mono-num px-1 text-xs`}
+                            value={l.qty}
+                            onChange={(e) => setLines((prev) => prev.map((r, i) => (i === idx ? { ...r, qty: Number(e.target.value) } : r)))}
+                          />
+                          <button type="button" onClick={() => stepLineQty(idx, 1)} className="w-8 h-9 rounded-[var(--r-xs)] bg-[var(--card)] border border-[var(--bd)] inline-flex items-center justify-center cursor-pointer">
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] text-[var(--mu)] mb-0.5">{isOrder ? 'التكلفة التقديرية' : 'السعر'}</label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          className={`${inputCls} min-h-[36px] text-center font-mono-num px-1.5 text-xs`}
+                          value={l.price}
+                          onChange={(e) => setLines((prev) => prev.map((r, i) => (i === idx ? { ...r, price: Number(e.target.value) } : r)))}
+                        />
+                      </div>
                     </div>
                   </div>
                 ))}
               </div>
             )}
+
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">ملاحظات</label>
+              <input className={inputCls} value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="ملاحظات اختيارية للطلب..." />
+            </div>
           </div>
         </BottomSheet>
       </div>
@@ -2152,15 +3440,23 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
     const typeTitle = isPurRetScreen ? 'مرتجع المشتريات' : 'مرتجع المبيعات';
     const typeReturns = isPurRetScreen ? purReturns : saleReturns;
     const typeRetTotal = isPurRetScreen ? purRetTotal : saleRetTotal;
+    const activeWarehouses = ctx.warehouses.filter((w) => w.kind !== 'damaged');
 
     const filteredReturns = typeReturns
       .filter((d) => {
+        if (retPayFilter === 'void' && d.status !== 'void') return false;
+        if (retPayFilter !== 'all' && retPayFilter !== 'void') {
+          if (d.status === 'void') return false;
+          if (retPayFilter === 'bank' && d.pay_method !== 'bank' && d.pay_method !== 'card') return false;
+          if (retPayFilter !== 'bank' && d.pay_method !== retPayFilter) return false;
+        }
         const q = retSearch.trim().toLowerCase();
         if (!q) return true;
         return (
           d.code.toLowerCase().includes(q) ||
           (d.party_name || '').toLowerCase().includes(q) ||
-          (d.memo || '').toLowerCase().includes(q)
+          (d.memo || '').toLowerCase().includes(q) ||
+          (d.reason || '').toLowerCase().includes(q)
         );
       })
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
@@ -2171,8 +3467,11 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
 
     const openReturnCreator = () => {
       setOrigDocId('');
+      setPartyId('');
       setLines([]);
       setReturnReason('');
+      setRetWarehouseId('');
+      setDocDate(getLocalToday());
       setPayMethod('cash');
       setReturnCreateOpen(true);
     };
@@ -2180,13 +3479,13 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
     return (
       <div className="flex-1 min-h-0 flex flex-col gap-2.5" data-testid="returns-module-view">
         {/* Top Fixed Header: Type Title, Single-Line Count & Total, and Type Search */}
-        <div className="shrink-0 space-y-2.5">
+        <div className="shrink-0 space-y-2">
           <div className="px-0.5">
             <h1 className="text-[18px] font-extrabold text-[var(--tx)] leading-tight truncate">
               {typeTitle}
             </h1>
             <p className="text-[13px] font-semibold text-[var(--mu)] tabular-nums amt mt-0.5 truncate">
-              {typeReturns.length} مرتجع · {formatMoney(typeRetTotal, curr, ctx.lang)}
+              {typeReturns.filter((d) => d.status === 'posted').length} مرتجع مرحّل · {formatMoney(typeRetTotal, curr, ctx.lang)}
             </p>
           </div>
 
@@ -2209,6 +3508,29 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
               </button>
             )}
           </div>
+
+          <div className="grid grid-cols-5 gap-1">
+            {[
+              { k: 'all' as const, l: 'الكل' },
+              { k: 'cash' as const, l: 'نقدي' },
+              { k: 'bank' as const, l: 'بنكي' },
+              { k: 'credit' as const, l: 'آجل' },
+              { k: 'void' as const, l: 'ملغى' },
+            ].map((f) => (
+              <button
+                key={f.k}
+                type="button"
+                onClick={() => setRetPayFilter(f.k)}
+                className={`min-h-[34px] px-1 rounded-xl text-[11.5px] font-bold cursor-pointer truncate ${
+                  retPayFilter === f.k
+                    ? 'orvex-pri-grad text-[var(--onpri)] font-extrabold'
+                    : 'bg-[var(--card)] text-[var(--mu)] border border-[var(--bd)]'
+                }`}
+              >
+                {f.l}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Independent Scrollable Returns List */}
@@ -2216,67 +3538,75 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
           {filteredReturns.length === 0 ? (
             <EmptyState
               text={
-                isPurRetScreen
-                  ? 'لا توجد مرتجعات مشتريات مسجلة بعد.'
-                  : 'لا توجد مرتجعات مبيعات مسجلة بعد.'
+                retSearch || retPayFilter !== 'all'
+                  ? 'لا توجد مرتجعات مطابقة للبحث أو التصفية.'
+                  : isPurRetScreen
+                    ? 'لا توجد مرتجعات مشتريات مسجلة بعد.'
+                    : 'لا توجد مرتجعات مبيعات مسجلة بعد.'
               }
             />
           ) : (
             <div className={listGroupCls}>
-              {filteredReturns.map((d) => (
-                <div
-                  key={d.id}
-                  onClick={() => ctx.go('ORV-016', { docId: d.id })}
-                  className="px-3.5 py-3 flex items-center justify-between gap-2.5 cursor-pointer hover:bg-[var(--surface-2)]/35 active:bg-[var(--surface-2)]/70 transition-colors"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="font-bold text-[15px] text-[var(--tx)] leading-snug truncate">
-                      {d.party_name || (isPurRetScreen ? 'مورد نقدي' : 'بدون عميل')}
+              {filteredReturns.map((d) => {
+                const isVoid = d.status === 'void';
+                return (
+                  <div
+                    key={d.id}
+                    onClick={() => ctx.go('ORV-016', { docId: d.id })}
+                    className="px-3.5 py-3 flex items-center justify-between gap-2.5 cursor-pointer hover:bg-[var(--surface-2)]/35 active:bg-[var(--surface-2)]/70 transition-colors"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-bold text-[15px] text-[var(--tx)] leading-snug truncate">
+                          {d.party_name || (isPurRetScreen ? 'مورد نقدي' : 'بدون عميل')}
+                        </span>
+                        {isVoid && <span className="text-[11px] font-bold text-[var(--er)] shrink-0">· ملغى</span>}
+                      </div>
+                      <div className="text-[12.5px] font-medium text-[var(--mu)] tabular-nums mt-0.5 truncate">
+                        {d.code} · {formatDateAr(d.date, ctx.lang)}
+                        {d.reason || d.memo ? ` · ${d.reason || d.memo}` : ''}
+                      </div>
                     </div>
-                    <div className="text-[12.5px] font-medium text-[var(--mu)] tabular-nums mt-0.5 truncate">
-                      {d.code} · {formatDateAr(d.date, ctx.lang)}
-                      {d.memo ? ` · ${d.memo}` : ''}
-                    </div>
-                  </div>
 
-                  <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
-                    <div className="text-end">
-                      <div className="font-extrabold text-[15px] text-[var(--tx)] tabular-nums amt leading-tight">
-                        {formatMoney(d.total, d.currency || curr, ctx.lang)}
+                    <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                      <div className="text-end">
+                        <div className={`font-extrabold text-[15px] tabular-nums amt leading-tight ${isVoid ? 'text-[var(--mu)] line-through' : 'text-[var(--tx)]'}`}>
+                          {formatMoney(d.total, d.currency || curr, ctx.lang)}
+                        </div>
+                        <div className="text-[11.5px] font-semibold text-[var(--mu)] mt-0.5">
+                          {d.pay_method === 'credit' ? 'خصم آجل' : d.pay_method === 'bank' ? 'رد بنكي' : 'رد نقدي'}
+                        </div>
                       </div>
-                      <div className="text-[11.5px] font-semibold text-[var(--mu)] mt-0.5">
-                        {d.pay_method === 'credit' ? 'خصم آجل' : d.pay_method === 'bank' ? 'رد بنكي' : 'رد نقدي'}
-                      </div>
+                      <button
+                        type="button"
+                        aria-label={`طباعة ${d.code}`}
+                        onClick={() => {
+                          const docLines = safeParseLines(d.lines_json);
+                          const p = d.party_id ? ctx.parties.find((x) => x.id === d.party_id) || null : null;
+                          printInvoiceHtml({ doc: { ...d, lines_json: JSON.stringify(docLines) }, settings: ctx.settings, party: p, lang: ctx.lang }).catch(() =>
+                            exportInvoicePDF({ doc: { ...d, lines_json: JSON.stringify(docLines) }, settings: ctx.settings, party: p, lang: ctx.lang }),
+                          );
+                        }}
+                        className="w-9 h-9 rounded-xl bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--pri)] hover:bg-[var(--primary-soft)] active:scale-95 inline-flex items-center justify-center shrink-0 cursor-pointer transition-all"
+                      >
+                        <Printer className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`مشاركة ${d.code}`}
+                        onClick={() => {
+                          const docLines = safeParseLines(d.lines_json);
+                          const p = d.party_id ? ctx.parties.find((x) => x.id === d.party_id) || null : null;
+                          openDocShare({ ...d, lines_json: JSON.stringify(docLines) }, p);
+                        }}
+                        className="w-9 h-9 rounded-xl bg-[var(--income-soft)] border border-[var(--ok)]/25 text-[var(--ok)] active:scale-95 inline-flex items-center justify-center shrink-0 cursor-pointer transition-all"
+                      >
+                        <Share2 className="w-4 h-4" />
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      aria-label={`طباعة ${d.code}`}
-                      onClick={() => {
-                        const docLines = JSON.parse(d.lines_json || '[]') as DraftLine[];
-                        const p = d.party_id ? ctx.parties.find((x) => x.id === d.party_id) || null : null;
-                        printInvoiceHtml({ doc: { ...d, lines_json: JSON.stringify(docLines) }, settings: ctx.settings, party: p, lang: ctx.lang }).catch(() =>
-                          exportInvoicePDF({ doc: { ...d, lines_json: JSON.stringify(docLines) }, settings: ctx.settings, party: p, lang: ctx.lang }),
-                        );
-                      }}
-                      className="w-9 h-9 rounded-xl bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--pri)] hover:bg-[var(--primary-soft)] active:scale-95 inline-flex items-center justify-center shrink-0 cursor-pointer transition-all"
-                    >
-                      <Printer className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`مشاركة ${d.code}`}
-                      onClick={() => {
-                        const docLines = JSON.parse(d.lines_json || '[]') as DraftLine[];
-                        const p = d.party_id ? ctx.parties.find((x) => x.id === d.party_id) || null : null;
-                        openDocShare({ ...d, lines_json: JSON.stringify(docLines) }, p);
-                      }}
-                      className="w-9 h-9 rounded-xl bg-[var(--income-soft)] border border-[var(--ok)]/25 text-[var(--ok)] active:scale-95 inline-flex items-center justify-center shrink-0 cursor-pointer transition-all"
-                    >
-                      <Share2 className="w-4 h-4" />
-                    </button>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -2311,10 +3641,13 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
               <button
                 type="button"
                 disabled={submitting}
-                onClick={() => submitDoc(pageReturnKind)}
+                onClick={async () => {
+                  const ok = await submitDoc(pageReturnKind);
+                  if (ok) setReturnCreateOpen(false);
+                }}
                 className={`${btnPrimary} flex-1`}
               >
-                اعتماد المرتجع ({formatMoney(totals.total, curr, ctx.lang)})
+                {submitting ? 'جاري الاعتماد...' : `اعتماد المرتجع (${formatMoney(totals.total, curr, ctx.lang)})`}
               </button>
             </div>
           }
@@ -2331,10 +3664,16 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                   const found = eligDocs.find((x) => x.id === e.target.value);
                   setOrigDocId(e.target.value);
                   if (found) {
+                    const computed = computeReturnLinesFromOrig(found);
                     setPartyId(found.party_id || '');
-                    const parsed = JSON.parse(found.lines_json || '[]') as DraftLine[];
-                    setLines(parsed.map((l) => ({ ...l, discount: l.discount || 0, condition: 'good' })));
+                    setRetWarehouseId(found.warehouse_id || '');
+                    setLines(computed);
+                    if (computed.length === 0) {
+                      ctx.notify('تم إرجاع كامل كميات هذه الفاتورة مسبقاً.', 'warn');
+                    }
                   } else {
+                    setPartyId('');
+                    setRetWarehouseId('');
                     setLines([]);
                   }
                 }}
@@ -2350,6 +3689,16 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
 
             <div className="grid grid-cols-2 gap-2">
               <div>
+                <label className="block text-[11.5px] font-semibold text-[var(--mu)] mb-1">تاريخ المرتجع</label>
+                <input
+                  type="date"
+                  className={`${inputCls} font-mono-num`}
+                  disabled={ctx.user.roleKey !== 'owner' && !ctx.can(typeScreenCode, 'edit')}
+                  value={docDate}
+                  onChange={(e) => setDocDate(e.target.value)}
+                />
+              </div>
+              <div>
                 <label className="block text-[11.5px] font-semibold text-[var(--mu)] mb-1">تسوية المبلغ</label>
                 <select className={inputCls} value={payMethod} onChange={(e) => setPayMethod(e.target.value as typeof payMethod)}>
                   <option value="cash">رد نقدي</option>
@@ -2357,19 +3706,56 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                   <option value="credit">خصم آجل</option>
                 </select>
               </div>
+            </div>
+
+            <div className={`grid gap-2 ${isPurRetScreen && activeWarehouses.length > 0 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+              {isPurRetScreen && activeWarehouses.length > 0 && (
+                <div>
+                  <label className="block text-[11.5px] font-semibold text-[var(--mu)] mb-1">المستودع المرتجع منه</label>
+                  <select className={inputCls} value={retWarehouseId} onChange={(e) => setRetWarehouseId(e.target.value)}>
+                    <option value="">افتراضي الفاتورة</option>
+                    {activeWarehouses.map((w) => (
+                      <option key={w.id} value={w.id}>{w.name}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div>
                 <label className="block text-[11.5px] font-semibold text-[var(--mu)] mb-1">سبب المرتجع</label>
                 <input className={inputCls} value={returnReason} onChange={(e) => setReturnReason(e.target.value)} placeholder="تلف / غير مطابق" />
               </div>
             </div>
 
-            {lines.length > 0 && (
+            {origDocId && lines.length === 0 && (
+              <div className="px-3 py-2.5 rounded-[var(--r-sm)] bg-[var(--warning-soft)] border border-[var(--wa)]/30 text-xs font-bold text-[var(--wa)]">
+                لا توجد كميات متبقية قابلة للإرجاع من هذه الفاتورة.
+              </div>
+            )}
+
+            {lines.length > 0 && (() => {
+              const origDocObj = origDocId ? eligDocs.find((d) => d.id === origDocId) : undefined;
+              const maxQtyByItem = new Map<string, number>();
+              if (origDocObj) {
+                for (const cl of computeReturnLinesFromOrig(origDocObj)) {
+                  maxQtyByItem.set(cl.itemId, (maxQtyByItem.get(cl.itemId) || 0) + Number(cl.qty || 0));
+                }
+              }
+              return (
               <div className="space-y-2">
-                {lines.map((l, idx) => (
+                {lines.map((l, idx) => {
+                  const maxQty = maxQtyByItem.get(l.itemId);
+                  return (
                   <div key={idx} className="p-2.5 rounded-xl border border-[var(--bd)] bg-[var(--surface-2)]/50 space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="font-semibold text-xs text-[var(--tx)] truncate">
-                        {ctx.items.find((i) => i.id === l.itemId)?.name || l.name || l.itemId}
+                      <div className="min-w-0">
+                        <div className="font-semibold text-xs text-[var(--tx)] truncate">
+                          {ctx.items.find((i) => i.id === l.itemId)?.name || l.name || l.itemId}
+                        </div>
+                        {maxQty !== undefined && (
+                          <div className="text-[10.5px] text-[var(--mu)] tabular-nums">
+                            الحد الأقصى للإرجاع: {formatNum(maxQty)}
+                          </div>
+                        )}
                       </div>
                       <button
                         type="button"
@@ -2389,11 +3775,28 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                           </button>
                           <input
                             type="number"
+                            min={0.01}
+                            max={maxQty}
+                            step="any"
                             className={`${inputCls} min-h-[40px] text-center font-mono-num px-1`}
                             value={l.qty}
-                            onChange={(e) => setLines((prev) => prev.map((r, i) => (i === idx ? { ...r, qty: Number(e.target.value) } : r)))}
+                            onChange={(e) => {
+                              const raw = Number(e.target.value);
+                              const nextQty = Number.isFinite(raw) ? (maxQty !== undefined ? Math.min(raw, maxQty) : raw) : 0;
+                              setLines((prev) => prev.map((r, i) => (i === idx ? { ...r, qty: nextQty } : r)));
+                            }}
                           />
-                          <button type="button" onClick={() => stepLineQty(idx, 1)} className="w-9 h-10 rounded-lg bg-[var(--card)] border border-[var(--bd)] inline-flex items-center justify-center cursor-pointer">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (maxQty !== undefined && l.qty + 1 > maxQty + 0.0001) {
+                                ctx.notify(`الحد الأقصى القابل للإرجاع هو ${formatNum(maxQty)}.`, 'warn');
+                                return;
+                              }
+                              stepLineQty(idx, 1);
+                            }}
+                            className="w-9 h-10 rounded-lg bg-[var(--card)] border border-[var(--bd)] inline-flex items-center justify-center cursor-pointer"
+                          >
                             <Plus className="w-3.5 h-3.5" />
                           </button>
                         </div>
@@ -2417,9 +3820,11 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
                       )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
-            )}
+              );
+            })()}
           </div>
         </BottomSheet>
       </div>
@@ -2428,33 +3833,168 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
 
   // ==================== ORV-040 WEIGHTED AVERAGE COST ====================
   if (sc === 'ORV-040') {
+    const canViewCostUI =
+      ctx.user.roleKey === 'owner' ||
+      ctx.can('ORV-036', 'view') ||
+      ctx.can('ORV-037', 'add') ||
+      ctx.can('ORV-046', 'view') ||
+      ctx.can('ORV-087', 'view') ||
+      ctx.can('ORV-093', 'view') ||
+      ctx.can('ORV-098', 'view');
+
     const stockItems = ctx.items.filter((i) => !i.is_service);
-    const totalVal = stockItems.reduce((s, i) => s + Number(i.stockValue || 0), 0);
+    const aq = avgCostSearch.trim().toLowerCase();
+    const filteredItems = stockItems
+      .filter((it) => {
+        if (avgCostCatFilter !== 'all' && it.category_id !== avgCostCatFilter) return false;
+        if (avgCostStockFilter === 'in_stock' && Number(it.stockQty || 0) <= 0) return false;
+        if (avgCostStockFilter === 'zero_cost' && Number(it.cost || 0) > 0) return false;
+        if (!aq) return true;
+        return (
+          (it.name || '').toLowerCase().includes(aq) ||
+          (it.sku || '').toLowerCase().includes(aq) ||
+          (it.barcode || '').toLowerCase().includes(aq)
+        );
+      })
+      .sort((a, b) => {
+        if (avgCostSort === 'cost_desc') return Number(b.cost || 0) - Number(a.cost || 0);
+        if (avgCostSort === 'qty_desc') return Number(b.stockQty || 0) - Number(a.stockQty || 0);
+        if (avgCostSort === 'name') return (a.name || '').localeCompare(b.name || '', 'ar');
+        return Number(b.stockValue || 0) - Number(a.stockValue || 0);
+      });
+
+    const totalVal = filteredItems.reduce((s, i) => s + Number(i.stockValue || 0), 0);
+    const totalUnits = filteredItems.reduce((s, i) => s + Number(i.stockQty || 0), 0);
+    const zeroCostCount = stockItems.filter((i) => Number(i.cost || 0) <= 0).length;
+
     return (
       <div className="space-y-3">
         <ScreenHeader
           code="ORV-040"
           lang={ctx.lang}
-          subtitle={`${stockItems.length} صنف مخزني · إجمالي التقييم ${formatMoney(totalVal, curr, ctx.lang)}`}
+          subtitle={`${stockItems.length} صنف مخزني · ${canViewCostUI ? `إجمالي التقييم ${formatMoney(totalVal, curr, ctx.lang)}` : 'التكلفة محجوبة حسب الصلاحية'}`}
         />
         <SectionTabs tabs={purchasesTabs} activeId="ORV-040" onSelect={(id) => ctx.go(id)} />
 
-        <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
-          {stockItems.map((it) => (
-            <div key={it.id} className="px-3.5 py-3 flex items-center justify-between gap-2.5">
-              <div className="min-w-0">
-                <div className="font-bold text-[14.5px] text-[var(--text)] truncate">{it.name}</div>
-                <div className="text-[12.5px] font-medium font-mono-num text-[var(--text-muted)] mt-0.5">
-                  الرصيد: {formatNum(it.stockQty)} · التكلفة: {formatMoney(it.cost, curr, ctx.lang)}
+        {!canViewCostUI && (
+          <div className="px-3 py-2.5 rounded-[var(--r-tile)] bg-[var(--warning-soft)] border border-[var(--wa)]/30 text-[12px] font-bold text-[var(--wa)]">
+            بيانات التكلفة وقيمة المخزون مخفية حسب صلاحيات حسابك.
+          </div>
+        )}
+
+        <div className="grid grid-cols-3 gap-2">
+          <div className={`${cardCls} p-2.5 text-center`}>
+            <div className="text-[11px] font-semibold text-[var(--mu)]">إجمالي الوحدات</div>
+            <div className="text-[15px] font-extrabold font-mono-num text-[var(--tx)] mt-0.5">{formatNum(totalUnits)}</div>
+          </div>
+          <div className={`${cardCls} p-2.5 text-center`}>
+            <div className="text-[11px] font-semibold text-[var(--mu)]">قيمة المخزون</div>
+            <div className="text-[14px] font-extrabold font-mono-num text-[var(--brand)] mt-0.5 truncate">
+              {canViewCostUI ? formatMoney(totalVal, curr, ctx.lang) : '—'}
+            </div>
+          </div>
+          <div className={`${cardCls} p-2.5 text-center`}>
+            <div className="text-[11px] font-semibold text-[var(--mu)]">بدون تكلفة</div>
+            <div className={`text-[15px] font-extrabold font-mono-num mt-0.5 ${zeroCostCount > 0 ? 'text-[var(--wa)]' : 'text-[var(--ok)]'}`}>
+              {canViewCostUI ? zeroCostCount : '—'}
+            </div>
+          </div>
+        </div>
+
+        <div className={`${cardCls} p-2.5 space-y-2`}>
+          <div className="relative">
+            <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+            <input
+              value={avgCostSearch}
+              onChange={(e) => setAvgCostSearch(e.target.value)}
+              placeholder="بحث باسم الصنف أو الباركود..."
+              className={`${inputCls} min-h-[38px] py-1.5 ps-9 pe-9 text-[12.5px]`}
+            />
+            {avgCostSearch && (
+              <button
+                type="button"
+                aria-label="مسح البحث"
+                onClick={() => setAvgCostSearch('')}
+                className="w-8 h-8 inline-flex items-center justify-center text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <select
+              aria-label="التصنيف"
+              value={avgCostCatFilter}
+              onChange={(e) => setAvgCostCatFilter(e.target.value)}
+              className={`${inputCls} min-h-[36px] text-[12px]`}
+            >
+              <option value="all">كل التصنيفات</option>
+              {ctx.categories.map((c) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+            </select>
+            <select
+              aria-label="ترتيب الأصناف"
+              value={avgCostSort}
+              onChange={(e) => setAvgCostSort(e.target.value as typeof avgCostSort)}
+              className={`${inputCls} min-h-[36px] text-[12px]`}
+            >
+              <option value="value_desc">الأعلى قيمة</option>
+              <option value="cost_desc">الأعلى تكلفة</option>
+              <option value="qty_desc">الأكثر رصيداً</option>
+              <option value="name">حسب الاسم</option>
+            </select>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {[
+              { k: 'all' as const, l: 'الكل' },
+              { k: 'in_stock' as const, l: 'برصيد متاح' },
+              { k: 'zero_cost' as const, l: 'بدون تكلفة' },
+            ].map((f) => (
+              <button
+                key={f.k}
+                type="button"
+                onClick={() => setAvgCostStockFilter(f.k)}
+                className={`min-h-[32px] px-1 rounded-xl text-[11.5px] font-bold cursor-pointer truncate ${
+                  avgCostStockFilter === f.k
+                    ? 'orvex-pri-grad text-[var(--onpri)] font-extrabold'
+                    : 'bg-[var(--surface-2)] text-[var(--mu)] border border-[var(--bd)]'
+                }`}
+              >
+                {f.l}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {filteredItems.length === 0 ? (
+          <EmptyState text="لا توجد أصناف مطابقة للبحث أو التصفية." />
+        ) : (
+          <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
+            {filteredItems.map((it) => (
+              <div
+                key={it.id}
+                onClick={() => {
+                  if (ctx.can('ORV-044', 'view')) ctx.go('ORV-044', { itemId: it.id });
+                }}
+                className={`px-3.5 py-3 flex items-center justify-between gap-2.5 ${ctx.can('ORV-044', 'view') ? 'cursor-pointer active:bg-[var(--surface-2)]/60' : ''}`}
+              >
+                <div className="min-w-0">
+                  <div className="font-bold text-[14.5px] text-[var(--text)] truncate">{it.name}</div>
+                  <div className="text-[12.5px] font-medium font-mono-num text-[var(--text-muted)] mt-0.5">
+                    الرصيد: {formatNum(it.stockQty)} · التكلفة: {canViewCostUI ? formatMoney(it.cost, curr, ctx.lang) : '—'}
+                  </div>
+                </div>
+                <div className="text-end shrink-0">
+                  <div className="text-[12px] font-semibold text-[var(--text-muted)]">القيمة</div>
+                  <div className="font-mono-num font-extrabold text-[14.5px] text-[var(--brand)]">
+                    {canViewCostUI ? formatMoney(it.stockValue, curr, ctx.lang) : '—'}
+                  </div>
                 </div>
               </div>
-              <div className="text-end shrink-0">
-                <div className="text-[12px] font-semibold text-[var(--text-muted)]">القيمة</div>
-                <div className="font-mono-num font-extrabold text-[14.5px] text-[var(--brand)]">{formatMoney(it.stockValue, curr, ctx.lang)}</div>
-              </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
     );
   }

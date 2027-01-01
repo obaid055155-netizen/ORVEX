@@ -170,7 +170,7 @@ export const MODULE_NAV_CONFIGS: Record<ModuleGroupId, ModuleNavConfig> = {
           { code: 'ORV-037', labelAr: 'فاتورة شراء جديدة', labelEn: 'New Purchase Bill', descAr: 'شراء نقدي أو تحويل أو آجل', icon: FilePlus2, tone: 'gold', requireAdd: true },
           { code: 'ORV-036', labelAr: 'فواتير الشراء', labelEn: 'Purchase Bills', descAr: 'سجل فواتير الموردين والتاريخ', icon: ShoppingBag, tone: 'emerald' },
           { code: 'ORV-041', labelAr: 'طلبات الشراء', labelEn: 'Purchase Orders', descAr: 'متابعة الطلب حتى التحويل لفاتورة', icon: ClipboardList, tone: 'teal' },
-          { code: 'ORV-038', labelAr: 'استلام البضاعة', labelEn: 'Receive Goods', descAr: 'تحميل بضاعة العهدة للمندوب', icon: Package, tone: 'emerald' },
+          { code: 'ORV-038', labelAr: 'استلام البضاعة', labelEn: 'Receive Goods', descAr: 'استلام بضاعة المشتريات للمستودع', icon: Package, tone: 'emerald' },
         ],
       },
       {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -15,9 +15,11 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
+  Copy,
   Download,
   ExternalLink,
   Eye,
+  EyeOff,
   Fingerprint,
   FlaskConical,
   Globe,
@@ -182,7 +184,9 @@ interface CompanyActivityEntry {
   subtitle: string;
   actor: string;
   rawDate: string;
+  sortTs: number;
   dateStr: string;
+  docStatus?: string;
   branchId?: string | null;
   amount?: number;
   currency?: string;
@@ -208,6 +212,8 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [actAdvOpen, setActAdvOpen] = useState(false);
   const [selectedActivity, setSelectedActivity] = useState<CompanyActivityEntry | null>(null);
   const [auditActionFilter, setAuditActionFilter] = useState<string>('all');
+  const [auditEntityFilter, setAuditEntityFilter] = useState<string>('all');
+  const [auditLimit, setAuditLimit] = useState(80);
   const [selectedAudit, setSelectedAudit] = useState<NonNullable<NonNullable<AppCtx['ops']>['audit']>[number] | null>(null);
 
   // HR & Users & Matrix (ORV-079..086)
@@ -242,7 +248,13 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [uIsRep, setUIsRep] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState('');
+  const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [userBranchFilter, setUserBranchFilter] = useState('');
+  const [userBusyId, setUserBusyId] = useState<string | null>(null);
   const [advancedUserOpen, setAdvancedUserOpen] = useState(false);
+  const [addUserError, setAddUserError] = useState('');
+  const [addUserBusy, setAddUserBusy] = useState(false);
+  const [addUserShowPass, setAddUserShowPass] = useState(false);
   const [editingUserInfo, setEditingUserInfo] = useState<NonNullable<AppCtx['ops']>['users'][number] | null>(null);
   const [editUName, setEditUName] = useState('');
   const [editUEmail, setEditUEmail] = useState('');
@@ -251,9 +263,18 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [editUEmpId, setEditUEmpId] = useState('');
   const [editUWhIds, setEditUWhIds] = useState<string[]>([]);
   const [userInfoSaving, setUserInfoSaving] = useState(false);
+  const [editUserError, setEditUserError] = useState('');
+  const [editUserShowPass, setEditUserShowPass] = useState(false);
 
   const [selectedRoleId, setSelectedRoleId] = useState('');
   const [matrixPerms, setMatrixPerms] = useState<PermissionMap>({});
+  const [matrixSearch, setMatrixSearch] = useState('');
+  const [matrixSaving, setMatrixSaving] = useState(false);
+  const [matrixDirty, setMatrixDirty] = useState(false);
+  const [matrixSavedSnapshot, setMatrixSavedSnapshot] = useState('{}');
+  const lastMatrixRoleRef = useRef<string>('');
+  const matrixDirtyRef = useRef(false);
+  matrixDirtyRef.current = matrixDirty;
   const [editingPermUser, setEditingPermUser] = useState<NonNullable<AppCtx['ops']>['users'][number] | null>(null);
   const [userPermDraft, setUserPermDraft] = useState<PermissionMap>({});
   const [userIsRepDraft, setUserIsRepDraft] = useState(false);
@@ -261,6 +282,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [deletingUser, setDeletingUser] = useState<NonNullable<AppCtx['ops']>['users'][number] | null>(null);
   const [deleteUserBusy, setDeleteUserBusy] = useState(false);
   const [showFinePermMatrix, setShowFinePermMatrix] = useState(false);
+  const [permScreenSearch, setPermScreenSearch] = useState('');
   const [previewMatrixOpen, setPreviewMatrixOpen] = useState(false);
   const [previewCatalogRole, setPreviewCatalogRole] = useState<{ roleKey: RoleKey; nameAr: string; perms: PermissionMap } | null>(null);
   const [expandedModIds, setExpandedModIds] = useState<Record<string, boolean>>({ sales: true, customers: true });
@@ -370,8 +392,13 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
 
   // Integrations, Rules, QA, Test Accounts (ORV-133..140)
   const [apiKeyName, setApiKeyName] = useState('');
-  const [apiKeyScopes, setApiKeyScopes] = useState<'read,write' | 'read'>('read,write');
+  const [apiKeyScopes, setApiKeyScopes] = useState<'read,write' | 'read'>('read');
+  const [apiKeyRoleScope, setApiKeyRoleScope] = useState<'sales' | 'inventory' | 'readonly_reports' | 'accounting_read'>('sales');
   const [createdKey, setCreatedKey] = useState('');
+  const [apiKeySearch, setApiKeySearch] = useState('');
+  const [apiKeyStatusFilter, setApiKeyStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [apiKeyBusyId, setApiKeyBusyId] = useState<string | null>(null);
+  const [apiKeyError, setApiKeyError] = useState('');
   const [waPhone, setWaPhone] = useState('966501234561');
   const [waMsg, setWaMsg] = useState('مرحباً، مرفق ملخص كشف الحساب من ORVEX.');
   const [ruleKind, setRuleKind] = useState('low_stock');
@@ -430,21 +457,39 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     }
   };
 
+  // Sync selectedRoleId and matrixPerms independently so user/branch form changes never wipe unsaved matrix edits.
+  useEffect(() => {
+    const assignable = (ctx.ops?.roles || []).filter((x) => x.role_key !== 'platform');
+    if (assignable.length === 0) return;
+    if (!selectedRoleId || !assignable.some((x) => x.id === selectedRoleId)) {
+      setSelectedRoleId(assignable[0].id);
+    }
+  }, [selectedRoleId, ctx.ops?.roles]);
+
   useEffect(() => {
     const assignable = (ctx.ops?.roles || []).filter((x) => x.role_key !== 'platform');
     if (assignable.length === 0) return;
     const r = assignable.find((x) => x.id === selectedRoleId) || assignable[0];
-    if (r) {
-      if (!selectedRoleId || !assignable.some((x) => x.id === selectedRoleId)) {
-        setSelectedRoleId(r.id);
-      }
-      try {
-        setMatrixPerms(JSON.parse(r.perms_json || '{}'));
-      } catch {
-        setMatrixPerms({});
-      }
+    if (!r) return;
+    const roleChanged = lastMatrixRoleRef.current !== r.id;
+    if (!roleChanged && matrixDirtyRef.current) return;
+    lastMatrixRoleRef.current = r.id;
+    try {
+      const parsed = JSON.parse(r.perms_json || '{}') as PermissionMap;
+      const snap = JSON.stringify(parsed);
+      setMatrixPerms(parsed);
+      setMatrixSavedSnapshot(snap);
+      setMatrixDirty(false);
+    } catch {
+      setMatrixPerms({});
+      setMatrixSavedSnapshot('{}');
+      setMatrixDirty(false);
     }
-    if (!uRoleId || !assignable.some((x) => x.id === uRoleId)) {
+  }, [selectedRoleId, ctx.ops?.roles]);
+
+  useEffect(() => {
+    const assignable = (ctx.ops?.roles || []).filter((x) => x.role_key !== 'platform');
+    if (assignable.length > 0 && (!uRoleId || !assignable.some((x) => x.id === uRoleId))) {
       const defRole = assignable.find((x) => x.role_key === 'sales') || assignable[0];
       if (defRole) setURoleId(defRole.id);
     }
@@ -457,7 +502,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
         setEmpBranchId(ctx.user.branchId && brs.some((b) => b.id === ctx.user.branchId) ? ctx.user.branchId : brs[0].id);
       }
     }
-  }, [selectedRoleId, uRoleId, uBranchId, empBranchId, ctx.ops?.roles, ctx.ops?.branches, ctx.user.branchId]);
+  }, [uRoleId, uBranchId, empBranchId, ctx.ops?.roles, ctx.ops?.branches, ctx.user.branchId]);
 
   useEffect(() => {
     const s = ctx.settings;
@@ -864,30 +909,6 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             }
           }}
         />
-        <ConfirmSheet
-          open={Boolean(pendingDeleteApiKey)}
-          title="تأكيد حذف مفتاح الربط"
-          message={`هل أنت متأكد من حذف وإلغاء مفتاح الربط (${pendingDeleteApiKey?.name || ''}) نهائياً؟ ستتوقف جميع التطبيقات المرتبطة به.`}
-          confirmLabel="حذف المفتاح"
-          cancelLabel="تراجع"
-          tone="danger"
-          busy={deleteBusy}
-          onCancel={() => setPendingDeleteApiKey(null)}
-          onConfirm={async () => {
-            if (!pendingDeleteApiKey) return;
-            setDeleteBusy(true);
-            try {
-              await apiFetch(`/api/integrations/apikeys/${pendingDeleteApiKey.id}`, { method: 'DELETE' });
-              setPendingDeleteApiKey(null);
-              await ctx.refreshAll();
-              ctx.notify('تم حذف مفتاح الربط بنجاح', 'ok');
-            } catch (err) {
-              ctx.notify(err instanceof Error ? err.message : 'تعذر حذف المفتاح', 'err');
-            } finally {
-              setDeleteBusy(false);
-            }
-          }}
-        />
       </div>
     );
   }
@@ -1043,6 +1064,12 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
       return 'ORV-012';
     };
 
+    const parseSortTs = (val?: string | null): number => {
+      if (!val) return 0;
+      const ms = Date.parse(val);
+      return Number.isFinite(ms) ? ms : 0;
+    };
+
     const docEntries: CompanyActivityEntry[] = docsList.map((d) => {
       const k = d.kind || '';
       const cat = resolveDocCategory(k);
@@ -1051,14 +1078,17 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
       const partyEmp = !repEmp && d.party_id ? empsList.find((e) => e.id === d.party_id) : null;
       const actorName = repEmp?.name || (d.rep_id ? 'مندوب المبيعات' : 'الإدارة التشغيلية');
       const rawDate = (d.date || d.posted_at || d.created_at || '').slice(0, 10);
+      const tsSource = d.posted_at || d.created_at || d.date;
       return {
         id: `doc-${d.id}`,
         category: cat,
         title: `${labelKind(d.kind, ctx.lang)} · ${d.code}`,
-        subtitle: d.party_name || partyEmp?.name || d.memo || 'عملية معتمدة',
+        subtitle: d.party_name || partyEmp?.name || d.memo || (d.status === 'draft' ? 'مسودة غير مرحلة' : 'عملية معتمدة'),
         actor: actorName,
         rawDate,
+        sortTs: parseSortTs(tsSource),
         dateStr: formatDateAr(d.posted_at || d.date || d.created_at, ctx.lang),
+        docStatus: d.status,
         branchId: d.branch_id || null,
         amount: d.total,
         currency: d.currency || curr,
@@ -1074,12 +1104,13 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
       subtitle: a.reason || `تم بواسطة ${a.user_name}`,
       actor: a.user_name,
       rawDate: (a.at || '').slice(0, 10),
+      sortTs: parseSortTs(a.at),
       dateStr: `${formatDateAr(a.at, ctx.lang)} ${a.at.slice(11, 16)}`,
       targetScreen: 'ORV-078',
       detailNote: a.reason || undefined,
     }));
 
-    const mergedFeed = [...docEntries, ...auditEntries];
+    const mergedFeed = [...docEntries, ...auditEntries].sort((a, b) => b.sortTs - a.sortTs);
     const actorsList = Array.from(new Set(mergedFeed.map((item) => item.actor).filter(Boolean)));
     const q = auditQ.trim().toLowerCase();
     const filteredFeed = mergedFeed.filter((item) => {
@@ -1092,6 +1123,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
       return `${item.title} ${item.subtitle} ${item.actor} ${item.detailNote || ''}`.toLowerCase().includes(q);
     });
     const totalValueFiltered = filteredFeed.reduce((s, item) => s + Number(item.amount || 0), 0);
+    const isActivityLoading = !ctx.ops && docsList.length === 0;
 
     const subMenus = [
       { code: 'ORV-012', title: 'حركة المبيعات', icon: <ShoppingCart className="w-4 h-4" /> },
@@ -1218,17 +1250,24 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 <input type="date" className={inputCls} value={actTo} onChange={(e) => setActTo(e.target.value)} />
               </div>
               {branchesList.length > 1 && (
-                <select className={inputCls} value={actBranch} onChange={(e) => setActBranch(e.target.value)} aria-label="تصفية بالفرع">
-                  <option value="">كل الفروع</option>
-                  {branchesList.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name}
-                    </option>
-                  ))}
-                </select>
+                <div className="col-span-2 space-y-1">
+                  <select className={inputCls} value={actBranch} onChange={(e) => setActBranch(e.target.value)} aria-label="تصفية بالفرع">
+                    <option value="">كل الفروع</option>
+                    {branchesList.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                  {actBranch && (
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      ملاحظة: سجلات التدقيق الإدارية عامة على مستوى المنشأة ولا تظهر عند التصفية بفرع محدد.
+                    </div>
+                  )}
+                </div>
               )}
               <select
-                className={`${inputCls} ${branchesList.length <= 1 ? 'col-span-2' : ''}`}
+                className={`${inputCls} col-span-2`}
                 value={actActor}
                 onChange={(e) => setActActor(e.target.value)}
                 aria-label="تصفية بالمنفذ"
@@ -1265,42 +1304,55 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
 
         {/* Interactive Unified Activity Timeline */}
         <div className={listGroupCls} data-testid="company-activity-feed">
-          {filteredFeed.slice(0, actLimit).map((item) => {
-            const amountColor =
-              item.category === 'expenses' || item.category === 'purchases'
-                ? 'text-[var(--expense)]'
-                : item.category === 'custody' || item.category === 'inventory'
-                  ? 'text-[var(--brand)]'
-                  : 'text-[var(--income)]';
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setSelectedActivity(item)}
-                className="w-full px-3.5 py-3 flex items-center justify-between gap-3 text-start active:bg-[var(--surface-2)]/70 cursor-pointer transition-colors"
-              >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Activity className="w-4 h-4 text-[var(--brand)] shrink-0" />
-                    <span className="text-[14.5px] font-bold text-[var(--text)] leading-snug truncate">{item.title}</span>
-                  </div>
-                  <div className="text-[13px] font-medium text-[var(--text-muted)] leading-snug truncate">{item.subtitle}</div>
-                  <div className="text-[12.5px] font-medium text-[var(--text-muted)] flex flex-wrap items-center gap-1.5">
-                    <span>{item.actor}</span>
-                    <span>·</span>
-                    <span dir="ltr" className="tabular-nums">{item.dateStr}</span>
-                  </div>
-                </div>
-                {typeof item.amount === 'number' && (
-                  <div className={`text-end shrink-0 font-extrabold text-[15px] tabular-nums ${amountColor}`}>
-                    {formatMoney(item.amount, item.currency || curr, ctx.lang)}
-                  </div>
-                )}
-              </button>
-            );
-          })}
-          {filteredFeed.length === 0 && (
-            <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد حركات مطابقة للبحث أو التصنيف المحدد.</div>
+          {isActivityLoading ? (
+            <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">جاري تحميل سجل الحركة...</div>
+          ) : (
+            <>
+              {filteredFeed.slice(0, actLimit).map((item) => {
+                const amountColor =
+                  item.docStatus === 'void'
+                    ? 'text-[var(--text-muted)] line-through'
+                    : item.category === 'expenses' || item.category === 'purchases'
+                      ? 'text-[var(--expense)]'
+                      : item.category === 'custody' || item.category === 'inventory'
+                        ? 'text-[var(--brand)]'
+                        : 'text-[var(--income)]';
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setSelectedActivity(item)}
+                    className="w-full px-3.5 py-3 flex items-center justify-between gap-3 text-start active:bg-[var(--surface-2)]/70 cursor-pointer transition-colors"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Activity className="w-4 h-4 text-[var(--brand)] shrink-0" />
+                        <span className="text-[14.5px] font-bold text-[var(--text)] leading-snug truncate">{item.title}</span>
+                        {item.docStatus && item.docStatus !== 'posted' && (
+                          <span className={`text-[11px] font-bold shrink-0 ${item.docStatus === 'void' ? 'text-[var(--expense)]' : 'text-[var(--warning)]'}`}>
+                            {item.docStatus === 'draft' ? 'مسودة' : item.docStatus === 'void' ? 'ملغى/معكوس' : item.docStatus}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[13px] font-medium text-[var(--text-muted)] leading-snug truncate">{item.subtitle}</div>
+                      <div className="text-[12.5px] font-medium text-[var(--text-muted)] flex flex-wrap items-center gap-1.5">
+                        <span>{item.actor}</span>
+                        <span>·</span>
+                        <span dir="ltr" className="tabular-nums">{item.dateStr}</span>
+                      </div>
+                    </div>
+                    {typeof item.amount === 'number' && (
+                      <div className={`text-end shrink-0 font-extrabold text-[15px] tabular-nums ${amountColor}`}>
+                        {formatMoney(item.amount, item.currency || curr, ctx.lang)}
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+              {filteredFeed.length === 0 && (
+                <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد حركات مطابقة للبحث أو التصنيف المحدد.</div>
+              )}
+            </>
           )}
         </div>
 
@@ -1364,14 +1416,37 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   // ==================== ORV-078 AUDIT TRAIL ====================
   if (sc === 'ORV-078') {
     const rawAudit = ctx.ops?.audit || [];
-    const actionOptions = [
+    const isAuditLoading = !ctx.ops;
+    const actionOptions: Array<{ id: string; label: string; actions?: string[] }> = [
       { id: 'all', label: 'الكل' },
-      { id: 'post', label: 'ترحيل' },
-      { id: 'void', label: 'عكس/إلغاء' },
-      { id: 'create', label: 'إضافة' },
-      { id: 'update', label: 'تعديل' },
-      { id: 'approve', label: 'اعتماد' },
+      { id: 'post', label: 'ترحيل وإغلاق', actions: ['post_doc', 'daily_close', 'bank_reconcile', 'custody_settle', 'save_draft'] },
+      { id: 'void', label: 'عكس/إلغاء/حذف', actions: ['void_doc', 'reverse_doc', 'delete', 'delete_user', 'delete_apikey', 'delete_draft', 'delete_snapshot'] },
+      { id: 'create', label: 'إضافة', actions: ['add', 'add_user', 'create_apikey', 'create_target', 'create_snapshot', 'add_leave'] },
+      {
+        id: 'update',
+        label: 'تعديل وصلاحيات',
+        actions: [
+          'edit',
+          'edit_user',
+          'edit_branch',
+          'update_matrix',
+          'update_user_perms',
+          'assign_role',
+          'toggle_user',
+          'toggle_apikey',
+          'update_settings',
+          'update_dashboard_layout',
+          'update_commission_tiers',
+          'password_change',
+          'password_reset',
+          'reopen_period',
+          'revise_target',
+          'archive_target',
+        ],
+      },
+      { id: 'approve', label: 'اعتماد/رفض', actions: ['approval_approved', 'approval_rejected'] },
     ];
+    const entityOptions = Array.from(new Set(rawAudit.map((a) => a.entity).filter(Boolean))).sort();
     const parseAuditObj = (raw: string | null): Record<string, unknown> | null => {
       if (!raw) return null;
       try {
@@ -1390,15 +1465,26 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
       }
     };
 
+    const selectedGroup = actionOptions.find((o) => o.id === auditActionFilter);
     const rows = rawAudit.filter((a) => {
-      if (auditActionFilter !== 'all' && a.action !== auditActionFilter) return false;
+      if (auditActionFilter !== 'all') {
+        if (selectedGroup?.actions) {
+          if (!selectedGroup.actions.includes(a.action)) return false;
+        } else if (a.action !== auditActionFilter) {
+          return false;
+        }
+      }
+      if (auditEntityFilter !== 'all' && a.entity !== auditEntityFilter) return false;
       const dStr = (a.at || '').slice(0, 10);
       if (actFrom && dStr < actFrom) return false;
       if (actTo && dStr > actTo) return false;
       if (!auditQ.trim()) return true;
       const q = auditQ.trim().toLowerCase();
-      return `${a.action} ${a.entity} ${a.user_name} ${a.reason || ''}`.toLowerCase().includes(q);
+      return `${a.action} ${labelAuditAction(a.action)} ${a.entity} ${labelAuditEntity(a.entity)} ${a.user_name} ${a.reason || ''}`
+        .toLowerCase()
+        .includes(q);
     });
+    const hasAuditFilters = Boolean(auditActionFilter !== 'all' || auditEntityFilter !== 'all' || actFrom || actTo || auditQ.trim());
 
     const beforeParsed = selectedAudit ? parseAuditObj(selectedAudit.before_json) : null;
     const afterParsed = selectedAudit ? parseAuditObj(selectedAudit.after_json) : null;
@@ -1426,7 +1512,10 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => setAuditActionFilter(opt.id)}
+                onClick={() => {
+                  setAuditActionFilter(opt.id);
+                  setAuditLimit(80);
+                }}
                 className={`min-h-[48px] px-3 rounded-[var(--r-sm)] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
                   auditActionFilter === opt.id
                     ? 'bg-[var(--primary-solid)] text-[var(--on-primary)]'
@@ -1443,14 +1532,20 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               <input
                 className={`${inputCls} ps-9 ${auditQ ? 'pe-10' : ''}`}
                 value={auditQ}
-                onChange={(e) => setAuditQ(e.target.value)}
+                onChange={(e) => {
+                  setAuditQ(e.target.value);
+                  setAuditLimit(80);
+                }}
                 placeholder="بحث في العمليات، المستخدمين، الأسباب..."
               />
               {auditQ && (
                 <button
                   type="button"
                   aria-label="مسح البحث"
-                  onClick={() => setAuditQ('')}
+                  onClick={() => {
+                    setAuditQ('');
+                    setAuditLimit(80);
+                  }}
                   className="absolute end-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-[var(--r-xs)] inline-flex items-center justify-center text-[var(--text-muted)] active:text-[var(--text)] cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -1460,45 +1555,109 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             <button
               type="button"
               onClick={() => setActAdvOpen((v) => !v)}
-              className={`${btnSecondary} shrink-0 px-3 text-xs ${actAdvOpen || actFrom || actTo ? 'border-[var(--brand)] text-[var(--brand)]' : ''}`}
+              className={`${btnSecondary} shrink-0 px-3 text-xs ${actAdvOpen || actFrom || actTo || auditEntityFilter !== 'all' ? 'border-[var(--brand)] text-[var(--brand)]' : ''}`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>التاريخ</span>
+              <span>تصفية{(actFrom || actTo || auditEntityFilter !== 'all') ? ' •' : ''}</span>
             </button>
           </div>
-          {(actAdvOpen || Boolean(actFrom || actTo)) && (
+          {(actAdvOpen || Boolean(actFrom || actTo || auditEntityFilter !== 'all')) && (
             <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[var(--border)]">
-              <input type="date" className={inputCls} value={actFrom} onChange={(e) => setActFrom(e.target.value)} aria-label="من تاريخ" />
-              <input type="date" className={inputCls} value={actTo} onChange={(e) => setActTo(e.target.value)} aria-label="إلى تاريخ" />
+              <select
+                className={`${inputCls} col-span-2`}
+                value={auditEntityFilter}
+                onChange={(e) => {
+                  setAuditEntityFilter(e.target.value);
+                  setAuditLimit(80);
+                }}
+                aria-label="تصفية حسب القسم"
+              >
+                <option value="all">كل الأقسام والسجلات</option>
+                {entityOptions.map((ent) => (
+                  <option key={ent} value={ent}>
+                    {labelAuditEntity(ent)}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="date"
+                className={inputCls}
+                value={actFrom}
+                onChange={(e) => {
+                  setActFrom(e.target.value);
+                  setAuditLimit(80);
+                }}
+                aria-label="من تاريخ"
+              />
+              <input
+                type="date"
+                className={inputCls}
+                value={actTo}
+                onChange={(e) => {
+                  setActTo(e.target.value);
+                  setAuditLimit(80);
+                }}
+                aria-label="إلى تاريخ"
+              />
             </div>
+          )}
+          {hasAuditFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setAuditActionFilter('all');
+                setAuditEntityFilter('all');
+                setActFrom('');
+                setActTo('');
+                setAuditQ('');
+                setAuditLimit(80);
+                setActAdvOpen(false);
+              }}
+              className={`${btnSecondary} w-full text-xs`}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>مسح التصفية</span>
+            </button>
           )}
         </div>
 
         <div className={listGroupCls}>
-          {rows.slice(0, 80).map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              onClick={() => setSelectedAudit(a)}
-              className="w-full px-3.5 py-3 space-y-1 text-start active:bg-[var(--surface-2)]/70 cursor-pointer transition-colors"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[14.5px] font-bold text-[var(--text)]">{a.user_name}</span>
-                <span className="text-[12.5px] font-medium text-[var(--text-muted)] tabular-nums" dir="ltr">{formatDateAr(a.at, ctx.lang)} {a.at.slice(11, 16)}</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-[13px] text-[var(--brand)] font-bold">
-                  <span>{labelAuditAction(a.action)}</span>
-                  <span className="text-[var(--text-muted)]">·</span>
-                  <span className="text-[var(--text)]">{labelAuditEntity(a.entity)}</span>
-                </div>
-                <span className="text-[12.5px] font-semibold text-[var(--text-muted)]">التفاصيل ›</span>
-              </div>
-              {a.reason && <div className="text-[12.5px] font-medium text-[var(--text-muted)]">{a.reason}</div>}
-            </button>
-          ))}
-          {rows.length === 0 && <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد سجلات تدقيق مطابقة.</div>}
+          {isAuditLoading ? (
+            <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">جاري تحميل سجل التدقيق...</div>
+          ) : (
+            <>
+              {rows.slice(0, auditLimit).map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => setSelectedAudit(a)}
+                  className="w-full px-3.5 py-3 space-y-1 text-start active:bg-[var(--surface-2)]/70 cursor-pointer transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[14.5px] font-bold text-[var(--text)]">{a.user_name}</span>
+                    <span className="text-[12.5px] font-medium text-[var(--text-muted)] tabular-nums" dir="ltr">{formatDateAr(a.at, ctx.lang)} {a.at.slice(11, 16)}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-[13px] text-[var(--brand)] font-bold">
+                      <span>{labelAuditAction(a.action)}</span>
+                      <span className="text-[var(--text-muted)]">·</span>
+                      <span className="text-[var(--text)]">{labelAuditEntity(a.entity)}</span>
+                    </div>
+                    <span className="text-[12.5px] font-semibold text-[var(--text-muted)]">التفاصيل ›</span>
+                  </div>
+                  {a.reason && <div className="text-[12.5px] font-medium text-[var(--text-muted)]">{a.reason}</div>}
+                </button>
+              ))}
+              {rows.length === 0 && <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد سجلات تدقيق مطابقة.</div>}
+            </>
+          )}
         </div>
+
+        {rows.length > auditLimit && (
+          <button type="button" onClick={() => setAuditLimit((n) => n + 80)} className={`${btnSecondary} w-full text-xs`}>
+            عرض المزيد ({rows.length - auditLimit} متبقية)
+          </button>
+        )}
 
         <BottomSheet
           open={Boolean(selectedAudit)}
@@ -1686,6 +1845,15 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
       }, {});
       const roleOrder: RoleKey[] = ['owner', 'supervisor', 'accountant', 'sales', 'stock', 'platform'];
 
+      if (!ctx.ops) {
+        return (
+          <div className="space-y-3">
+            <ScreenHeader code="ORV-081" lang={ctx.lang} />
+            <div className={`${cardCls} p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]`}>جاري تحميل الأدوار القياسية...</div>
+          </div>
+        );
+      }
+
       return (
         <div className="space-y-3">
           <ScreenHeader code="ORV-081" lang={ctx.lang} />
@@ -1712,7 +1880,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-sm text-[var(--text)]">{meta.nameAr}</span>
                     <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-[var(--r-tile)] bg-[var(--brand-soft)] text-[var(--brand)] shrink-0">
-                      {usersCount} مستخدم
+                      {rk === 'platform' ? 'خارج المنشأة' : `${usersCount} مستخدم`}
                     </span>
                   </div>
                   <p className="text-xs text-[var(--text-muted)] leading-relaxed">{meta.descAr}</p>
@@ -1767,17 +1935,39 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     }
 
     if (sc === 'ORV-082') {
+      if (!ctx.ops) {
+        return (
+          <div className="space-y-3">
+            <ScreenHeader code={sc} lang={ctx.lang} />
+            <div className={`${cardCls} p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]`}>جاري تحميل مصفوفة الصلاحيات...</div>
+          </div>
+        );
+      }
+
       const currentRole = tenantRoles.find((r) => r.id === selectedRoleId) || tenantRoles[0];
       const isWild = Boolean(matrixPerms['*']?.includes('*' as never));
+      const isOwnerRoleSelected = currentRole?.role_key === 'owner';
+      const matrixQ = matrixSearch.trim().toLowerCase();
+
+      const updateMatrix = (updater: (prev: PermissionMap) => PermissionMap) => {
+        setMatrixPerms((prev) => {
+          const next = updater(prev);
+          setMatrixDirty(JSON.stringify(next) !== matrixSavedSnapshot);
+          return next;
+        });
+      };
 
       const toggleModuleAction = (screenCodes: string[], act: PermissionAction, checked: boolean) => {
-        setMatrixPerms((prev) => {
+        updateMatrix((prev) => {
           const nextMap: PermissionMap = { ...prev };
           for (const code of screenCodes) {
+            if (!isOwnerRoleSelected && isOwnerOnlyScreen(code)) continue;
             const set = new Set((nextMap[code] || []) as PermissionAction[]);
             if (checked) {
               set.add(act);
               if (act !== 'view') set.add('view');
+            } else if (act === 'view') {
+              set.clear();
             } else {
               set.delete(act);
             }
@@ -1787,6 +1977,18 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
           return nextMap;
         });
       };
+
+      const visibleModules = PERMISSION_MODULES.map((mod) => {
+        const modScreens = mod.screens
+          .map((code) => SCREEN_MAP[code])
+          .filter(Boolean)
+          .filter((s) => isOwnerRoleSelected || !isOwnerOnlyScreen(s.code))
+          .filter((s) => {
+            if (!matrixQ) return true;
+            return `${s.code} ${s.nameAr} ${mod.nameAr}`.toLowerCase().includes(matrixQ);
+          });
+        return { mod, modScreens };
+      }).filter((entry) => entry.modScreens.length > 0);
 
       return (
         <div className="space-y-3">
@@ -1805,24 +2007,31 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   <button
                     type="button"
                     data-testid="save-role-matrix-btn"
+                    disabled={isWild || matrixSaving || !currentRole}
                     onClick={async () => {
+                      if (!currentRole || isWild) return;
+                      setMatrixSaving(true);
                       try {
                         await apiFetch('/api/hr/roles/matrix', {
                           method: 'POST',
                           body: JSON.stringify({
-                            roleId: selectedRoleId,
+                            roleId: currentRole.id,
                             perms: matrixPerms,
                           }),
                         });
+                        setMatrixSavedSnapshot(JSON.stringify(matrixPerms));
+                        setMatrixDirty(false);
                         await ctx.refreshAll();
                         ctx.notify('تم حفظ مصفوفة الصلاحيات في الخادم', 'ok');
                       } catch (err) {
                         ctx.notify(err instanceof Error ? err.message : 'تعذر الحفظ', 'err');
+                      } finally {
+                        setMatrixSaving(false);
                       }
                     }}
                     className={btnPrimary}
                   >
-                    حفظ الصلاحيات
+                    {matrixSaving ? 'جارٍ الحفظ...' : 'حفظ الصلاحيات'}
                   </button>
                 )}
               </div>
@@ -1832,7 +2041,14 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
           <div className={`${cardCls} p-3.5 space-y-2.5 text-xs`}>
             <div className="space-y-1">
               <label className="block text-[11px] font-semibold text-[var(--text-muted)]">الدور الوظيفي المحدد</label>
-              <select value={selectedRoleId} onChange={(e) => setSelectedRoleId(e.target.value)} className={inputCls}>
+              <select
+                value={selectedRoleId}
+                onChange={(e) => {
+                  setSelectedRoleId(e.target.value);
+                  setMatrixDirty(false);
+                }}
+                className={inputCls}
+              >
                 {tenantRoles.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.name_ar}
@@ -1840,19 +2056,76 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 ))}
               </select>
             </div>
+            <div className="relative">
+              <Search className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                className={`${inputCls} ps-9 ${matrixSearch ? 'pe-10' : ''}`}
+                value={matrixSearch}
+                onChange={(e) => setMatrixSearch(e.target.value)}
+                placeholder="بحث عن شاشة أو قسم (مثال: المبيعات أو ORV-012)..."
+              />
+              {matrixSearch && (
+                <button
+                  type="button"
+                  aria-label="مسح البحث"
+                  onClick={() => setMatrixSearch('')}
+                  className="absolute end-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-[var(--r-xs)] inline-flex items-center justify-center text-[var(--text-muted)] active:text-[var(--text)] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
             <div className="pt-1 space-y-1">
               <div className="font-bold text-sm text-[var(--text)]">هيكل الأدوار الستة المعتمدة في ORVEX</div>
               <p className="text-[var(--text-muted)] leading-relaxed">
                 تضم المنشأة 5 أدوار تشغيلية ثابتة بينما يظل مسؤول المنصة معزولاً فنياً. لتخصيص صلاحيات موظف بعينه انتقل إلى شاشة المستخدمين.
               </p>
             </div>
-            {ctx.can('ORV-080', 'view') && (
-              <button type="button" onClick={() => ctx.go('ORV-080')} className={`${btnSecondary} w-full text-xs`}>
-                <Sliders className="w-4 h-4" />
-                <span>تخصيص صلاحيات المستخدمين</span>
-              </button>
-            )}
+            <div className="flex flex-wrap gap-2">
+              {ctx.can('ORV-080', 'view') && (
+                <button type="button" onClick={() => ctx.go('ORV-080')} className={`${btnSecondary} flex-1 text-xs`}>
+                  <Sliders className="w-4 h-4" />
+                  <span>تخصيص صلاحيات المستخدمين</span>
+                </button>
+              )}
+              {!isWild && currentRole && ctx.can('ORV-082', 'edit') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const defPerms = DEFAULT_ROLE_PERMS[currentRole.role_key as RoleKey]?.perms || {};
+                    const cloned = JSON.parse(JSON.stringify(defPerms)) as PermissionMap;
+                    setMatrixPerms(cloned);
+                    setMatrixDirty(JSON.stringify(cloned) !== matrixSavedSnapshot);
+                    ctx.notify('تم تحميل الافتراضي للدور — اضغط "حفظ الصلاحيات" للتأكيد', 'ok');
+                  }}
+                  className={`${btnSecondary} text-xs shrink-0`}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>استعادة الافتراضي</span>
+                </button>
+              )}
+            </div>
           </div>
+
+          {matrixDirty && !isWild && (
+            <div className="p-3 rounded-[var(--r-tile)] text-xs font-semibold text-[var(--warning)] bg-[var(--warning-soft)]/70 border border-[var(--warning)]/35 flex items-center justify-between gap-2">
+              <span>لديك تعديلات غير محفوظة على مصفوفة الصلاحيات.</span>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    setMatrixPerms(JSON.parse(matrixSavedSnapshot) as PermissionMap);
+                  } catch {
+                    setMatrixPerms({});
+                  }
+                  setMatrixDirty(false);
+                }}
+                className="underline cursor-pointer shrink-0"
+              >
+                تراجع
+              </button>
+            </div>
+          )}
 
           {/* Module-grouped 8-Action Matrix */}
           <div className="space-y-2.5">
@@ -1862,9 +2135,9 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               </div>
             )}
 
-            {PERMISSION_MODULES.map((mod) => {
-              const modScreens = mod.screens.map((code) => SCREEN_MAP[code]).filter(Boolean);
-              const isOpen = Boolean(expandedModIds[mod.id]);
+            {visibleModules.map(({ mod, modScreens }) => {
+              const isOpen = Boolean(matrixQ) || Boolean(expandedModIds[mod.id]);
+              const modCodes = modScreens.map((s) => s.code);
               return (
                 <div key={mod.id} className={`${cardCls} overflow-hidden`}>
                   <div className="p-3 bg-[var(--surface-2)] border-b border-[var(--border)] space-y-2.5">
@@ -1904,9 +2177,9 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                           >
                             <input
                               type="checkbox"
-                              disabled={isWild}
+                              disabled={isWild || !ctx.can('ORV-082', 'edit')}
                               checked={allChecked}
-                              onChange={(e) => toggleModuleAction(mod.screens, act, e.target.checked)}
+                              onChange={(e) => toggleModuleAction(modCodes, act, e.target.checked)}
                               className="accent-[var(--brand)]"
                             />
                             <span>{ACTION_LABELS_AR[act]}</span>
@@ -1940,7 +2213,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                                   >
                                     <input
                                       type="checkbox"
-                                      disabled={isWild}
+                                      disabled={isWild || !ctx.can('ORV-082', 'edit')}
                                       checked={checked}
                                       aria-label={`${s.nameAr} - ${ACTION_LABELS_AR[act]}`}
                                       onChange={(e) => {
@@ -1948,10 +2221,12 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                                         if (e.target.checked) {
                                           next.add(act);
                                           if (act !== 'view') next.add('view');
+                                        } else if (act === 'view') {
+                                          next.clear();
                                         } else {
                                           next.delete(act);
                                         }
-                                        setMatrixPerms((p) => {
+                                        updateMatrix((p) => {
                                           const copy = { ...p };
                                           if (next.size > 0) copy[s.code] = Array.from(next) as PermissionAction[];
                                           else delete copy[s.code];
@@ -1973,6 +2248,11 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 </div>
               );
             })}
+            {visibleModules.length === 0 && (
+              <div className={`${cardCls} p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]`}>
+                لا توجد شاشات مطابقة للبحث.
+              </div>
+            )}
           </div>
 
           {currentRole && (
@@ -1989,6 +2269,28 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     }
 
     if (sc === 'ORV-080') {
+      if (!ctx.ops) {
+        return (
+          <div className="space-y-3" data-testid="employees-users-list">
+            <ScreenHeader code="ORV-080" lang={ctx.lang} />
+            <div className={`${cardCls} p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]`}>جاري تحميل قائمة المستخدمين...</div>
+          </div>
+        );
+      }
+
+      if (ctx.user.roleKey !== 'owner') {
+        return (
+          <div className="space-y-3" data-testid="employees-users-list">
+            <ScreenHeader code="ORV-080" lang={ctx.lang} />
+            <div className={`${cardCls} p-5 text-center space-y-2`}>
+              <Lock className="w-6 h-6 text-[var(--warning)] mx-auto" />
+              <div className="text-sm font-bold text-[var(--text)]">إدارة المستخدمين مقتصرة على مالك المنشأة</div>
+              <div className="text-xs text-[var(--text-muted)]">لا يملك حسابك صلاحية الاطلاع على قائمة المستخدمين أو تعديل صلاحياتهم.</div>
+            </div>
+          </div>
+        );
+      }
+
       const branchesList = ctx.ops?.branches || [];
       const selectedNewRole = tenantRoles.find((r) => r.id === uRoleId);
       const isSalesNewRole = selectedNewRole?.role_key === 'sales';
@@ -2017,6 +2319,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
         setUserPermDraft(resolveUserPermsMap(usr));
         setUserIsRepDraft(Boolean(usr.rep_id) && !usr.is_independent);
         setShowFinePermMatrix(false);
+        setPermScreenSearch('');
       };
 
       const openUserInfoEditor = (usr: NonNullable<AppCtx['ops']>['users'][number]) => {
@@ -2037,16 +2340,25 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
         setEditUPass('');
         setEditUEmpId(linkedEmp?.id || '');
         setEditUWhIds(parsedWh);
+        setEditUserError('');
+        setEditUserShowPass(false);
       };
+
+      const activeUserFilterCount =
+        (userRoleFilter ? 1 : 0) + (userStatusFilter !== 'all' ? 1 : 0) + (userBranchFilter ? 1 : 0);
 
       const filteredUsers = (ctx.ops?.users || []).filter((usr) => {
         if (userRoleFilter && usr.role_key !== userRoleFilter) return false;
+        if (userStatusFilter === 'active' && !usr.active) return false;
+        if (userStatusFilter === 'inactive' && usr.active) return false;
+        if (userBranchFilter && usr.branch_id !== userBranchFilter) return false;
         const q = userSearch.trim().toLowerCase();
         if (!q) return true;
         return `${usr.name} ${usr.email} ${usr.phone || ''}`.toLowerCase().includes(q);
       });
 
       const ownerCount = (ctx.ops?.users || []).filter((x) => x.role_key === 'owner').length;
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
       return (
         <div className="flex flex-col h-full min-h-0 gap-2.5" data-testid="employees-users-list">
@@ -2091,13 +2403,13 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               onClick={() => setUserFilterOpen(true)}
               aria-label="تصفية"
               className={`shrink-0 min-h-[44px] px-3 rounded-[var(--r-btn)] border inline-flex items-center gap-1.5 text-[13px] font-extrabold cursor-pointer transition-colors ${
-                userRoleFilter
+                activeUserFilterCount > 0
                   ? 'bg-[var(--brand-soft)] border-[var(--brand)] text-[var(--brand)]'
                   : 'bg-[var(--card)] border-[var(--bd)] text-[var(--tx)]'
               }`}
             >
               <SlidersHorizontal className="w-4 h-4" />
-              <span>تصفية</span>
+              <span>تصفية{activeUserFilterCount > 0 ? ` (${activeUserFilterCount})` : ''}</span>
             </button>
           </div>
 
@@ -2106,16 +2418,41 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
 
           <BottomSheet
             open={advancedUserOpen}
-            onClose={() => setAdvancedUserOpen(false)}
+            onClose={() => {
+              setAdvancedUserOpen(false);
+              setAddUserError('');
+            }}
             title="إضافة مستخدم مخصص"
             subtitle="تعيين دور مخصص وفرع وتقييد مستودعات"
           >
             <div className="space-y-2.5">
+              {addUserError && (
+                <div className="p-2.5 rounded-[var(--r-sm)] bg-[var(--expense-soft)] border border-[var(--expense)]/30 text-xs font-semibold text-[var(--expense)]">
+                  {addUserError}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-2">
-                <input className={inputCls} value={uName} onChange={(e) => setUName(e.target.value)} placeholder="الاسم" />
-                <input className={inputCls} value={uPhone} onChange={(e) => setUPhone(e.target.value)} placeholder="الجوال (اختياري)" />
-                <input className={inputCls} value={uEmail} onChange={(e) => setUEmail(e.target.value)} placeholder="البريد" />
-                <input className={inputCls} value={uPass} onChange={(e) => setUPass(e.target.value)} placeholder="كلمة المرور" />
+                <input className={inputCls} value={uName} onChange={(e) => { setUName(e.target.value); setAddUserError(''); }} placeholder="الاسم *" />
+                <input className={inputCls} dir="ltr" value={uPhone} onChange={(e) => setUPhone(e.target.value)} placeholder="الجوال (اختياري)" />
+                <input className={inputCls} dir="ltr" type="email" value={uEmail} onChange={(e) => { setUEmail(e.target.value); setAddUserError(''); }} placeholder="البريد الإلكتروني *" />
+                <div className="relative">
+                  <input
+                    className={`${inputCls} pe-10`}
+                    dir="ltr"
+                    type={addUserShowPass ? 'text' : 'password'}
+                    value={uPass}
+                    onChange={(e) => { setUPass(e.target.value); setAddUserError(''); }}
+                    placeholder="كلمة المرور *"
+                  />
+                  <button
+                    type="button"
+                    aria-label={addUserShowPass ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                    onClick={() => setAddUserShowPass((v) => !v)}
+                    className="absolute inset-y-0 end-0 w-9 inline-flex items-center justify-center text-[var(--text-muted)] cursor-pointer"
+                  >
+                    {addUserShowPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
                 <select className={inputCls} value={uRoleId} onChange={(e) => setURoleId(e.target.value)} aria-label="الدور">
                   {tenantRoles.map((r) => (
                     <option key={r.id} value={r.id}>
@@ -2168,14 +2505,31 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 )}
                 <button
                   type="button"
+                  disabled={addUserBusy}
                   onClick={async () => {
+                    const cleanName = uName.trim();
+                    const cleanEmail = uEmail.trim();
+                    if (!cleanName) {
+                      setAddUserError('أدخل اسم المستخدم.');
+                      return;
+                    }
+                    if (!cleanEmail || !emailRegex.test(cleanEmail)) {
+                      setAddUserError('أدخل بريداً إلكترونياً صالحاً.');
+                      return;
+                    }
+                    if (uPass.length < 6) {
+                      setAddUserError('كلمة المرور يجب أن تكون 6 أحرف على الأقل.');
+                      return;
+                    }
+                    setAddUserError('');
+                    setAddUserBusy(true);
                     try {
                       await apiFetch('/api/hr/users', {
                         method: 'POST',
                         body: JSON.stringify({
-                          name: uName,
-                          email: uEmail,
-                          phone: uPhone,
+                          name: cleanName,
+                          email: cleanEmail,
+                          phone: uPhone.trim(),
                           password: uPass,
                           roleId: uRoleId,
                           branchId: uBranchId,
@@ -2190,16 +2544,21 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                       setUEmployeeId('');
                       setUAllowedWh([]);
                       setUIsRep(false);
+                      setAddUserError('');
                       setAdvancedUserOpen(false);
                       await ctx.refreshAll();
                       ctx.notify('تم إضافة المستخدم وتعيين فرعه وصلاحياته', 'ok');
                     } catch (err) {
-                      ctx.notify(err instanceof Error ? err.message : 'تعذر الإضافة', 'err');
+                      const msg = err instanceof Error ? err.message : 'تعذر الإضافة';
+                      setAddUserError(msg);
+                      ctx.notify(msg, 'err');
+                    } finally {
+                      setAddUserBusy(false);
                     }
                   }}
                   className={`${btnPrimary} col-span-2`}
                 >
-                  إضافة مستخدم
+                  {addUserBusy ? 'جارٍ الإضافة...' : 'إضافة مستخدم'}
                 </button>
               </div>
               {isSalesNewRole && (
@@ -2233,9 +2592,43 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   ))}
                 </select>
               </div>
-              {userRoleFilter && (
-                <button type="button" onClick={() => setUserRoleFilter('')} className={`${btnSecondary} w-full`}>
-                  مسح التصفية
+              <div>
+                <label className="block text-[12.5px] font-bold text-[var(--mu)] mb-1.5">حالة الحساب</label>
+                <select
+                  className={inputCls}
+                  value={userStatusFilter}
+                  onChange={(e) => setUserStatusFilter(e.target.value as 'all' | 'active' | 'inactive')}
+                  aria-label="تصفية بالحالة"
+                >
+                  <option value="all">الكل</option>
+                  <option value="active">نشط فقط</option>
+                  <option value="inactive">معطل فقط</option>
+                </select>
+              </div>
+              {branchesList.length > 1 && (
+                <div>
+                  <label className="block text-[12.5px] font-bold text-[var(--mu)] mb-1.5">الفرع</label>
+                  <select className={inputCls} value={userBranchFilter} onChange={(e) => setUserBranchFilter(e.target.value)} aria-label="تصفية بالفرع">
+                    <option value="">كل الفروع</option>
+                    {branchesList.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              {activeUserFilterCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserRoleFilter('');
+                    setUserStatusFilter('all');
+                    setUserBranchFilter('');
+                  }}
+                  className={`${btnSecondary} w-full`}
+                >
+                  مسح كل التصفيات
                 </button>
               )}
             </div>
@@ -2288,17 +2681,26 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                       <select
                         className={`${inputCls} py-1.5 min-h-[44px] text-[13px]`}
                         value={usr.role_id}
-                        disabled={usr.id === ctx.user.id || usr.role_key === 'platform'}
+                        disabled={usr.id === ctx.user.id || usr.role_key === 'platform' || userBusyId === usr.id || !ctx.can('ORV-080', 'edit')}
                         onChange={async (e) => {
+                          const nextRoleId = e.target.value;
+                          setUserBusyId(usr.id);
                           try {
                             await apiFetch(`/api/hr/users/${usr.id}/role`, {
                               method: 'PUT',
-                              body: JSON.stringify({ roleId: e.target.value }),
+                              body: JSON.stringify({ roleId: nextRoleId }),
                             });
                             await ctx.refreshAll();
-                            ctx.notify('تم تحديث دور المستخدم', 'ok');
+                            ctx.notify(
+                              usr.perms_json
+                                ? 'تم تحديث الدور وإعادة ضبط الصلاحيات المخصصة لافتراضي الدور الجديد'
+                                : 'تم تحديث دور المستخدم',
+                              'ok',
+                            );
                           } catch (err) {
                             ctx.notify(err instanceof Error ? err.message : 'تعذر تعديل الدور', 'err');
+                          } finally {
+                            setUserBusyId(null);
                           }
                         }}
                       >
@@ -2312,17 +2714,21 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                       <select
                         className={`${inputCls} py-1.5 min-h-[44px] text-[13px]`}
                         value={usr.branch_id || branchesList[0]?.id || ''}
-                        disabled={usr.id === ctx.user.id}
+                        disabled={usr.id === ctx.user.id || usr.role_key === 'platform' || userBusyId === usr.id || !ctx.can('ORV-080', 'edit')}
                         onChange={async (e) => {
+                          const nextBranchId = e.target.value;
+                          setUserBusyId(usr.id);
                           try {
                             await apiFetch(`/api/hr/users/${usr.id}/role`, {
                               method: 'PUT',
-                              body: JSON.stringify({ branchId: e.target.value }),
+                              body: JSON.stringify({ branchId: nextBranchId }),
                             });
                             await ctx.refreshAll();
                             ctx.notify('تم تحديث فرع المستخدم', 'ok');
                           } catch (err) {
                             ctx.notify(err instanceof Error ? err.message : 'تعذر تعديل الفرع', 'err');
+                          } finally {
+                            setUserBusyId(null);
                           }
                         }}
                       >
@@ -2367,33 +2773,42 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                         <span>تخصيص الصلاحيات</span>
                       </button>
                     )}
-                    <button
-                      type="button"
-                      disabled={usr.id === ctx.user.id}
-                      onClick={async () => {
-                        try {
-                          await apiFetch(`/api/hr/users/${usr.id}/toggle`, { method: 'PUT' });
-                          await ctx.refreshAll();
-                          ctx.notify(usr.active ? 'تم تعطيل حساب العامل وإنهاء جلساته النشطة' : 'تم إعادة تفعيل حساب العامل', 'ok');
-                        } catch (err) {
-                          ctx.notify(err instanceof Error ? err.message : 'تعذر التبديل', 'err');
-                        }
-                      }}
-                      className={`${btnSecondary} min-h-[40px] px-3 text-[13px]`}
-                    >
-                      {usr.active ? 'تعطيل' : 'تفعيل'}
-                    </button>
-                    {usr.role_key !== 'platform' && !(usr.role_key === 'owner' && ownerCount <= 1) && usr.id !== ctx.user.id && (
+                    {usr.role_key !== 'platform' && ctx.can('ORV-080', 'edit') && (
                       <button
                         type="button"
-                        data-testid={`delete-user-${usr.id}`}
-                        onClick={() => setDeletingUser(usr)}
-                        className={`${btnDanger} min-h-[40px] px-3 text-[13px]`}
+                        disabled={usr.id === ctx.user.id || userBusyId === usr.id}
+                        onClick={async () => {
+                          setUserBusyId(usr.id);
+                          try {
+                            await apiFetch(`/api/hr/users/${usr.id}/toggle`, { method: 'PUT' });
+                            await ctx.refreshAll();
+                            ctx.notify(usr.active ? 'تم تعطيل حساب العامل وإنهاء جلساته النشطة' : 'تم إعادة تفعيل حساب العامل', 'ok');
+                          } catch (err) {
+                            ctx.notify(err instanceof Error ? err.message : 'تعذر التبديل', 'err');
+                          } finally {
+                            setUserBusyId(null);
+                          }
+                        }}
+                        className={`${btnSecondary} min-h-[40px] px-3 text-[13px]`}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>حذف</span>
+                        {userBusyId === usr.id ? 'جارٍ...' : usr.active ? 'تعطيل' : 'تفعيل'}
                       </button>
                     )}
+                    {usr.role_key !== 'platform' &&
+                      ctx.can('ORV-080', 'delete') &&
+                      !(usr.role_key === 'owner' && ownerCount <= 1) &&
+                      usr.id !== ctx.user.id && (
+                        <button
+                          type="button"
+                          data-testid={`delete-user-${usr.id}`}
+                          disabled={userBusyId === usr.id}
+                          onClick={() => setDeletingUser(usr)}
+                          className={`${btnDanger} min-h-[40px] px-3 text-[13px]`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>حذف</span>
+                        </button>
+                      )}
                   </div>
                 </div>
               );
@@ -2431,14 +2846,29 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     data-testid="save-user-info-btn"
                     disabled={userInfoSaving}
                     onClick={async () => {
+                      const cleanName = editUName.trim();
+                      const cleanEmail = editUEmail.trim();
+                      if (!cleanName) {
+                        setEditUserError('اسم المستخدم مطلوب.');
+                        return;
+                      }
+                      if (!cleanEmail || !emailRegex.test(cleanEmail)) {
+                        setEditUserError('أدخل بريداً إلكترونياً صالحاً.');
+                        return;
+                      }
+                      if (editUPass.trim() && editUPass.trim().length < 6) {
+                        setEditUserError('كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.');
+                        return;
+                      }
+                      setEditUserError('');
                       setUserInfoSaving(true);
                       try {
                         await apiFetch(`/api/hr/users/${editingUserInfo.id}`, {
                           method: 'PUT',
                           body: JSON.stringify({
-                            name: editUName,
-                            email: editUEmail,
-                            phone: editUPhone,
+                            name: cleanName,
+                            email: cleanEmail,
+                            phone: editUPhone.trim(),
                             employeeId: editUEmpId || null,
                             allowedWarehouses: editUWhIds,
                             newPassword: editUPass.trim() ? editUPass.trim() : undefined,
@@ -2448,14 +2878,16 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                         setEditingUserInfo(null);
                         ctx.notify('تم تحديث بيانات المستخدم بنجاح', 'ok');
                       } catch (err) {
-                        ctx.notify(err instanceof Error ? err.message : 'تعذر التحديث', 'err');
+                        const msg = err instanceof Error ? err.message : 'تعذر التحديث';
+                        setEditUserError(msg);
+                        ctx.notify(msg, 'err');
                       } finally {
                         setUserInfoSaving(false);
                       }
                     }}
                     className={btnPrimary}
                   >
-                    حفظ التعديلات
+                    {userInfoSaving ? 'جارٍ الحفظ...' : 'حفظ التعديلات'}
                   </button>
                 </div>
               )
@@ -2463,29 +2895,48 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
           >
             {editingUserInfo && (
               <div className="space-y-3 text-xs">
+                {editUserError && (
+                  <div className="p-2.5 rounded-[var(--r-sm)] bg-[var(--expense-soft)] border border-[var(--expense)]/30 text-xs font-semibold text-[var(--expense)]">
+                    {editUserError}
+                  </div>
+                )}
                 <div>
-                  <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">الاسم</label>
-                  <input className={inputCls} value={editUName} onChange={(e) => setEditUName(e.target.value)} />
+                  <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">الاسم *</label>
+                  <input className={inputCls} value={editUName} onChange={(e) => { setEditUName(e.target.value); setEditUserError(''); }} />
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">البريد الإلكتروني</label>
-                    <input className={inputCls} value={editUEmail} onChange={(e) => setEditUEmail(e.target.value)} />
+                    <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">البريد الإلكتروني *</label>
+                    <input dir="ltr" type="email" className={inputCls} value={editUEmail} onChange={(e) => { setEditUEmail(e.target.value); setEditUserError(''); }} />
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">الجوال</label>
-                    <input className={inputCls} value={editUPhone} onChange={(e) => setEditUPhone(e.target.value)} />
+                    <input dir="ltr" className={inputCls} value={editUPhone} onChange={(e) => setEditUPhone(e.target.value)} />
                   </div>
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">كلمة مرور جديدة (اتركه فارغاً للإبقاء على الحالية)</label>
-                  <input
-                    type="password"
-                    className={inputCls}
-                    value={editUPass}
-                    onChange={(e) => setEditUPass(e.target.value)}
-                    placeholder="6 أحرف على الأقل عند التغيير"
-                  />
+                  <div className="relative">
+                    <input
+                      type={editUserShowPass ? 'text' : 'password'}
+                      dir="ltr"
+                      className={`${inputCls} pe-10`}
+                      value={editUPass}
+                      onChange={(e) => { setEditUPass(e.target.value); setEditUserError(''); }}
+                      placeholder="6 أحرف على الأقل عند التغيير"
+                    />
+                    <button
+                      type="button"
+                      aria-label={editUserShowPass ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                      onClick={() => setEditUserShowPass((v) => !v)}
+                      className="absolute inset-y-0 end-0 w-10 inline-flex items-center justify-center text-[var(--text-muted)] cursor-pointer"
+                    >
+                      {editUserShowPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)] mt-1">
+                    تغيير كلمة المرور ينهي جميع جلسات المستخدم النشطة فوراً.
+                  </div>
                 </div>
                 {(ctx.ops?.employees || []).length > 0 && (
                   <div>
@@ -2681,52 +3132,79 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   </button>
 
                   {showFinePermMatrix && (
-                    <div className="max-h-72 overflow-y-auto border border-[var(--border)] rounded-[var(--r-tile)] divide-y divide-[var(--border)]">
-                      {SCREENS.filter(
-                        (s) => s.id >= 7 && (editingPermUser.role_key === 'owner' || !isOwnerOnlyScreen(s.code)),
-                      ).map((s) => {
-                        const isWildUser = Boolean(userPermDraft['*']?.includes('*' as never));
-                        const arr = (userPermDraft[s.code] || []) as string[];
-                        return (
-                          <div key={s.code} className="p-2.5 space-y-2 text-xs">
-                            <div className="min-w-0">
-                              <span className="font-mono-num text-[var(--brand)] me-1.5">{s.code}</span>
-                              <span className="font-medium text-[var(--text)]">{s.nameAr}</span>
+                    <div className="space-y-2">
+                      <div className="relative">
+                        <Search className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          className={`${inputCls} ps-9 ${permScreenSearch ? 'pe-10' : ''}`}
+                          value={permScreenSearch}
+                          onChange={(e) => setPermScreenSearch(e.target.value)}
+                          placeholder="بحث عن شاشة (مثال: المبيعات أو ORV-012)..."
+                        />
+                        {permScreenSearch && (
+                          <button
+                            type="button"
+                            aria-label="مسح البحث"
+                            onClick={() => setPermScreenSearch('')}
+                            className="absolute end-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-[var(--r-xs)] inline-flex items-center justify-center text-[var(--text-muted)] active:text-[var(--text)] cursor-pointer"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                      <div className="max-h-72 overflow-y-auto border border-[var(--border)] rounded-[var(--r-tile)] divide-y divide-[var(--border)]">
+                        {SCREENS.filter((s) => {
+                          if (s.id < 7) return false;
+                          if (editingPermUser.role_key !== 'owner' && isOwnerOnlyScreen(s.code)) return false;
+                          const q = permScreenSearch.trim().toLowerCase();
+                          if (!q) return true;
+                          return `${s.code} ${s.nameAr}`.toLowerCase().includes(q);
+                        }).map((s) => {
+                          const isWildUser = Boolean(userPermDraft['*']?.includes('*' as never));
+                          const arr = (userPermDraft[s.code] || []) as string[];
+                          return (
+                            <div key={s.code} className="p-2.5 space-y-2 text-xs">
+                              <div className="min-w-0">
+                                <span className="font-mono-num text-[var(--brand)] me-1.5">{s.code}</span>
+                                <span className="font-medium text-[var(--text)]">{s.nameAr}</span>
+                              </div>
+                              <div className="grid grid-cols-4 gap-1.5">
+                                {(['view', 'add', 'edit', 'delete', 'approve', 'post', 'void', 'export'] as PermissionAction[]).map((act) => {
+                                  const checked = isWildUser || arr.includes('*') || arr.includes(act);
+                                  return (
+                                    <label key={act} className="inline-flex items-center gap-1 cursor-pointer text-[11px] text-[var(--text-muted)]">
+                                      <input
+                                        type="checkbox"
+                                        disabled={isWildUser}
+                                        checked={checked}
+                                        onChange={(e) => {
+                                          const next = new Set(arr);
+                                          if (e.target.checked) {
+                                            next.add(act);
+                                            if (act !== 'view') next.add('view');
+                                          } else if (act === 'view') {
+                                            next.clear();
+                                          } else {
+                                            next.delete(act);
+                                          }
+                                          setUserPermDraft((p) => {
+                                            const copy = { ...p };
+                                            if (next.size > 0) copy[s.code] = Array.from(next) as PermissionAction[];
+                                            else delete copy[s.code];
+                                            return copy;
+                                          });
+                                        }}
+                                        className="accent-[var(--brand)]"
+                                      />
+                                      <span>{ACTION_LABELS_AR[act]}</span>
+                                    </label>
+                                  );
+                                })}
+                              </div>
                             </div>
-                            <div className="grid grid-cols-4 gap-1.5">
-                              {(['view', 'add', 'edit', 'delete', 'approve', 'post', 'void', 'export'] as PermissionAction[]).map((act) => {
-                                const checked = isWildUser || arr.includes('*') || arr.includes(act);
-                                return (
-                                  <label key={act} className="inline-flex items-center gap-1 cursor-pointer text-[11px] text-[var(--text-muted)]">
-                                    <input
-                                      type="checkbox"
-                                      disabled={isWildUser}
-                                      checked={checked}
-                                      onChange={(e) => {
-                                        const next = new Set(arr);
-                                        if (e.target.checked) {
-                                          next.add(act);
-                                          if (act !== 'view') next.add('view');
-                                        } else {
-                                          next.delete(act);
-                                        }
-                                        setUserPermDraft((p) => {
-                                          const copy = { ...p };
-                                          if (next.size > 0) copy[s.code] = Array.from(next) as PermissionAction[];
-                                          else delete copy[s.code];
-                                          return copy;
-                                        });
-                                      }}
-                                      className="accent-[var(--brand)]"
-                                    />
-                                    <span>{ACTION_LABELS_AR[act]}</span>
-                                  </label>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -3415,6 +3893,21 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     ].filter((t) => ctx.can(t.id) && (ctx.user.roleKey !== 'platform' || ['ORV-116', 'ORV-120'].includes(t.id)));
     void settingsTabs;
 
+    const DOC_PREFIX_CONFIG: Array<{ kind: string; labelAr: string; defaultPrefix: string }> = [
+      { kind: 'sale', labelAr: 'فاتورة مبيعات', defaultPrefix: 'INV' },
+      { kind: 'quote', labelAr: 'عرض سعر', defaultPrefix: 'QTE' },
+      { kind: 'order', labelAr: 'أمر شراء', defaultPrefix: 'ORD' },
+      { kind: 'purchase', labelAr: 'فاتورة مشتريات', defaultPrefix: 'PUR' },
+      { kind: 'sale_return', labelAr: 'مرتجع مبيعات', defaultPrefix: 'RET' },
+      { kind: 'purchase_return', labelAr: 'مرتجع مشتريات', defaultPrefix: 'PRET' },
+      { kind: 'receipt', labelAr: 'سند قبض', defaultPrefix: 'REC' },
+      { kind: 'payment', labelAr: 'سند صرف', defaultPrefix: 'PAY' },
+      { kind: 'transfer', labelAr: 'تحويل بين الحسابات', defaultPrefix: 'TRF' },
+      { kind: 'expense', labelAr: 'سند مصروف', defaultPrefix: 'EXP' },
+      { kind: 'stocktake', labelAr: 'محضر جرد', defaultPrefix: 'STK' },
+      { kind: 'manual_journal', labelAr: 'قيد يومية يدوي', defaultPrefix: 'JRN' },
+    ];
+
     if (sc === 'ORV-111') {
       const defBranchId = ctx.settings.defaultBranchId || 'br-main';
       return (
@@ -3574,21 +4067,6 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     }
 
     if (sc === 'ORV-112') {
-      const DOC_PREFIX_CONFIG: Array<{ kind: string; labelAr: string; defaultPrefix: string }> = [
-        { kind: 'sale', labelAr: 'فاتورة مبيعات', defaultPrefix: 'INV' },
-        { kind: 'quote', labelAr: 'عرض سعر', defaultPrefix: 'QTE' },
-        { kind: 'order', labelAr: 'أمر شراء', defaultPrefix: 'ORD' },
-        { kind: 'purchase', labelAr: 'فاتورة مشتريات', defaultPrefix: 'PUR' },
-        { kind: 'sale_return', labelAr: 'مرتجع مبيعات', defaultPrefix: 'RET' },
-        { kind: 'purchase_return', labelAr: 'مرتجع مشتريات', defaultPrefix: 'PRET' },
-        { kind: 'receipt', labelAr: 'سند قبض', defaultPrefix: 'REC' },
-        { kind: 'payment', labelAr: 'سند صرف', defaultPrefix: 'PAY' },
-        { kind: 'transfer', labelAr: 'تحويل بين الحسابات', defaultPrefix: 'TRF' },
-        { kind: 'expense', labelAr: 'سند مصروف', defaultPrefix: 'EXP' },
-        { kind: 'stocktake', labelAr: 'محضر جرد', defaultPrefix: 'STK' },
-        { kind: 'manual_journal', labelAr: 'قيد يومية يدوي', defaultPrefix: 'JRN' },
-      ];
-
       return (
         <div className="space-y-3">
           <ScreenHeader
@@ -3749,6 +4227,79 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             ))}
             {(ctx.ops?.exchangeRates || []).length === 0 && (
               <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد أسعار صرف مضافة بعد.</div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (sc === 'ORV-114') {
+      const canEditDocNum = ctx.can('ORV-114', 'edit');
+      return (
+        <div className="space-y-3" data-testid="doc-numbering-view">
+          <ScreenHeader
+            code="ORV-114"
+            lang={ctx.lang}
+            actions={
+              <button type="button" onClick={() => setSDocPrefixes({})} disabled={!canEditDocNum} className={`${btnSecondary} min-h-[42px] px-3 text-xs`}>
+                استعادة الافتراضي
+              </button>
+            }
+          />
+          <div className={`${cardCls} p-3.5 space-y-3`}>
+            <div>
+              <h2 className="font-bold text-sm text-[var(--text)]">بادئات ترقيم المستندات والسجلات</h2>
+              <p className="text-xs text-[var(--text-muted)] mt-0.5 leading-relaxed">
+                اضبط بادئة الترقيم التسلسلي لكل مستند داخل المنشأة (أحرف إنجليزية أو أرقام حتى 8 خانات).
+              </p>
+            </div>
+            <div className="space-y-2">
+              {DOC_PREFIX_CONFIG.map((cfg) => {
+                const prefixVal = sDocPrefixes[cfg.kind] ?? cfg.defaultPrefix;
+                return (
+                  <div key={cfg.kind} className="flex items-center justify-between gap-2 p-2.5 rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/40">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[var(--text)]">{cfg.labelAr}</div>
+                      <div className="text-[11px] font-mono-num text-[var(--text-muted)]" dir="ltr">
+                        مثال: {prefixVal || cfg.defaultPrefix}-0001
+                      </div>
+                    </div>
+                    <input
+                      className={`${inputCls} w-24 text-center tabular-nums uppercase py-1.5 min-h-[44px]`}
+                      maxLength={8}
+                      dir="ltr"
+                      disabled={!canEditDocNum}
+                      value={prefixVal}
+                      onChange={(e) =>
+                        setSDocPrefixes((prev) => ({
+                          ...prev,
+                          [cfg.kind]: e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 8),
+                        }))
+                      }
+                    />
+                  </div>
+                );
+              })}
+            </div>
+            {canEditDocNum && (
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await apiFetch('/api/settings', {
+                      method: 'PUT',
+                      body: JSON.stringify({ docPrefixes: sDocPrefixes }),
+                    });
+                    await ctx.refreshAll();
+                    ctx.notify('تم حفظ إعدادات ترقيم المستندات بنجاح', 'ok');
+                  } catch (err) {
+                    ctx.notify(err instanceof Error ? err.message : 'تعذر حفظ إعدادات الترقيم', 'err');
+                  }
+                }}
+                className={`${btnPrimary} w-full`}
+              >
+                حفظ ترقيم المستندات
+              </button>
             )}
           </div>
         </div>
@@ -6257,92 +6808,257 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
 
   // ==================== ORV-133..137 INTEGRATIONS & SMART ALERTS ====================
   if (['ORV-133', 'ORV-134', 'ORV-135', 'ORV-136', 'ORV-137'].includes(sc)) {
+    const allApiKeys = ctx.ops?.apikeys || [];
+    const filteredApiKeys = allApiKeys.filter((k) => {
+      if (apiKeyStatusFilter === 'active' && !k.active) return false;
+      if (apiKeyStatusFilter === 'inactive' && k.active) return false;
+      const q = apiKeySearch.trim().toLowerCase();
+      if (!q) return true;
+      return `${k.name} ${k.key_prefix} ${k.role_scope || ''} ${k.scopes || ''}`.toLowerCase().includes(q);
+    });
+    const isOwner = ctx.user.roleKey === 'owner';
+
     return (
       <div className="space-y-3">
         <ScreenHeader code={sc} lang={ctx.lang} />
         <div className="space-y-3">
           <div className={`${cardCls} p-3.5 space-y-3`}>
             <h2 className="font-bold text-sm flex items-center gap-2 text-[var(--text)]"><KeyRound className="w-4 h-4 text-[var(--brand)]" /><span>مفاتيح الربط البرمجي API</span></h2>
-            <div className="space-y-2">
-              <input className={inputCls} value={apiKeyName} onChange={(e) => setApiKeyName(e.target.value)} placeholder="اسم التكامل الخارجي" />
-              <div className="flex gap-2">
-                <select className={`${inputCls} flex-1`} value={apiKeyScopes} onChange={(e) => setApiKeyScopes(e.target.value as 'read,write' | 'read')}>
-                  <option value="read,write">قراءة وكتابة (read,write)</option>
-                  <option value="read">قراءة فقط (read)</option>
-                </select>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      const res = await apiFetch<{ plainKeyOnce: string }>('/api/integrations/apikeys', {
-                        method: 'POST',
-                        body: JSON.stringify({ name: apiKeyName || 'ERP Sync', scopes: apiKeyScopes }),
-                      });
-                      setCreatedKey(res.plainKeyOnce);
-                      setApiKeyName('');
-                      await ctx.refreshAll();
-                      ctx.notify('تم توليد مفتاح الربط بنجاح', 'ok');
-                    } catch (err) {
-                      ctx.notify(err instanceof Error ? err.message : 'تعذر إنشاء المفتاح', 'err');
-                    }
-                  }}
-                  className={`${btnPrimary} shrink-0`}
-                >
-                  إنشاء مفتاح
-                </button>
+            {!isOwner ? (
+              <div className="p-3 rounded-[var(--r-tile)] bg-[var(--surface-2)] text-xs text-[var(--text-muted)]">
+                إدارة مفاتيح الربط البرمجي مقتصرة على مالك المنشأة.
               </div>
-            </div>
-            {createdKey && (
-              <div className="p-3 rounded-[var(--r-tile)] bg-[var(--income-soft)] text-[var(--income)] border border-[var(--income)]/25 font-mono-num text-xs break-all">
-                المفتاح (يظهر مرة واحدة): {createdKey}
-              </div>
-            )}
-            <div className="divide-y divide-[var(--border)]">
-              {(ctx.ops?.apikeys || []).map((k) => (
-                <div key={k.id} className="py-2.5 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[14.5px] font-bold text-[var(--text)]">{k.name}</div>
-                    <div className="font-mono-num text-[12.5px] font-medium text-[var(--text-muted)]">
-                      {k.key_prefix}•••• · {k.scopes} · <span className={k.active ? 'text-[var(--income)] font-bold' : 'text-[var(--expense)] font-bold'}>{k.active ? 'نشط' : 'معطل'}</span>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {ctx.can('ORV-133', 'edit') && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            await apiFetch(`/api/integrations/apikeys/${k.id}/toggle`, { method: 'PUT' });
-                            await ctx.refreshAll();
-                            ctx.notify('تم تحديث حالة المفتاح', 'ok');
-                          } catch (err) {
-                            ctx.notify(err instanceof Error ? err.message : 'تعذر تحديث حالة المفتاح', 'err');
+            ) : !ctx.ops ? (
+              <div className="py-5 text-center text-[13.5px] font-medium text-[var(--text-muted)]">جاري تحميل مفاتيح الربط...</div>
+            ) : (
+              <>
+                {ctx.can('ORV-133', 'add') && (
+                  <div className="space-y-2">
+                    {apiKeyError && (
+                      <div className="p-2.5 rounded-[var(--r-sm)] bg-[var(--expense-soft)] border border-[var(--expense)]/30 text-xs font-semibold text-[var(--expense)]">
+                        {apiKeyError}
+                      </div>
+                    )}
+                    <input
+                      className={inputCls}
+                      value={apiKeyName}
+                      onChange={(e) => {
+                        setApiKeyName(e.target.value);
+                        setApiKeyError('');
+                      }}
+                      placeholder="اسم التكامل الخارجي *"
+                      maxLength={120}
+                    />
+                    <div className="grid grid-cols-1 gap-2">
+                      <select
+                        className={inputCls}
+                        value={apiKeyRoleScope}
+                        onChange={(e) => {
+                          const nextScope = e.target.value as 'sales' | 'inventory' | 'readonly_reports' | 'accounting_read';
+                          setApiKeyRoleScope(nextScope);
+                          if (nextScope === 'readonly_reports' || nextScope === 'accounting_read') {
+                            setApiKeyScopes('read');
                           }
                         }}
-                        className={`${btnSecondary} min-h-[40px] px-3 text-[13px]`}
                       >
-                        {k.active ? 'تعطيل' : 'تفعيل'}
-                      </button>
-                    )}
-                    {ctx.can('ORV-133', 'delete') && (
+                        <option value="sales">نطاق المبيعات والعملاء (بدون محاسبة)</option>
+                        <option value="inventory">نطاق المخزون والأصناف</option>
+                        <option value="readonly_reports">تقارير عامة (قراءة فقط)</option>
+                        <option value="accounting_read">قراءة محاسبية (قراءة فقط)</option>
+                      </select>
+                      <div className="flex gap-2">
+                        <select
+                          className={`${inputCls} flex-1`}
+                          value={apiKeyRoleScope === 'readonly_reports' || apiKeyRoleScope === 'accounting_read' ? 'read' : apiKeyScopes}
+                          disabled={apiKeyRoleScope === 'readonly_reports' || apiKeyRoleScope === 'accounting_read'}
+                          onChange={(e) => setApiKeyScopes(e.target.value as 'read,write' | 'read')}
+                        >
+                          <option value="read">قراءة فقط (read)</option>
+                          <option value="read,write">قراءة وكتابة (read,write)</option>
+                        </select>
+                        <button
+                          type="button"
+                          disabled={apiKeyBusyId === 'new'}
+                          onClick={async () => {
+                            const cleanName = apiKeyName.trim();
+                            if (!cleanName) {
+                              setApiKeyError('أدخل اسماً واضحاً لمفتاح الربط الخارجي.');
+                              return;
+                            }
+                            setApiKeyError('');
+                            setApiKeyBusyId('new');
+                            try {
+                              const effectiveScopes =
+                                apiKeyRoleScope === 'readonly_reports' || apiKeyRoleScope === 'accounting_read' ? 'read' : apiKeyScopes;
+                              const res = await apiFetch<{ plainKeyOnce: string }>('/api/integrations/apikeys', {
+                                method: 'POST',
+                                body: JSON.stringify({
+                                  name: cleanName,
+                                  scopes: effectiveScopes,
+                                  roleScope: apiKeyRoleScope,
+                                }),
+                              });
+                              setCreatedKey(res.plainKeyOnce);
+                              setApiKeyName('');
+                              await ctx.refreshAll();
+                              ctx.notify('تم توليد مفتاح الربط بنجاح', 'ok');
+                            } catch (err) {
+                              const msg = err instanceof Error ? err.message : 'تعذر إنشاء المفتاح';
+                              setApiKeyError(msg);
+                              ctx.notify(msg, 'err');
+                            } finally {
+                              setApiKeyBusyId(null);
+                            }
+                          }}
+                          className={`${btnPrimary} shrink-0`}
+                        >
+                          {apiKeyBusyId === 'new' ? 'جارٍ الإنشاء...' : 'إنشاء مفتاح'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {createdKey && (
+                  <div className="p-3 rounded-[var(--r-tile)] bg-[var(--income-soft)] text-[var(--income)] border border-[var(--income)]/25 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="font-mono-num text-xs break-all">
+                        المفتاح (يظهر مرة واحدة ولن يُعرض مجدداً): {createdKey}
+                      </div>
                       <button
                         type="button"
-                        onClick={() => setPendingDeleteApiKey({ id: k.id, name: k.name || k.id })}
-                        className={`${btnDanger} min-h-[40px] px-3`}
-                        title="حذف مفتاح الربط"
+                        aria-label="إغلاق رسالة المفتاح"
+                        onClick={() => setCreatedKey('')}
+                        className="w-7 h-7 rounded-[var(--r-xs)] inline-flex items-center justify-center shrink-0 cursor-pointer"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <X className="w-4 h-4" />
                       </button>
-                    )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard?.writeText(createdKey);
+                          ctx.notify('تم نسخ المفتاح', 'ok');
+                        } catch {
+                          ctx.notify('تعذر النسخ التلقائي — انسخ المفتاح يدوياً', 'err');
+                        }
+                      }}
+                      className={`${btnSecondary} min-h-[36px] px-3 text-xs`}
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>نسخ المفتاح</span>
+                    </button>
                   </div>
+                )}
+
+                {allApiKeys.length > 0 && (
+                  <div className="flex items-center gap-2 pt-1 border-t border-[var(--border)]">
+                    <div className="relative flex-1 min-w-0">
+                      <Search className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        className={`${inputCls} ps-9 ${apiKeySearch ? 'pe-10' : ''}`}
+                        value={apiKeySearch}
+                        onChange={(e) => setApiKeySearch(e.target.value)}
+                        placeholder="بحث في مفاتيح الربط..."
+                      />
+                      {apiKeySearch && (
+                        <button
+                          type="button"
+                          aria-label="مسح البحث"
+                          onClick={() => setApiKeySearch('')}
+                          className="absolute end-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-[var(--r-xs)] inline-flex items-center justify-center text-[var(--text-muted)] cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                    <select
+                      className={`${inputCls} w-28 shrink-0`}
+                      value={apiKeyStatusFilter}
+                      onChange={(e) => setApiKeyStatusFilter(e.target.value as 'all' | 'active' | 'inactive')}
+                      aria-label="تصفية بحالة المفتاح"
+                    >
+                      <option value="all">الكل</option>
+                      <option value="active">نشط</option>
+                      <option value="inactive">معطل</option>
+                    </select>
+                  </div>
+                )}
+
+                <div className="divide-y divide-[var(--border)]">
+                  {filteredApiKeys.map((k) => {
+                    const scopeLabel =
+                      k.role_scope === 'sales'
+                        ? 'مبيعات'
+                        : k.role_scope === 'inventory'
+                          ? 'مخزون'
+                          : k.role_scope === 'readonly_reports'
+                            ? 'تقارير قراءة'
+                            : k.role_scope === 'accounting_read'
+                              ? 'محاسبة قراءة'
+                              : 'غير صالح';
+                    const isBusy = apiKeyBusyId === k.id;
+                    return (
+                      <div key={k.id} className="py-2.5 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[14.5px] font-bold text-[var(--text)] truncate">{k.name}</div>
+                          <div className="font-mono-num text-[12.5px] font-medium text-[var(--text-muted)] break-all">
+                            {k.key_prefix}•••• · {scopeLabel} · {k.scopes} ·{' '}
+                            <span className={k.active ? 'text-[var(--income)] font-bold' : 'text-[var(--expense)] font-bold'}>
+                              {k.active ? 'نشط' : 'معطل'}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {ctx.can('ORV-133', 'edit') && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={async () => {
+                                setApiKeyBusyId(k.id);
+                                try {
+                                  await apiFetch(`/api/integrations/apikeys/${k.id}/toggle`, { method: 'PUT' });
+                                  await ctx.refreshAll();
+                                  ctx.notify(k.active ? 'تم تعطيل مفتاح الربط' : 'تم تفعيل مفتاح الربط', 'ok');
+                                } catch (err) {
+                                  ctx.notify(err instanceof Error ? err.message : 'تعذر تحديث حالة المفتاح', 'err');
+                                } finally {
+                                  setApiKeyBusyId(null);
+                                }
+                              }}
+                              className={`${btnSecondary} min-h-[40px] px-3 text-[13px]`}
+                            >
+                              {isBusy ? 'جارٍ...' : k.active ? 'تعطيل' : 'تفعيل'}
+                            </button>
+                          )}
+                          {ctx.can('ORV-133', 'delete') && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setPendingDeleteApiKey({ id: k.id, name: k.name || k.id })}
+                              className={`${btnDanger} min-h-[40px] px-3`}
+                              title="حذف مفتاح الربط"
+                              aria-label={`حذف مفتاح ${k.name}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {filteredApiKeys.length === 0 && (
+                    <div className="py-4 text-center text-[13.5px] font-medium text-[var(--text-muted)]">
+                      {allApiKeys.length === 0 ? 'لا توجد مفاتيح ربط برمجي مضافة.' : 'لا توجد مفاتيح مطابقة للبحث أو التصفية.'}
+                    </div>
+                  )}
                 </div>
-              ))}
-              {(ctx.ops?.apikeys || []).length === 0 && (
-                <div className="py-4 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد مفاتيح ربط برمجي مضافة.</div>
-              )}
-            </div>
+              </>
+            )}
           </div>
 
+          {ctx.user.roleKey !== 'platform' && (
           <div className={`${cardCls} p-3.5 space-y-2.5`}>
             <h2 className="font-extrabold text-[15px] text-[var(--text)]">مشاركة واتساب والبريد المباشرة</h2>
             <input className={`${inputCls} font-mono-num`} value={waPhone} onChange={(e) => setWaPhone(e.target.value)} placeholder="9665xxxxxxxx" />
@@ -6357,8 +7073,10 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               </a>
             </div>
           </div>
+          )}
         </div>
 
+        {ctx.user.roleKey !== 'platform' && (
         <div className={`${cardCls} p-3.5 space-y-2.5`}>
           <h2 className="font-extrabold text-[15px] text-[var(--text)]">قواعد التنبيهات الذكية والقنوات</h2>
           <div className="grid grid-cols-2 gap-2">
@@ -6390,6 +7108,31 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             </button>
           </div>
         </div>
+        )}
+        <ConfirmSheet
+          open={Boolean(pendingDeleteApiKey)}
+          title="تأكيد حذف مفتاح الربط"
+          message={`هل أنت متأكد من حذف وإلغاء مفتاح الربط (${pendingDeleteApiKey?.name || ''}) نهائياً؟ ستتوقف جميع التطبيقات المرتبطة به.`}
+          confirmLabel={deleteBusy ? 'جارٍ الحذف...' : 'حذف المفتاح'}
+          cancelLabel="تراجع"
+          tone="danger"
+          busy={deleteBusy}
+          onCancel={() => setPendingDeleteApiKey(null)}
+          onConfirm={async () => {
+            if (!pendingDeleteApiKey) return;
+            setDeleteBusy(true);
+            try {
+              await apiFetch(`/api/integrations/apikeys/${pendingDeleteApiKey.id}`, { method: 'DELETE' });
+              setPendingDeleteApiKey(null);
+              await ctx.refreshAll();
+              ctx.notify('تم حذف مفتاح الربط بنجاح', 'ok');
+            } catch (err) {
+              ctx.notify(err instanceof Error ? err.message : 'تعذر حذف المفتاح', 'err');
+            } finally {
+              setDeleteBusy(false);
+            }
+          }}
+        />
       </div>
     );
   }
@@ -6544,5 +7287,97 @@ cd android && ./gradlew assembleRelease bundleRelease`}
     );
   }
 
+  // ==================== ORV-140 TEST & HANDOVER ACCOUNTS ====================
+  if (sc === 'ORV-140') {
+    return <DeveloperTestAccountsView ctx={ctx} />;
+  }
+
   return null;
+}
+
+function DeveloperTestAccountsView({ ctx }: { ctx: AppCtx }) {
+  const [accounts, setAccounts] = useState<Array<{ email: string; roleKey: string; labelAr: string; labelEn?: string; taglineAr?: string; descAr?: string }>>([]);
+  const [loading, setLoading] = useState(true);
+  const [disabledMsg, setDisabledMsg] = useState<string | null>(null);
+
+  const loadAccounts = useCallback(() => {
+    setLoading(true);
+    setDisabledMsg(null);
+    apiFetch<{ accounts: Array<{ email: string; roleKey: string; labelAr: string; labelEn?: string; taglineAr?: string; descAr?: string }> }>('/api/auth/test-accounts')
+      .then((res) => {
+        setAccounts(res.accounts || []);
+        setDisabledMsg(null);
+      })
+      .catch((err: unknown) => {
+        setAccounts([]);
+        setDisabledMsg(err instanceof Error ? err.message : 'حسابات المعاينة التجريبية معطّلة في هذه البيئة.');
+      })
+      .finally(() => {
+        setLoading(false);
+      });
+  }, []);
+
+  useEffect(() => {
+    loadAccounts();
+  }, [loadAccounts]);
+
+  return (
+    <div className="space-y-3" data-testid="developer-test-accounts-view">
+      <ScreenHeader code="ORV-140" lang={ctx.lang} />
+      <div className={`${cardCls} p-3.5 space-y-2`}>
+        <div className="flex items-center gap-2 font-extrabold text-[14.5px] text-[var(--text)]">
+          <Users className="w-4 h-4 text-[var(--brand)]" />
+          <span>حسابات الاختبار التجريبية ({ctx.demoMode ? 'الوضع التجريبي مفعّل' : 'الوضع الإنتاجي'})</span>
+        </div>
+        <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+          يعرض هذا الدليل الحسابات التجريبية المعتمدة للمنشأة الافتراضية (5 أدوار تشغيلية، ويُحجب حساب مسؤول المنصة وكلمات المرور تماماً).
+        </p>
+      </div>
+
+      {loading ? (
+        <div className={`${cardCls} p-6 text-center text-xs text-[var(--text-muted)]`}>جاري تحميل قائمة الحسابات...</div>
+      ) : disabledMsg ? (
+        <div className={`${cardCls} p-4 space-y-3`}>
+          <div className="text-xs text-[var(--warning)] font-semibold leading-relaxed">{disabledMsg}</div>
+          <button type="button" onClick={loadAccounts} className={`${btnSecondary} min-h-[40px] px-3 text-xs`}>
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>إعادة المحاولة</span>
+          </button>
+        </div>
+      ) : accounts.length === 0 ? (
+        <div className={`${cardCls} p-6 text-center text-xs text-[var(--text-muted)]`}>لا توجد حسابات اختبار متاحة حالياً.</div>
+      ) : (
+        <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
+          {accounts.map((acc) => (
+            <div key={acc.email} className="px-3.5 py-3 flex items-center justify-between gap-2.5">
+              <div className="min-w-0">
+                <div className="text-[14px] font-bold text-[var(--text)]">{acc.labelAr || acc.roleKey}</div>
+                <div className="text-[12.5px] font-mono-num text-[var(--brand)] truncate" dir="ltr">
+                  {acc.email}
+                </div>
+                {(acc.taglineAr || acc.descAr) && (
+                  <div className="text-[11.5px] text-[var(--text-muted)] mt-0.5 leading-relaxed">{acc.descAr || acc.taglineAr}</div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard?.writeText(acc.email);
+                    ctx.notify(`تم نسخ البريد: ${acc.email}`, 'ok');
+                  } catch {
+                    ctx.notify(acc.email, 'ok');
+                  }
+                }}
+                className={`${btnSecondary} min-h-[40px] px-3 text-xs shrink-0`}
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>نسخ</span>
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }

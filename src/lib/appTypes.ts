@@ -87,6 +87,7 @@ export interface DocRow {
   supplier_invoice_no?: string | null;
   rep_id: string | null;
   branch_id: string | null;
+  warehouse_id?: string | null;
   cost_center_id: string | null;
   orig_doc_id: string | null;
   shift_id: string | null;
@@ -165,7 +166,7 @@ export interface OperationsBundle {
   assets?: Array<{ id: string; name: string; category: string; cost: number; life_years: number; method: string; accum: number; status: string; created_at: string }>;
   shifts?: Array<{ id: string; code: string; opening: number; expected: number; actual: number; diff: number; status: string; opened_at: string; closed_at: string | null }>;
   audit?: Array<{ id: string; action: string; entity: string; entity_id: string; before_json: string | null; after_json: string | null; reason: string | null; user_name: string; at: string }>;
-  apikeys?: Array<{ id: string; name: string; key_prefix: string; scopes: string; active: number; created_at: string }>;
+  apikeys?: Array<{ id: string; name: string; key_prefix: string; scopes: string; role_scope?: string; active: number; created_at: string }>;
   rules?: Array<{ id: string; kind: string; channel: string; threshold: number; enabled: number }>;
   exchangeRates?: Array<{ id: string; currency: string; rate_to_base: number; updated_at: string }>;
   restricted?: boolean;
@@ -192,21 +193,97 @@ export interface DashboardData {
   roleProjection?: DashboardProjection;
 }
 
+export interface CashFlowStatementData {
+  period?: { from: string | null; to: string | null };
+  cashAtStart: number;
+  operatingActivities: {
+    netIncome: number;
+    depreciation: number;
+    arChange: number;
+    apChange: number;
+    inventoryChange: number;
+    otherWorkingCapital?: number;
+    netOperating: number;
+  };
+  investingActivities: { capex: number; netInvesting: number };
+  financingActivities: { capital: number; retained: number; netFinancing: number };
+  netCashFlow: number;
+  cashAtEnd: number;
+}
+
+export interface PaginatedDocsResponse {
+  docs: DocRow[];
+  pagination?: {
+    page: number;
+    pageSize: number;
+    total: number;
+    totalPages: number;
+    hasMore: boolean;
+  };
+  summary?: {
+    postedTotal: number;
+    postedCount: number;
+    draftsCount: number;
+    unpaidCount: number;
+    voidCount: number;
+  };
+}
+
+export interface ReportsSummaryData {
+  filters: {
+    from: string | null;
+    to: string | null;
+    partyId: string | null;
+    employeeId: string | null;
+    source: string | null;
+    expenseItem: string | null;
+    q: string | null;
+  };
+  counts: {
+    totalDocs: number;
+    postedDocs: number;
+    salesCount: number;
+    saleReturnsCount: number;
+    purchasesCount: number;
+    purchaseReturnsCount: number;
+    receiptsCount: number;
+    paymentsCount: number;
+    expensesCount: number;
+    openInvoicesCount: number;
+  };
+  totals: {
+    salesTotal: number;
+    salesPaid: number;
+    salesRem: number;
+    saleReturnsTotal: number;
+    netSales: number;
+    cogs: number;
+    purchasesTotal: number;
+    purchasesPaid: number;
+    purchasesRem: number;
+    purchaseReturnsTotal: number;
+    netPurchases: number;
+    receiptsTotal: number;
+    paymentsTotal: number;
+    expensesTotal: number;
+    expensesBySource: { custody: number; personal: number; rep_paid: number; cashbox: number };
+    payrollTotal: number;
+    repSalesTotal: number;
+    periodPostedResult: number;
+  };
+  expensesByItem: Array<{ label: string; count: number; total: number }>;
+}
+
 export interface AccountingOverview {
   accounts: AccountRow[];
-  journals: Array<{ id: string; doc_id: string; doc_kind: string; doc_code: string; date: string; memo: string; lines_json: string; debit: number; credit: number; reversal_of: string | null; posted_at: string }>;
+  journals: Array<{ id: string; doc_id: string; doc_kind: string; doc_code: string; doc_status?: string | null; cost_center_id?: string | null; date: string; memo: string; lines_json: string; debit: number; credit: number; reversal_of: string | null; posted_at: string }>;
   trialBalance: { rows: Array<{ code: string; nameAr: string; nameEn: string; type: string; debit: number; credit: number; drBal: number; crBal: number }>; totalDr: number; totalCr: number; balanced: boolean; diff: number };
-  incomeStatement: { sales: number; returns: number; netSales: number; cogs: number; grossProfit: number; opex: number; depreciation: number; payroll: number; adjustments: number; profit: number };
+  incomeStatement: { sales: number; returns: number; otherRevenue?: number; netSales: number; cogs: number; grossProfit: number; opex: number; depreciation: number; payroll: number; adjustments: number; otherOpex?: number; profit: number };
   fiscalYearRange?: { from: string; to: string; startMmDd: string; endMmDd: string };
-  fiscalIncomeStatement?: { sales: number; returns: number; netSales: number; cogs: number; grossProfit: number; opex: number; depreciation: number; payroll: number; adjustments: number; profit: number };
+  fiscalIncomeStatement?: { sales: number; returns: number; otherRevenue?: number; netSales: number; cogs: number; grossProfit: number; opex: number; depreciation: number; payroll: number; adjustments: number; otherOpex?: number; profit: number };
   balanceSheet: Record<string, number>;
-  cashFlow?: {
-    operatingActivities: { netIncome: number; depreciation: number; arChange: number; apChange: number; inventoryChange: number; netOperating: number };
-    investingActivities: { capex: number; netInvesting: number };
-    financingActivities: { capital: number; retained: number; netFinancing: number };
-    netCashFlow: number;
-    cashAtEnd: number;
-  };
+  cashFlow?: CashFlowStatementData;
+  fiscalCashFlow?: CashFlowStatementData;
   closedPeriods: Array<{ id: string; period: string; status: string; reason: string; closed_at: string }>;
   costCenters: Array<{ id: string; name: string; code: string; active: number }>;
 }

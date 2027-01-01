@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   ChevronLeft,
@@ -19,7 +19,8 @@ import {
   Warehouse,
   X,
 } from 'lucide-react';
-import type { AppCtx } from '../lib/appTypes';
+import { apiFetch } from '../lib/api';
+import type { AppCtx, DocRow, PaginatedDocsResponse } from '../lib/appTypes';
 import { exportReportTablePDF, exportRowsXLSX } from '../lib/exportPdfExcel';
 import { formatDateAr, formatMoney, formatNum, getLocalDateOffset, getLocalToday, labelKind } from '../lib/i18n';
 import {
@@ -225,13 +226,46 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
     setActiveInquiry(id);
   };
 
+  const [periodServerDocs, setPeriodServerDocs] = useState<DocRow[] | null>(null);
+
+  useEffect(() => {
+    if (!ctx.online) {
+      setPeriodServerDocs(null);
+      return;
+    }
+    let cancelled = false;
+    const loadAllPeriodDocs = async () => {
+      const collected: DocRow[] = [];
+      let page = 1;
+      while (page <= 25) {
+        const qs = new URLSearchParams({ paginated: '1', page: String(page), pageSize: '200' });
+        if (dateFrom) qs.set('from', dateFrom);
+        if (dateTo) qs.set('to', dateTo);
+        const res = await apiFetch<PaginatedDocsResponse>(`/api/docs?${qs.toString()}`);
+        if (cancelled) return;
+        collected.push(...(res.docs || []));
+        if (!res.pagination?.hasMore) break;
+        page += 1;
+      }
+      if (!cancelled) setPeriodServerDocs(collected);
+    };
+    loadAllPeriodDocs().catch(() => {
+      if (!cancelled) setPeriodServerDocs(null);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [dateFrom, dateTo, ctx.online, ctx.docs.length]);
+
+  const effectiveDocs = periodServerDocs ?? ctx.docs;
+
   // Compute live report for the active inquiry
   const report = useMemo<ComputedReport | null>(() => {
     if (!activeInquiry) return null;
     const periodSub = `الفترة: ${formatDateAr(dateFrom, ctx.lang)} — ${formatDateAr(dateTo, ctx.lang)}`;
-    const docsInPeriod = ctx.docs.filter((d) => inRange(d.date));
+    const docsInPeriod = effectiveDocs.filter((d) => inRange(d.date));
 
-    const parseLines = (d: (typeof ctx.docs)[number]) => {
+    const parseLines = (d: DocRow) => {
       try {
         return JSON.parse(d.lines_json || '[]') as Array<{
           itemId?: string;
@@ -526,7 +560,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
         const party = (isSup ? suppliers : customers).find((p) => p.id === selectedPartyId) || (isSup ? suppliers[0] : customers[0]);
         const hideCash = isSup ? supHideCash : custHideCash;
         const detailed = isSup ? supDetailed : custDetailed;
-        const docs = ctx.docs
+        const docs = effectiveDocs
           .filter((d) => {
             if (!party || d.party_id !== party.id || d.status !== 'posted') return false;
             if (!inRange(d.date)) return false;
@@ -537,7 +571,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
           .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
         const periodOpening = party
-          ? computePartyOpeningAsOf(Number(party.opening || 0), party.id, ctx.docs, dateFrom, isSup)
+          ? computePartyOpeningAsOf(Number(party.opening || 0), party.id, effectiveDocs, dateFrom, isSup)
           : 0;
         let running = periodOpening;
         const rows: Array<Array<string | number>> = [];
@@ -660,7 +694,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
 
       case 'cust_aging': {
         const nowMs = Date.now();
-        const openInvoices = ctx.docs.filter(
+        const openInvoices = effectiveDocs.filter(
           (d) => d.status === 'posted' && (d.kind === 'sale' || d.kind === 'pos') && Number(d.remaining || 0) > 0.01,
         );
         const byParty = new Map<string, { name: string; b0: number; b30: number; b60: number; b90: number; total: number }>();
@@ -1097,7 +1131,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
     }
   }, [
     activeInquiry,
-    ctx.docs,
+    effectiveDocs,
     ctx.items,
     ctx.warehouses,
     ctx.custodyList,

@@ -126,6 +126,9 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
   const [walletsSaving, setWalletsSaving] = useState(false);
   const [editingWalletId, setEditingWalletId] = useState<string | null>(null);
   const [walletSheetOpen, setWalletSheetOpen] = useState(false);
+  const [walletQuery, setWalletQuery] = useState('');
+  const [walletFilterStatus, setWalletFilterStatus] = useState<'all' | 'active' | 'inactive'>('all');
+  const [walletToDelete, setWalletToDelete] = useState<DigitalWalletRecord | null>(null);
   const [walletForm, setWalletForm] = useState({
     name: '',
     provider: 'STC Pay',
@@ -401,7 +404,7 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
                           : 'text-[var(--income)]'
                   }`}
                 >
-                  {matchedItem.is_service ? 'خدمة' : formatNum(matchedItem.whQty, 0)}
+                  {matchedItem.is_service ? 'خدمة' : formatNum(matchedItem.whQty)}
                 </div>
               </div>
             </div>
@@ -450,7 +453,7 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
                       >
                         <span className="truncate text-[var(--text-muted)]">{wh.name}</span>
                         <span className={`font-bold tabular-nums shrink-0 ${qty > 0 ? 'text-[var(--income)]' : 'text-[var(--expense)]'}`}>
-                          {formatNum(qty, 0)}
+                          {formatNum(qty)}
                         </span>
                       </div>
                     );
@@ -483,43 +486,50 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
         )}
 
         {/* Matching Items Quick List */}
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-[14.5px] font-extrabold text-[var(--text)]">قائمة الأصناف المطابقة ({formatInt(filteredPriceItems.length)})</span>
-            <span className="text-[12.5px] font-medium text-[var(--text-muted)]">اضغط للمعاينة</span>
-          </div>
-          <div className={listGroupCls}>
-            {filteredPriceItems.slice(0, 15).map((it) => {
-              const p = computePrices(Number(it.price || 0));
-              const isSelected = matchedItem?.id === it.id;
-              return (
-                <button
-                  key={it.id}
-                  type="button"
-                  onClick={() => selectCheckedItem(it.id)}
-                  className={`w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-2 text-start cursor-pointer transition-colors ${
-                    isSelected ? 'bg-[var(--brand-soft)]/70' : 'active:bg-[var(--surface-2)]'
-                  }`}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[14.5px] font-bold text-[var(--text)] truncate">{it.name}</div>
-                    <div className="text-[12.5px] font-medium text-[var(--text-muted)] flex items-center gap-2 mt-0.5">
-                      <span dir="ltr" className="tabular-nums">{it.barcode || it.sku || '—'}</span>
-                      <span>·</span>
-                      <span>المخزون: {it.is_service ? 'خدمة' : formatNum(it.whQty, 0)}</span>
+        {filteredPriceItems.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-[14.5px] font-extrabold text-[var(--text)]">قائمة الأصناف المطابقة ({formatInt(filteredPriceItems.length)})</span>
+              <span className="text-[12.5px] font-medium text-[var(--text-muted)]">اضغط للمعاينة</span>
+            </div>
+            <div className={listGroupCls}>
+              {filteredPriceItems.slice(0, 15).map((it) => {
+                const p = computePrices(Number(it.price || 0));
+                const isSelected = matchedItem?.id === it.id;
+                return (
+                  <button
+                    key={it.id}
+                    type="button"
+                    onClick={() => selectCheckedItem(it.id)}
+                    className={`w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-2 text-start cursor-pointer transition-colors ${
+                      isSelected ? 'bg-[var(--brand-soft)]/70' : 'active:bg-[var(--surface-2)]'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[14.5px] font-bold text-[var(--text)] truncate">{it.name}</div>
+                      <div className="text-[12.5px] font-medium text-[var(--text-muted)] flex items-center gap-2 mt-0.5">
+                        <span dir="ltr" className="tabular-nums">{it.barcode || it.sku || '—'}</span>
+                        <span>·</span>
+                        <span>المخزون: {it.is_service ? 'خدمة' : formatNum(it.whQty)}</span>
+                      </div>
                     </div>
-                  </div>
-                  <div className="text-end shrink-0">
-                    <div className="text-[15px] font-extrabold tabular-nums text-[var(--brand)]">
-                      {formatMoney(p.gross, currency, ctx.lang)}
+                    <div className="text-end shrink-0">
+                      <div className="text-[15px] font-extrabold tabular-nums text-[var(--brand)]">
+                        {formatMoney(p.gross, currency, ctx.lang)}
+                      </div>
+                      <div className="text-[11.5px] font-medium text-[var(--text-muted)]">شامل الضريبة</div>
                     </div>
-                    <div className="text-[11.5px] font-medium text-[var(--text-muted)]">شامل الضريبة</div>
-                  </div>
-                </button>
-              );
-            })}
+                  </button>
+                );
+              })}
+            </div>
+            {filteredPriceItems.length > 15 && (
+              <div className="px-1 text-[11.5px] text-[var(--text-muted)] text-center">
+                يُعرض أول 15 من {formatInt(filteredPriceItems.length)} صنف — استخدم البحث لتضييق النتائج.
+              </div>
+            )}
           </div>
-        </div>
+        )}
 
         <BarcodeScannerSheet
           open={priceScannerOpen}
@@ -564,6 +574,19 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
     const canEditWallets = ctx.can('ORV-143', 'edit') || ctx.can('ORV-143', 'add') || ctx.can('ORV-110', 'edit');
     const assetAccounts = (ctx.accounting?.accounts || []).filter((a) => a.type === 'asset' || a.code.startsWith('10'));
     const activeWalletsCount = wallets.filter((w) => w.active).length;
+
+    const qW = walletQuery.trim().toLowerCase();
+    const filteredWallets = wallets.filter((w) => {
+      if (walletFilterStatus === 'active' && !w.active) return false;
+      if (walletFilterStatus === 'inactive' && w.active) return false;
+      if (!qW) return true;
+      return (
+        w.name.toLowerCase().includes(qW) ||
+        w.provider.toLowerCase().includes(qW) ||
+        (w.accountNo && w.accountNo.toLowerCase().includes(qW)) ||
+        w.accountCode.includes(qW)
+      );
+    });
 
     const resetWalletForm = () => {
       setEditingWalletId(null);
@@ -679,18 +702,85 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
           </div>
         </div>
 
+        {/* Search & Status Filters */}
+        <div className="space-y-2">
+          <div className="relative">
+            <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+            <input
+              type="text"
+              value={walletQuery}
+              onChange={(e) => setWalletQuery(e.target.value)}
+              placeholder="بحث في المحافظ (الاسم، المزود، الحساب، رقم المعرف)..."
+              className={`${inputCls} py-2 ps-9 pe-9 text-xs`}
+            />
+            {walletQuery && (
+              <button
+                type="button"
+                onClick={() => setWalletQuery('')}
+                className="w-7 h-7 inline-flex items-center justify-center text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setWalletFilterStatus('all')}
+              className={`px-3 py-1.5 rounded-[var(--r-tile)] font-bold cursor-pointer transition-colors ${
+                walletFilterStatus === 'all'
+                  ? 'bg-[var(--primary-soft)] border border-[var(--pri)] text-[var(--pri)]'
+                  : 'bg-[var(--surface-2)] text-[var(--text-muted)]'
+              }`}
+            >
+              الكل ({wallets.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setWalletFilterStatus('active')}
+              className={`px-3 py-1.5 rounded-[var(--r-tile)] font-bold cursor-pointer transition-colors ${
+                walletFilterStatus === 'active'
+                  ? 'bg-[var(--income-soft)] border border-[var(--income)]/40 text-[var(--income)]'
+                  : 'bg-[var(--surface-2)] text-[var(--text-muted)]'
+              }`}
+            >
+              نشطة ({activeWalletsCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setWalletFilterStatus('inactive')}
+              className={`px-3 py-1.5 rounded-[var(--r-tile)] font-bold cursor-pointer transition-colors ${
+                walletFilterStatus === 'inactive'
+                  ? 'bg-[var(--warning-soft)] border border-[var(--warning)]/40 text-[var(--warning)]'
+                  : 'bg-[var(--surface-2)] text-[var(--text-muted)]'
+              }`}
+            >
+              متوقفة ({wallets.length - activeWalletsCount})
+            </button>
+          </div>
+        </div>
+
         {/* Wallets List */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between px-1">
-            <h3 className="text-[15.5px] font-extrabold text-[var(--text)]">قائمة المحافظ الرقمية</h3>
+            <h3 className="text-[15.5px] font-extrabold text-[var(--text)]">
+              قائمة المحافظ الرقمية ({filteredWallets.length})
+            </h3>
             {walletsLoading && <span className="text-[12.5px] font-medium text-[var(--text-muted)]">جاري التحديث...</span>}
           </div>
 
-          {wallets.length === 0 ? (
-            <EmptyState text="لا توجد محافظ مضافة — أضف محفظة إلكترونية لربطها بالتحصيلات والفواتير." />
+          {filteredWallets.length === 0 ? (
+            <EmptyState
+              text={
+                wallets.length === 0
+                  ? 'لا توجد محافظ مضافة — أضف محفظة إلكترونية لربطها بالتحصيلات والفواتير.'
+                  : 'لا توجد محافظ تطابق مرشح البحث.'
+              }
+            />
           ) : (
             <div className={listGroupCls}>
-              {wallets.map((w) => {
+              {filteredWallets.map((w) => {
                 const glAcc = ctx.accounting?.accounts.find((a) => a.code === w.accountCode);
                 return (
                   <div
@@ -765,12 +855,7 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
                             type="button"
                             disabled={walletsSaving}
                             aria-label="حذف المحفظة"
-                            onClick={() =>
-                              persistWallets(
-                                wallets.filter((x) => x.id !== w.id),
-                                'تم حذف المحفظة الرقمية',
-                              )
-                            }
+                            onClick={() => setWalletToDelete(w)}
                             className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-[var(--r-xs)] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--expense)] active:border-[var(--expense)] cursor-pointer"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -784,6 +869,26 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
             </div>
           )}
         </div>
+
+        {/* Delete Wallet Confirmation Sheet */}
+        <ConfirmSheet
+          open={!!walletToDelete}
+          title="حذف المحفظة الرقمية"
+          message={`هل أنت متأكد من حذف محفظة "${walletToDelete?.name}" نهائياً من قنوات الدفع؟`}
+          confirmLabel="حذف المحفظة"
+          cancelLabel="إلغاء"
+          tone="danger"
+          onConfirm={async () => {
+            if (!walletToDelete) return;
+            const targetId = walletToDelete.id;
+            setWalletToDelete(null);
+            await persistWallets(
+              wallets.filter((x) => x.id !== targetId),
+              'تم حذف المحفظة الرقمية',
+            );
+          }}
+          onCancel={() => setWalletToDelete(null)}
+        />
 
         {/* Add / Edit Wallet BottomSheet */}
         {canEditWallets && (
@@ -1224,8 +1329,11 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
     const handleExportBundle = async () => {
       setPairingBusy(true);
       try {
+        const token = getAuthToken();
+        const headers: Record<string, string> = {};
+        if (token) headers.Authorization = `Bearer ${token}`;
         const res = await fetch(resolveApiUrl('/api/backup/export'), {
-          headers: { Authorization: `Bearer ${getAuthToken() || ''}` },
+          headers,
         });
         if (!res.ok) throw new Error('تعذر تصدير حزمة الربط');
         const text = await res.text();

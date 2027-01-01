@@ -122,6 +122,10 @@ export function PurchaseInvoiceScreen({
     () => ctx.docs.filter((d) => d.kind === 'order'),
     [ctx.docs],
   );
+  const linkedOrder = useMemo(
+    () => (origDocId ? purchaseOrders.find((o) => o.id === origDocId) || null : null),
+    [origDocId, purchaseOrders],
+  );
 
   // Locate cash (1000) and bank (1010) account IDs for partial payments
   const bankAccId = useMemo(() => {
@@ -574,6 +578,7 @@ export function PurchaseInvoiceScreen({
   };
 
   const handleSaveDraft = async () => {
+    if (submitting) return;
     if (lines.length === 0) {
       ctx.notify('أضف صنفاً واحداً على الأقل لتعليق الفاتورة', 'warn');
       return;
@@ -600,6 +605,7 @@ export function PurchaseInvoiceScreen({
   };
 
   const handlePostPurchase = async () => {
+    if (submitting) return;
     if (lines.length === 0) {
       ctx.notify('أضف صنفاً واحداً على الأقل قبل المتابعة', 'warn');
       return;
@@ -617,11 +623,27 @@ export function PurchaseInvoiceScreen({
     setSubmitting(true);
     try {
       const payload = buildPayload();
-      const posted = (await ctx.postDoc(payload)) as unknown as DocRow;
-      await ctx.refreshAll();
+      const res = (await ctx.postDoc(payload)) as {
+        doc?: DocRow;
+        error?: string;
+        pendingApproval?: boolean;
+        queuedOffline?: boolean;
+      } | null;
+      if (res?.error) {
+        ctx.notify(res.error, 'warn');
+        return;
+      }
       setSaveModalOpen(false);
-      setSavedDoc(posted);
-      ctx.notify(`تم حفظ فاتورة الشراء ${posted.code}`, 'ok');
+      if (res?.pendingApproval || res?.queuedOffline) {
+        resetInvoice();
+        return;
+      }
+      if (res?.doc) {
+        setSavedDoc(res.doc);
+        ctx.notify(`تم حفظ فاتورة الشراء ${res.doc.code}`, 'ok');
+      } else {
+        resetInvoice();
+      }
     } catch (err) {
       ctx.notify(err instanceof Error ? err.message : 'تعذر حفظ فاتورة الشراء', 'err');
     } finally {
@@ -648,6 +670,7 @@ export function PurchaseInvoiceScreen({
       setLines([]);
     }
     setEditingDraftId(d.id);
+    setOrigDocId?.(d.orig_doc_id || '');
     setPartyId(d.party_id || '');
     setDocDate(d.date || getLocalToday());
     setSupplierInvoiceNo(d.supplier_invoice_no || '');
@@ -714,7 +737,7 @@ export function PurchaseInvoiceScreen({
         body: JSON.stringify({
           name: newItemName.trim(),
           barcode: newItemBarcode.trim(),
-          unit: newItemUnit.trim() || 'حبة',
+          unitName: newItemUnit.trim() || 'حبة',
           cost: Math.max(0, Number(newItemCost) || 0),
           price: Math.max(0, Number(newItemPrice) || Number(newItemCost) || 0),
         }),
@@ -975,11 +998,18 @@ export function PurchaseInvoiceScreen({
         </div>
       }
       tableHeader={
-        <div className={`grid grid-cols-[1.8fr_0.9fr_0.75fr_1fr] gap-1 px-3 ${keyboardOpen ? 'py-1' : 'py-2'} bg-[var(--surface-2)] border-b border-[var(--border)] text-[11.5px] font-bold text-[var(--text-muted)]`}>
-          <div className="text-start">المنتج</div>
-          <div className="text-center">التكلفة</div>
-          <div className="text-center">الكمية</div>
-          <div className="text-end">الإجمالي</div>
+        <div>
+          {linkedOrder?.order_status === 'received' && (
+            <div className="px-3 py-2 bg-[var(--primary-soft)] border-b border-[var(--brand)]/25 text-[11.5px] font-semibold text-[var(--brand)]">
+              مرتبط بطلب شراء مستلم ({linkedOrder.code}) — سيُسجَّل دين المورد ويُقفل حساب البضاعة المستلمة غير المفوترة دون إضافة المخزون مرة ثانية.
+            </div>
+          )}
+          <div className={`grid grid-cols-[1.8fr_0.9fr_0.75fr_1fr] gap-1 px-3 ${keyboardOpen ? 'py-1' : 'py-2'} bg-[var(--surface-2)] border-b border-[var(--border)] text-[11.5px] font-bold text-[var(--text-muted)]`}>
+            <div className="text-start">المنتج</div>
+            <div className="text-center">التكلفة</div>
+            <div className="text-center">الكمية</div>
+            <div className="text-end">الإجمالي</div>
+          </div>
         </div>
       }
       bodyClassName="px-3 pb-2"
@@ -1264,7 +1294,10 @@ export function PurchaseInvoiceScreen({
                       partyId === s.id ? 'bg-[var(--primary-soft)] text-[var(--brand)]' : 'text-[var(--text)]'
                     }`}
                   >
-                    <span className="text-[13px] font-semibold truncate">{s.shop_name || s.name}</span>
+                    <span className="text-[13px] font-semibold truncate">
+                      {s.shop_name || s.name}
+                      {Number(s.active ?? 1) === 0 ? ' (معطل)' : ''}
+                    </span>
                     {s.phone && <span className="text-[11px] font-mono-num text-[var(--text-muted)]">{s.phone}</span>}
                   </button>
                 ))}
@@ -1722,25 +1755,40 @@ export function PurchaseInvoiceScreen({
           />
         ) : (
           <div className="space-y-2 pb-2 max-h-[60vh] overflow-y-auto">
-            {purchaseOrders.map((o) => (
-              <button
-                key={o.id}
-                type="button"
-                onClick={() => importFromOrder(o)}
-                className="w-full rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface-2)] p-3 flex items-center justify-between text-start"
-              >
-                <div className="min-w-0">
-                  <div className="text-[13px] font-bold font-mono-num text-[var(--brand)]">{o.code}</div>
-                  <div className="text-[12px] text-[var(--text)] truncate">{o.party_name || 'مورد نقدي'}</div>
-                  <div className="text-[11px] text-[var(--text-muted)] font-mono-num">
-                    {formatDateAr(o.date, ctx.lang)} · {formatMoney(o.total, o.currency || curr, ctx.lang)}
+            {purchaseOrders.map((o) => {
+              const isInvoiced = o.order_status === 'invoiced';
+              const isReceived = o.order_status === 'received';
+              return (
+                <button
+                  key={o.id}
+                  type="button"
+                  disabled={isInvoiced}
+                  onClick={() => importFromOrder(o)}
+                  className={`w-full rounded-[var(--r-sm)] border border-[var(--border)] bg-[var(--surface-2)] p-3 flex items-center justify-between text-start ${
+                    isInvoiced ? 'opacity-60 cursor-not-allowed' : ''
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-bold font-mono-num text-[var(--brand)]">{o.code}</div>
+                    <div className="text-[12px] text-[var(--text)] truncate">{o.party_name || 'مورد نقدي'}</div>
+                    <div className="text-[11px] text-[var(--text-muted)] font-mono-num">
+                      {formatDateAr(o.date, ctx.lang)} · {formatMoney(o.total, o.currency || curr, ctx.lang)}
+                    </div>
                   </div>
-                </div>
-                <span className="px-3 h-8 rounded-[var(--r-sm)] bg-[var(--brand)] text-white text-[12px] font-bold flex items-center">
-                  استيراد
-                </span>
-              </button>
-            ))}
+                  <span
+                    className={`px-3 h-8 rounded-[var(--r-sm)] text-[12px] font-bold flex items-center shrink-0 ${
+                      isInvoiced
+                        ? 'bg-[var(--income-soft)] text-[var(--ok)]'
+                        : isReceived
+                          ? 'bg-[var(--brand)] text-white'
+                          : 'bg-[var(--brand)] text-white'
+                    }`}
+                  >
+                    {isInvoiced ? 'تمت الفوترة' : isReceived ? 'فوترة (مستلم)' : 'استيراد'}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         )}
       </BottomSheet>

@@ -572,30 +572,87 @@ export default function App() {
     const canParties =
       can('ORV-022', 'view') ||
       can('ORV-030', 'view') ||
+      can('ORV-033', 'view') ||
+      can('ORV-034', 'view') ||
+      can('ORV-035', 'view') ||
+      can('ORV-036', 'view') ||
       can('ORV-013', 'add') ||
       can('ORV-037', 'add') ||
       can('ORV-098', 'view') ||
-      can('ORV-106', 'view');
+      can('ORV-099', 'view') ||
+      can('ORV-100', 'view') ||
+      can('ORV-106', 'view') ||
+      can('ORV-147', 'view') ||
+      can('ORV-147', 'add');
     const canItems =
       can('ORV-042', 'view') ||
       can('ORV-013', 'add') ||
       can('ORV-037', 'add') ||
+      can('ORV-062', 'add') ||
+      can('ORV-062', 'view') ||
       can('ORV-052', 'view') ||
-      can('ORV-098', 'view');
+      can('ORV-098', 'view') ||
+      can('ORV-099', 'view') ||
+      can('ORV-102', 'view') ||
+      can('ORV-147', 'view') ||
+      can('ORV-147', 'add');
     const canDocs =
       can('ORV-012', 'view') ||
       can('ORV-036', 'view') ||
       can('ORV-067', 'view') ||
+      can('ORV-068', 'view') ||
+      can('ORV-070', 'view') ||
       can('ORV-027', 'view') ||
       can('ORV-071', 'view') ||
       can('ORV-087', 'view') ||
+      can('ORV-088', 'view') ||
+      can('ORV-090', 'view') ||
       can('ORV-098', 'view') ||
+      can('ORV-099', 'view') ||
+      can('ORV-100', 'view') ||
+      can('ORV-101', 'view') ||
+      can('ORV-102', 'view') ||
+      can('ORV-104', 'view') ||
+      can('ORV-126', 'view') ||
+      can('ORV-127', 'view') ||
+      can('ORV-128', 'view') ||
+      can('ORV-129', 'view') ||
       can('ORV-058', 'view') ||
+      can('ORV-059', 'view') ||
+      can('ORV-060', 'view') ||
+      can('ORV-061', 'view') ||
+      can('ORV-062', 'view') ||
+      can('ORV-064', 'view') ||
+      can('ORV-065', 'view') ||
+      can('ORV-066', 'view') ||
       can('ORV-048', 'view') ||
       can('ORV-052', 'view') ||
       can('ORV-077', 'view');
-    const canCustody = can('ORV-058', 'view') || can('ORV-065', 'view') || can('ORV-101', 'view') || can('ORV-007', 'view');
-    const canApprovals = can('ORV-063', 'view') || can('ORV-058', 'view') || can('ORV-007', 'view');
+    const canCustody =
+      can('ORV-058', 'view') ||
+      can('ORV-059', 'view') ||
+      can('ORV-059', 'add') ||
+      can('ORV-060', 'view') ||
+      can('ORV-060', 'add') ||
+      can('ORV-061', 'view') ||
+      can('ORV-061', 'add') ||
+      can('ORV-062', 'view') ||
+      can('ORV-062', 'add') ||
+      can('ORV-063', 'view') ||
+      can('ORV-064', 'view') ||
+      can('ORV-064', 'add') ||
+      can('ORV-065', 'view') ||
+      can('ORV-066', 'view') ||
+      can('ORV-066', 'add') ||
+      can('ORV-101', 'view') ||
+      can('ORV-007', 'view');
+    const canApprovals =
+      can('ORV-063', 'view') ||
+      can('ORV-063', 'approve') ||
+      can('ORV-058', 'view') ||
+      can('ORV-064', 'view') ||
+      can('ORV-066', 'view') ||
+      can('ORV-007', 'view');
     const canTargets = can('ORV-109', 'view') || can('ORV-085', 'view') || can('ORV-086', 'view') || can('ORV-103', 'view');
 
     const [partiesRes, itemsRes, docsRes, custRes, appRes, accRes, tgtRes] = await Promise.allSettled([
@@ -608,7 +665,31 @@ export default function App() {
       canDocs ? apiFetch<{ docs: DocRow[] }>('/api/docs', { cacheKey: `docs:${tId}:${uId}` }) : Promise.resolve(null),
       canCustody ? apiFetch<{ custody: CustodySummaryRow[] }>('/api/custody/summary', { cacheKey: `cust:${tId}:${uId}` }) : Promise.resolve(null),
       canApprovals ? apiFetch<{ approvals: AppCtx['approvals'] }>('/api/approvals', { cacheKey: `appr:${tId}:${uId}` }) : Promise.resolve(null),
-      can('ORV-087', 'view') ? apiFetch<AccountingOverview>('/api/accounting/overview', { cacheKey: `acc:${tId}:${uId}` }) : Promise.resolve(null),
+      can('ORV-087', 'view') ||
+      can('ORV-088', 'view') ||
+      can('ORV-089', 'view') ||
+      can('ORV-089', 'add') ||
+      can('ORV-090', 'view') ||
+      can('ORV-091', 'view') ||
+      can('ORV-092', 'view') ||
+      can('ORV-093', 'view') ||
+      can('ORV-094', 'view') ||
+      can('ORV-095', 'view') ||
+      can('ORV-096', 'view') ||
+      can('ORV-097', 'view') ||
+      can('ORV-104', 'view') ||
+      can('ORV-126', 'view') ||
+      can('ORV-127', 'view') ||
+      can('ORV-128', 'view') ||
+      can('ORV-129', 'view') ||
+      can('ORV-071', 'view') ||
+      can('ORV-072', 'view') ||
+      can('ORV-073', 'view') ||
+      can('ORV-074', 'view') ||
+      can('ORV-075', 'view') ||
+      can('ORV-076', 'view')
+        ? apiFetch<AccountingOverview>('/api/accounting/overview', { cacheKey: `acc:${tId}:${uId}` })
+        : Promise.resolve(null),
       canTargets ? apiFetch<TargetsBundle>('/api/targets', { cacheKey: `tgt:${tId}:${uId}` }) : Promise.resolve(null),
     ]);
 
@@ -697,7 +778,7 @@ export default function App() {
       // Restore session from client storage for instant offline access
       const cached = getCachedSession();
       if (cached?.token && cached.user && !loggedOut) {
-        setAuthToken(cached.token);
+        if (!getAuthToken()) setAuthToken(cached.token);
         setUser(cached.user);
         if (cached.settings) setSettings(cached.settings);
       }

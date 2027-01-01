@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -21,7 +21,8 @@ import {
   Truck,
   Users,
 } from 'lucide-react';
-import type { AppCtx, DocRow } from '../lib/appTypes';
+import { apiFetch } from '../lib/api';
+import type { AppCtx, DocRow, ReportsSummaryData } from '../lib/appTypes';
 import { formatInt, formatMoney, formatNum, getLocalToday } from '../lib/i18n';
 import { Chip, EmptyState, FormattedMoneyValue, SectionTabs, cardCls, inputCls, listGroupCls } from './UiPrimitives';
 
@@ -221,8 +222,58 @@ export function SmartAnalyticsPanel({
     return { labelA: 'الفترة المحددة', fromA: customFromA, toA: customToA, labelB: 'الفترة المقارنة', fromB: customFromB, toB: customToB };
   }, [preset, today, customFromA, customToA, customFromB, customToB]);
 
-  const sumA = useMemo(() => summarizePostedRange(ctx.docs, ranges.fromA, ranges.toA), [ctx.docs, ranges.fromA, ranges.toA]);
-  const sumB = useMemo(() => summarizePostedRange(ctx.docs, ranges.fromB, ranges.toB), [ctx.docs, ranges.fromB, ranges.toB]);
+  const [serverSumA, setServerSumA] = useState<ReportsSummaryData | null>(null);
+  const [serverSumB, setServerSumB] = useState<ReportsSummaryData | null>(null);
+
+  useEffect(() => {
+    if (!ctx.online) return;
+    let cancelled = false;
+    const qsA = new URLSearchParams({ from: ranges.fromA, to: ranges.toA });
+    const qsB = new URLSearchParams({ from: ranges.fromB, to: ranges.toB });
+    Promise.allSettled([
+      apiFetch<ReportsSummaryData>(`/api/reports/summary?${qsA.toString()}`),
+      apiFetch<ReportsSummaryData>(`/api/reports/summary?${qsB.toString()}`),
+    ]).then(([resA, resB]) => {
+      if (cancelled) return;
+      if (resA.status === 'fulfilled') setServerSumA(resA.value);
+      if (resB.status === 'fulfilled') setServerSumB(resB.value);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [ranges.fromA, ranges.toA, ranges.fromB, ranges.toB, ctx.online, ctx.docs.length]);
+
+  const toSummaryShape = (srv: ReportsSummaryData | null, fallbackFrom: string, fallbackTo: string) => {
+    if (!srv) return summarizePostedRange(ctx.docs, fallbackFrom, fallbackTo);
+    return {
+      count: srv.counts.postedDocs,
+      salesTotal: srv.totals.salesTotal,
+      salesPaid: srv.totals.salesPaid,
+      salesRem: srv.totals.salesRem,
+      salesReturns: srv.totals.saleReturnsTotal,
+      salesCount: srv.counts.salesCount,
+      netSales: srv.totals.netSales,
+      cogs: srv.totals.cogs,
+      purchasesTotal: srv.totals.purchasesTotal,
+      purchasesPaid: srv.totals.purchasesPaid,
+      purchasesRem: srv.totals.purchasesRem,
+      purchaseReturns: srv.totals.purchaseReturnsTotal,
+      purchasesCount: srv.counts.purchasesCount,
+      netPurchases: srv.totals.netPurchases,
+      receiptsTotal: srv.totals.receiptsTotal,
+      paymentsTotal: srv.totals.paymentsTotal,
+      expensesTotal: srv.totals.expensesTotal,
+      expensesPaidCash: srv.totals.expensesBySource.cashbox,
+      expensesFromCustody: srv.totals.expensesBySource.custody,
+      expensesPersonal: srv.totals.expensesBySource.personal,
+      expensesCount: srv.counts.expensesCount,
+      payrollTotal: srv.totals.payrollTotal,
+      periodPostedResult: srv.totals.periodPostedResult,
+    };
+  };
+
+  const sumA = useMemo(() => toSummaryShape(serverSumA, ranges.fromA, ranges.toA), [serverSumA, ctx.docs, ranges.fromA, ranges.toA]);
+  const sumB = useMemo(() => toSummaryShape(serverSumB, ranges.fromB, ranges.toB), [serverSumB, ctx.docs, ranges.fromB, ranges.toB]);
 
   const indicators = useMemo<DomainIndicator[]>(() => {
     const isOverdueDoc = (d: DocRow) =>
@@ -268,9 +319,11 @@ export function SmartAnalyticsPanel({
       targetsList.length > 0
         ? targetsList.reduce((s, t) => s + Number(t.completionPct || 0), 0) / targetsList.length
         : 0;
-    const repSalesPeriod = ctx.docs
-      .filter((d) => d.status === 'posted' && (d.kind === 'sale' || d.kind === 'pos') && d.rep_id && d.date >= ranges.fromA && d.date <= ranges.toA)
-      .reduce((s, d) => s + Number(d.base_total || d.total || 0), 0);
+    const repSalesPeriod = serverSumA
+      ? serverSumA.totals.repSalesTotal
+      : ctx.docs
+          .filter((d) => d.status === 'posted' && (d.kind === 'sale' || d.kind === 'pos') && d.rep_id && d.date >= ranges.fromA && d.date <= ranges.toA)
+          .reduce((s, d) => s + Number(d.base_total || d.total || 0), 0);
 
     // Workers (real users/employees & attendance)
     const activeWorkers = (ctx.ops?.users || []).filter((u) => u.active === 1 && u.role_key !== 'owner');

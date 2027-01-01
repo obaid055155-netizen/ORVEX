@@ -84,6 +84,7 @@ export const STANDARD_ACCOUNTS: Array<{ code: string; nameAr: string; nameEn: st
   { code: '1500', nameAr: 'الأصول الثابتة', nameEn: 'Fixed Assets', type: 'asset' },
   { code: '1590', nameAr: 'مجمع الإهلاك', nameEn: 'Accumulated Depreciation', type: 'contra_asset' },
   { code: '2000', nameAr: 'ذمم الموردين', nameEn: 'Accounts Payable', type: 'liability' },
+  { code: '2050', nameAr: 'بضاعة مستلمة غير مفوترة', nameEn: 'Goods Received Not Invoiced', type: 'liability' },
   { code: '2100', nameAr: 'ضريبة مخرجات', nameEn: 'Output VAT', type: 'liability' },
   { code: '2150', nameAr: 'مستحقات الموظفين والمندوبين', nameEn: 'Employee Payables', type: 'liability' },
   { code: '3000', nameAr: 'رأس المال والأرصدة الافتتاحية', nameEn: 'Capital & Opening Equity', type: 'equity' },
@@ -232,7 +233,7 @@ const RAW_20 = `126|ORV-126|سجل الأصول الثابتة|list|تسجيل �
 137|ORV-137|مركز القنوات|settings|تفعيل قنوات التنبيه واختبارها|داخل التطبيق؛ واتساب؛ بريد؛ Push|تفعيل؛ اختبار|المسؤول فقط
 138|ORV-138|النشر وAndroid / AAB|settings|تثبيت PWA وتنزيل المرجع الشامل ودليل Android|حالة PWA؛ تنزيل MD/HTML/PDF؛ Capacitor|تثبيت؛ تنزيل المرجع|المسؤول ومسؤول المنصة
 139|ORV-139|مختبر الاختبارات|hub|تشغيل الاختبارات المحاسبية والأمنية الآلية|24 اختباراً محاسبياً وأمنياً|تشغيل الاختبارات|المسؤول والمحاسب والمنصة
-140|ORV-140|حسابات الاختبار والتسليم|list|عرض وتبديل واختبار الحسابات التسعة|الأدوار؛ البريد؛ الصلاحيات|دخول سريع؛ فحص|المسؤول والمنصة
+140|ORV-140|حسابات الاختبار والتسليم|list|عرض واختبار الأدوار الستة التجريبية|الأدوار؛ البريد؛ الصلاحيات|دخول سريع؛ فحص|المسؤول والمنصة
 141|ORV-141|الوحدات الإدارية والمالية|hub|قائمة مستقلة تجمع الصناديق والبنوك والمندوبين والأصول والتقارير|الصناديق والبنوك؛ المندوبون والأهداف؛ الأصول الثابتة؛ مراكز التكلفة؛ التقارير|استعراض الوحدة|المسؤول والمشرف والمحاسب والمندوب
 142|ORV-142|عرض الأسعار السريع|list|فحص السعر الصافي والشامل للضريبة وتوفر المخزون لكل مستودع فوراً|الباركود؛ السعر؛ الضريبة؛ أرصدة المستودعات|فحص؛ إضافة لفاتورة؛ نقطة البيع|المسؤول والمشرف والمبيعات والمستودع
 143|ORV-143|المحافظ الرقمية|settings|إدارة المحافظ الإلكترونية ونقاط الدفع الرقمية وربطها بالدليل المحاسبي|اسم المحفظة؛ المزود؛ الحساب؛ العمولة %|إضافة محفظة؛ تفعيل؛ تحويل|المسؤول والمحاسب
@@ -537,7 +538,7 @@ export function isOwnerOnlyScreen(code: string): boolean {
   return OWNER_ONLY_SET.has(code);
 }
 
-export const DEVELOPER_ONLY_SCREENS: string[] = ['ORV-133', 'ORV-138', 'ORV-139', 'ORV-140'];
+export const DEVELOPER_ONLY_SCREENS: string[] = ['ORV-138', 'ORV-139', 'ORV-140'];
 const DEVELOPER_ONLY_SET = new Set<string>(DEVELOPER_ONLY_SCREENS);
 
 export function isDeveloperOnlyScreen(code: string): boolean {

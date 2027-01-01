@@ -206,16 +206,16 @@ interface KvBucketPolicy {
 
 const KV_BUCKET_POLICY: Record<string, KvBucketPolicy> = {
   expItems: {
-    read: [['ORV-067', 'view'], ['ORV-068', 'view'], ['ORV-069', 'view'], ['ORV-060', 'view']],
-    write: [['ORV-069', 'edit'], ['ORV-069', 'add']],
+    read: [['ORV-067', 'view'], ['ORV-068', 'view'], ['ORV-069', 'view'], ['ORV-060', 'view'], ['ORV-070', 'view']],
+    write: [['ORV-069', 'edit'], ['ORV-069', 'add'], ['ORV-069', 'delete']],
   },
   stockReasons: {
     read: [['ORV-048', 'view'], ['ORV-050', 'view'], ['ORV-052', 'view'], ['ORV-055', 'view']],
     write: [['ORV-050', 'edit'], ['ORV-055', 'edit'], ['ORV-048', 'edit']],
   },
   stocktakes: {
-    read: [['ORV-052', 'view'], ['ORV-054', 'view'], ['ORV-056', 'view'], ['ORV-057', 'view']],
-    write: [['ORV-053', 'add'], ['ORV-054', 'add'], ['ORV-055', 'add'], ['ORV-056', 'approve']],
+    read: [['ORV-052', 'view'], ['ORV-053', 'view'], ['ORV-054', 'view'], ['ORV-055', 'view'], ['ORV-056', 'view'], ['ORV-057', 'view']],
+    write: [['ORV-053', 'add'], ['ORV-054', 'add'], ['ORV-055', 'add'], ['ORV-055', 'edit'], ['ORV-056', 'approve']],
   },
   customerGroups: {
     read: [['ORV-022', 'view'], ['ORV-028', 'view']],
@@ -252,42 +252,140 @@ export function validateKvBucketAccess(
   return { ok: true };
 }
 
-const API_READ_SCREENS = [
-  'ORV-007', 'ORV-012', 'ORV-016', 'ORV-022', 'ORV-024', 'ORV-025', 'ORV-027',
-  'ORV-030', 'ORV-032', 'ORV-033', 'ORV-035', 'ORV-036',
-  'ORV-042', 'ORV-044', 'ORV-046', 'ORV-049', 'ORV-051', 'ORV-052', 'ORV-057',
-  'ORV-058', 'ORV-065', 'ORV-067', 'ORV-070', 'ORV-071', 'ORV-075', 'ORV-077',
-  'ORV-087', 'ORV-090', 'ORV-091', 'ORV-092', 'ORV-093', 'ORV-094', 'ORV-095',
-  'ORV-098', 'ORV-099', 'ORV-100', 'ORV-101', 'ORV-102', 'ORV-103', 'ORV-104', 'ORV-105',
-  'ORV-106', 'ORV-109', 'ORV-126', 'ORV-129', 'ORV-132', 'ORV-142',
+export type ApiKeyRoleScope = 'sales' | 'inventory' | 'readonly_reports' | 'accounting_read';
+
+export const ALLOWED_API_KEY_ROLE_SCOPES: ReadonlyArray<ApiKeyRoleScope> = [
+  'sales',
+  'inventory',
+  'readonly_reports',
+  'accounting_read',
 ];
 
-const API_WRITE_PERMS: PermissionMap = {
-  'ORV-013': ['view', 'add', 'edit', 'post'],
-  'ORV-014': ['view', 'add'],
-  'ORV-015': ['view', 'add', 'post'],
-  'ORV-019': ['view', 'add', 'edit'],
-  'ORV-020': ['view', 'add', 'post'],
-  'ORV-021': ['view', 'add', 'post'],
-  'ORV-023': ['view', 'add', 'edit'],
-  'ORV-026': ['view', 'add', 'post'],
-  'ORV-031': ['view', 'add', 'edit'],
-  'ORV-034': ['view', 'add', 'post'],
-  'ORV-037': ['view', 'add', 'edit', 'post'],
-  'ORV-039': ['view', 'add', 'post'],
-  'ORV-041': ['view', 'add', 'edit'],
-  'ORV-043': ['view', 'add', 'edit'],
-  'ORV-048': ['view', 'add', 'post'],
-  'ORV-068': ['view', 'add', 'post'],
-  'ORV-106': ['view', 'add', 'edit'],
-  'ORV-130': ['view', 'add', 'post'],
+export interface ApiKeyMetaRecord {
+  keyId: string;
+  tenantId: string;
+  createdByUserId: string;
+  roleScope: ApiKeyRoleScope;
+  createdAt: string;
+}
+
+export function parseApiKeyRoleScope(raw: unknown): ApiKeyRoleScope {
+  const normalized = String(raw || '').trim().toLowerCase();
+  if (
+    normalized === 'sales' ||
+    normalized === 'inventory' ||
+    normalized === 'readonly_reports' ||
+    normalized === 'accounting_read'
+  ) {
+    return normalized;
+  }
+  return 'sales';
+}
+
+export function readApiKeyMeta(keyId: string, tenantId: string): ApiKeyMetaRecord | null {
+  try {
+    const row = db
+      .prepare('SELECT val_json FROM kv WHERE id = ? AND tenant_id = ?')
+      .get(`apikey_meta:${keyId}`, tenantId) as { val_json: string } | undefined;
+    if (!row?.val_json) return null;
+    const parsed = JSON.parse(row.val_json) as Partial<ApiKeyMetaRecord>;
+    if (
+      !parsed ||
+      parsed.keyId !== keyId ||
+      parsed.tenantId !== tenantId ||
+      typeof parsed.createdByUserId !== 'string' ||
+      !parsed.createdByUserId.trim()
+    ) {
+      return null;
+    }
+    if (!ALLOWED_API_KEY_ROLE_SCOPES.includes(parsed.roleScope as ApiKeyRoleScope)) {
+      return null;
+    }
+    return {
+      keyId: parsed.keyId,
+      tenantId: parsed.tenantId,
+      createdByUserId: parsed.createdByUserId,
+      roleScope: parsed.roleScope as ApiKeyRoleScope,
+      createdAt: String(parsed.createdAt || ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+const API_SCOPE_DEFS: Record<
+  ApiKeyRoleScope,
+  { roleKey: Exclude<RoleKey, 'platform' | 'owner'>; readOnly: boolean; readScreens: string[]; writePerms: PermissionMap }
+> = {
+  sales: {
+    roleKey: 'sales',
+    readOnly: false,
+    readScreens: [
+      'ORV-007', 'ORV-012', 'ORV-016', 'ORV-022', 'ORV-024', 'ORV-025', 'ORV-027',
+      'ORV-042', 'ORV-044', 'ORV-046', 'ORV-049', 'ORV-067',
+      'ORV-106', 'ORV-109', 'ORV-142',
+    ],
+    writePerms: {
+      'ORV-013': ['view', 'add', 'edit', 'post'],
+      'ORV-014': ['view', 'add'],
+      'ORV-015': ['view', 'add', 'post'],
+      'ORV-019': ['view', 'add', 'edit'],
+      'ORV-020': ['view', 'add', 'post'],
+      'ORV-021': ['view', 'add', 'post'],
+      'ORV-023': ['view', 'add', 'edit'],
+      'ORV-026': ['view', 'add', 'post'],
+      'ORV-068': ['view', 'add', 'post'],
+      'ORV-106': ['view', 'add', 'edit'],
+    },
+  },
+  inventory: {
+    roleKey: 'stock',
+    readOnly: false,
+    readScreens: [
+      'ORV-007', 'ORV-042', 'ORV-044', 'ORV-046', 'ORV-049', 'ORV-051', 'ORV-052',
+      'ORV-102', 'ORV-142',
+    ],
+    writePerms: {
+      'ORV-043': ['view', 'add', 'edit'],
+      'ORV-048': ['view', 'add', 'post'],
+      'ORV-050': ['view', 'add', 'post'],
+      'ORV-052': ['view', 'add'],
+      'ORV-053': ['view', 'add'],
+      'ORV-054': ['view', 'add'],
+      'ORV-055': ['view', 'add'],
+    },
+  },
+  readonly_reports: {
+    roleKey: 'sales',
+    readOnly: true,
+    readScreens: [
+      'ORV-007', 'ORV-012', 'ORV-016', 'ORV-022', 'ORV-025', 'ORV-027',
+      'ORV-042', 'ORV-044', 'ORV-049', 'ORV-070',
+      'ORV-098', 'ORV-099', 'ORV-100', 'ORV-101', 'ORV-102', 'ORV-103', 'ORV-104', 'ORV-105',
+    ],
+    writePerms: {},
+  },
+  accounting_read: {
+    roleKey: 'accountant',
+    readOnly: true,
+    readScreens: [
+      'ORV-007',
+      'ORV-087', 'ORV-090', 'ORV-091', 'ORV-092', 'ORV-093', 'ORV-094', 'ORV-095',
+      'ORV-098', 'ORV-099', 'ORV-100', 'ORV-101', 'ORV-104', 'ORV-105',
+    ],
+    writePerms: {},
+  },
 };
+
+const API_KEY_HARD_DENY_SCREENS = new Set<string>(['ORV-084', 'ORV-133', 'ORV-138', 'ORV-139', 'ORV-140']);
 
 export function isDemoModeEnabled(): boolean {
   return String(process.env.ORVEX_DEMO_MODE || 'false').trim().toLowerCase() === 'true';
 }
 
-export function buildApiKeySession(rawKey: string): { user: UserSession; scopes: Set<string> } | null {
+export function buildApiKeySession(rawKey: string): { user: UserSession; scopes: Set<string>; roleScope: ApiKeyRoleScope } | null {
+  if (!rawKey || !rawKey.startsWith('orvex_live_')) return null;
+
   const row = db
     .prepare('SELECT id, tenant_id, name, scopes, active FROM apikeys WHERE key_hash = ? AND active = 1')
     .get(hashToken(rawKey)) as
@@ -301,28 +399,60 @@ export function buildApiKeySession(rawKey: string): { user: UserSession; scopes:
   if (!tenant) return null;
   if (tenant.is_demo && !isDemoModeEnabled()) return null;
 
-  const scopes = new Set(
+  // Fail closed if metadata binding is missing, mismatched, or creator is inactive / not tenant owner
+  const meta = readApiKeyMeta(row.id, row.tenant_id);
+  if (!meta) return null;
+
+  const creator = db
+    .prepare('SELECT id, tenant_id, role_id, role_key, perms_json, active FROM users WHERE id = ? AND tenant_id = ? AND active = 1')
+    .get(meta.createdByUserId, row.tenant_id) as
+    | { id: string; tenant_id: string; role_id: string; role_key: RoleKey; perms_json?: string | null; active: number }
+    | undefined;
+  if (!creator || creator.role_key === 'platform' || creator.role_key !== 'owner') {
+    return null;
+  }
+
+  const creatorRole = db
+    .prepare('SELECT perms_json FROM roles WHERE id = ? AND tenant_id = ?')
+    .get(creator.role_id, row.tenant_id) as { perms_json: string } | undefined;
+  const { perms: creatorPerms } = resolveEffectivePerms(creator.role_key, creatorRole?.perms_json, creator.perms_json);
+
+  const scopeDef = API_SCOPE_DEFS[meta.roleScope];
+  const rawScopes = new Set(
     String(row.scopes || 'read')
       .split(',')
       .map((s) => s.trim().toLowerCase())
-      .filter(Boolean),
+      .filter((s) => s === 'read' || s === 'write'),
   );
-
-  const perms: PermissionMap = {};
-  if (scopes.has('read') || scopes.has('write')) {
-    for (const sc of API_READ_SCREENS) {
-      perms[sc] = ['view', 'export'];
-    }
+  const effectiveScopes = new Set<string>(['read']);
+  if (!scopeDef.readOnly && rawScopes.has('write')) {
+    effectiveScopes.add('write');
   }
-  if (scopes.has('write')) {
-    for (const [sc, acts] of Object.entries(API_WRITE_PERMS)) {
-      const existing = (perms[sc] || []) as PermissionAction[];
-      perms[sc] = Array.from(new Set([...existing, ...((acts || []) as PermissionAction[])])) as PermissionAction[];
+
+  // Strictly intersect scope permissions with creator's live DB permissions and hard denylists
+  const perms: PermissionMap = {};
+  const addAllowed = (screenCode: string, actions: PermissionAction[]) => {
+    if (isOwnerOnlyScreen(screenCode) || isDeveloperOnlyScreen(screenCode) || API_KEY_HARD_DENY_SCREENS.has(screenCode)) {
+      return;
+    }
+    const allowedActions = actions.filter((act) => canPerm(creatorPerms, screenCode, act));
+    if (allowedActions.length === 0) return;
+    const prev = (perms[screenCode] || []) as PermissionAction[];
+    perms[screenCode] = Array.from(new Set([...prev, ...allowedActions])) as PermissionAction[];
+  };
+
+  for (const sc of scopeDef.readScreens) {
+    addAllowed(sc, ['view', 'export']);
+  }
+  if (effectiveScopes.has('write')) {
+    for (const [sc, acts] of Object.entries(scopeDef.writePerms)) {
+      addAllowed(sc, (acts || []) as PermissionAction[]);
     }
   }
 
   return {
-    scopes,
+    scopes: effectiveScopes,
+    roleScope: meta.roleScope,
     user: {
       id: `apikey:${row.id}`,
       tenantId: row.tenant_id,
@@ -331,14 +461,134 @@ export function buildApiKeySession(rawKey: string): { user: UserSession; scopes:
       name: `API: ${row.name}`,
       email: `apikey+${row.id.slice(0, 8)}@orvex.local`,
       phone: '',
-      roleId: `${row.tenant_id}:sales`,
-      roleKey: 'sales',
+      roleId: `${row.tenant_id}:${scopeDef.roleKey}`,
+      roleKey: scopeDef.roleKey,
       roleName: `مفتاح ربط (${row.name})`,
       branchId: null,
       repId: null,
       perms,
     },
   };
+}
+
+export type AuthSourceResult =
+  | { kind: 'none' }
+  | { kind: 'conflict'; error: string }
+  | { kind: 'api_key'; apiKey: string }
+  | { kind: 'session'; sessionToken: string; viaCookie: boolean };
+
+/**
+ * Centralized authentication source detector.
+ * Rejects any conflicting or dual-auth request with 'conflict' (HTTP 403)
+ * without silently choosing or falling back to another source.
+ */
+export function detectAndValidateAuthSources(
+  headers: Record<string, string | string[] | undefined>,
+  cookieSidRaw: string | undefined,
+  options: { allowMismatchedSessionOnPublicAuth?: boolean } = {},
+): AuthSourceResult {
+  const rawXApiKey = headers['x-api-key'];
+  const rawAuth = headers.authorization;
+
+  if (Array.isArray(rawXApiKey)) {
+    return { kind: 'conflict', error: 'تعدد ترويسات X-API-Key غير مسموح.' };
+  }
+  if (Array.isArray(rawAuth)) {
+    return { kind: 'conflict', error: 'تعدد ترويسات Authorization غير مسموح.' };
+  }
+
+  const hasXApiKeyHeader = rawXApiKey !== undefined;
+  const xApiKey = typeof rawXApiKey === 'string' ? rawXApiKey.trim() : '';
+
+  const hasAuthHeader = rawAuth !== undefined && String(rawAuth).trim().length > 0;
+  const authTrimmed = typeof rawAuth === 'string' ? rawAuth.trim() : '';
+  const isBearer = authTrimmed.toLowerCase().startsWith('bearer ');
+  const bearerValue = isBearer ? authTrimmed.slice(7).trim() : '';
+  const bearerIsApiKey = isBearer && bearerValue.startsWith('orvex_live_');
+
+  const cookieSid = typeof cookieSidRaw === 'string' ? cookieSidRaw.trim() : '';
+  const hasCookieSid = cookieSid.length > 0;
+
+  const hasAnyApiKey = hasXApiKeyHeader || bearerIsApiKey;
+
+  if (hasAnyApiKey) {
+    // Reject empty/malformed X-API-Key header combined with anything or alone if conflicting
+    if (hasXApiKeyHeader && !xApiKey) {
+      return { kind: 'conflict', error: 'ترويسة X-API-Key فارغة أو غير صالحة.' };
+    }
+    // Reject X-API-Key combined with ANY Authorization header (platform token, user token, another key, or invalid header)
+    if (hasXApiKeyHeader && hasAuthHeader) {
+      return { kind: 'conflict', error: 'لا يُسمح بالجمع بين ترويسة Authorization ومفتاح API في نفس الطلب.' };
+    }
+    // Reject ANY API key combined with a session cookie (platform, owner, worker, or stale cookie)
+    if (hasCookieSid) {
+      return { kind: 'conflict', error: 'لا يُسمح بالجمع بين جلسة متصفح (Cookie) ومفتاح API في نفس الطلب.' };
+    }
+    return { kind: 'api_key', apiKey: hasXApiKeyHeader ? xApiKey : bearerValue };
+  }
+
+  // No API key present — check Authorization vs Cookie session sources
+  if (hasAuthHeader && !isBearer) {
+    return { kind: 'conflict', error: 'صيغة ترويسة Authorization غير صالحة.' };
+  }
+  if (isBearer && !bearerValue) {
+    return { kind: 'conflict', error: 'رمز Bearer فارغ أو غير صالح.' };
+  }
+
+  if (isBearer && hasCookieSid && bearerValue !== cookieSid) {
+    if (options.allowMismatchedSessionOnPublicAuth) {
+      return { kind: 'none' };
+    }
+    return { kind: 'conflict', error: 'لا يُسمح بالجمع بين رمزي مصادقة مختلفين (Bearer وCookie) في نفس الطلب.' };
+  }
+
+  if (isBearer) {
+    return { kind: 'session', sessionToken: bearerValue, viaCookie: false };
+  }
+  if (hasCookieSid) {
+    return { kind: 'session', sessionToken: cookieSid, viaCookie: true };
+  }
+  return { kind: 'none' };
+}
+
+export interface ApiKeyAllowedRouteRule {
+  method: string;
+  pattern: RegExp;
+  label: string;
+}
+
+/**
+ * Central deny-by-default allowlist for API keys (X-API-Key / Bearer orvex_live_).
+ * Any route NOT matching an entry here MUST be rejected with HTTP 403.
+ */
+export const API_KEY_ALLOWED_ROUTES: ReadonlyArray<ApiKeyAllowedRouteRule> = [
+  { method: 'GET', pattern: /^\/auth\/me$/, label: 'GET /api/auth/me' },
+  { method: 'GET', pattern: /^\/docs$/, label: 'GET /api/docs' },
+  { method: 'POST', pattern: /^\/docs\/post$/, label: 'POST /api/docs/post' },
+  { method: 'POST', pattern: /^\/docs\/draft$/, label: 'POST /api/docs/draft' },
+  { method: 'PUT', pattern: /^\/docs\/(?!post$|draft$)[^/]+$/, label: 'PUT /api/docs/:id' },
+  { method: 'GET', pattern: /^\/parties$/, label: 'GET /api/parties' },
+  { method: 'POST', pattern: /^\/parties$/, label: 'POST /api/parties' },
+  { method: 'GET', pattern: /^\/parties\/[^/]+\/statement$/, label: 'GET /api/parties/:id/statement' },
+  { method: 'GET', pattern: /^\/inventory\/items$/, label: 'GET /api/inventory/items' },
+  { method: 'POST', pattern: /^\/inventory\/items$/, label: 'POST /api/inventory/items' },
+  { method: 'GET', pattern: /^\/inventory\/moves$/, label: 'GET /api/inventory/moves' },
+  { method: 'GET', pattern: /^\/accounting\/overview$/, label: 'GET /api/accounting/overview' },
+  { method: 'GET', pattern: /^\/accounting\/bank-reconciliations$/, label: 'GET /api/accounting/bank-reconciliations' },
+  { method: 'GET', pattern: /^\/reports\/aging$/, label: 'GET /api/reports/aging' },
+  { method: 'GET', pattern: /^\/custody\/summary$/, label: 'GET /api/custody/summary' },
+  { method: 'GET', pattern: /^\/custody\/settlements$/, label: 'GET /api/custody/settlements' },
+  { method: 'GET', pattern: /^\/custody\/statement\/[^/]+$/, label: 'GET /api/custody/statement/:repId' },
+];
+
+export function isApiKeyRouteAllowed(method: string, reqPath: string): boolean {
+  const upperMethod = String(method || '').toUpperCase();
+  const raw = String(reqPath || '');
+  if (!raw || raw.includes('\0') || raw.includes('\\') || raw.includes('..') || /%2f|%5c|%2e/i.test(raw)) {
+    return false;
+  }
+  const normalized = raw.length > 1 ? raw.replace(/\/+$/, '') : raw;
+  return API_KEY_ALLOWED_ROUTES.some((rule) => rule.method === upperMethod && rule.pattern.test(normalized));
 }
 
 export function getAllowedOrigin(origin: string | undefined): string | null {
@@ -376,6 +626,7 @@ export const DOC_POST_PERM_MAP: Record<string, [string, PermissionAction]> = {
   quote: ['ORV-019', 'add'],
   order: ['ORV-041', 'add'],
   purchase: ['ORV-037', 'post'],
+  purchase_receipt: ['ORV-038', 'post'],
   load: ['ORV-062', 'post'],
   receipt: ['ORV-026', 'post'],
   payment: ['ORV-034', 'post'],

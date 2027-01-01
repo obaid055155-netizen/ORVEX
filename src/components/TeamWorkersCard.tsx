@@ -201,7 +201,10 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
   const [editJobDesc, setEditJobDesc] = useState('');
   const [editAllowedWh, setEditAllowedWh] = useState<string[]>([]);
   const [editMatrix, setEditMatrix] = useState<WorkerModuleMatrix>(() => buildEmptyModuleMatrix());
+  const [editShowPass, setEditShowPass] = useState(false);
 
+  const [formError, setFormError] = useState('');
+  const [editError, setEditError] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(null);
 
@@ -241,6 +244,8 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
     setEditJobDesc(w.job_description || meta.defaultDescription || '');
     setEditAllowedWh(parseWhList(w.allowed_warehouses_json));
     setEditMatrix(permsToModuleMatrix(w.perms_json));
+    setEditShowPass(false);
+    setEditError('');
   };
 
   const applyPresetToEdit = (key: WorkerJobPresetKey) => {
@@ -254,13 +259,18 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
   async function handleAddWorker(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim() || !loginId.trim() || password.length < 6) {
-      ctx.notify('أدخل اسم العامل ورقم الدخول وكلمة مرور من 6 أحرف على الأقل.', 'warn');
+      const msg = 'أدخل اسم العامل ورقم الدخول وكلمة مرور من 6 أحرف على الأقل.';
+      setFormError(msg);
+      ctx.notify(msg, 'warn');
       return;
     }
     if (!jobTitle.trim()) {
-      ctx.notify('اختر وظيفة جاهزة أو اكتب المسمى الوظيفي للعامل.', 'warn');
+      const msg = 'اختر وظيفة جاهزة أو اكتب المسمى الوظيفي للعامل.';
+      setFormError(msg);
+      ctx.notify(msg, 'warn');
       return;
     }
+    setFormError('');
     const presetMeta = WORKER_JOB_PRESET_MAP[jobPreset];
     setBusyId('new');
     try {
@@ -288,12 +298,15 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
       setName('');
       setLoginId('');
       setPassword('');
+      setFormError('');
       applyPresetToAdd('rep');
       setFormOpen(false);
       await ctx.refreshAll();
       ctx.notify('تمت إضافة العامل وحفظ وظيفته وصلاحياته بنجاح', 'ok');
     } catch (err) {
-      ctx.notify(err instanceof Error ? err.message : 'تعذر إضافة العامل', 'err');
+      const msg = err instanceof Error ? err.message : 'تعذر إضافة العامل';
+      setFormError(msg);
+      ctx.notify(msg, 'err');
     } finally {
       setBusyId(null);
     }
@@ -303,13 +316,18 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
     e.preventDefault();
     if (!editingWorker) return;
     if (!editName.trim() || !editJobTitle.trim()) {
-      ctx.notify('اسم العامل والمسمى الوظيفي مطلوبان.', 'warn');
+      const msg = 'اسم العامل والمسمى الوظيفي مطلوبان.';
+      setEditError(msg);
+      ctx.notify(msg, 'warn');
       return;
     }
     if (editNewPass.trim() && editNewPass.trim().length < 6) {
-      ctx.notify('كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.', 'warn');
+      const msg = 'كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.';
+      setEditError(msg);
+      ctx.notify(msg, 'warn');
       return;
     }
+    setEditError('');
     const presetMeta = WORKER_JOB_PRESET_MAP[editPreset];
     setBusyId(editingWorker.id);
     try {
@@ -328,10 +346,13 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
         }),
       });
       setEditingWorker(null);
+      setEditError('');
       await ctx.refreshAll();
       ctx.notify('تم تحديث بيانات ووظيفة وصلاحيات العامل', 'ok');
     } catch (err) {
-      ctx.notify(err instanceof Error ? err.message : 'تعذر تحديث بيانات العامل', 'err');
+      const msg = err instanceof Error ? err.message : 'تعذر تحديث بيانات العامل';
+      setEditError(msg);
+      ctx.notify(msg, 'err');
     } finally {
       setBusyId(null);
     }
@@ -384,6 +405,11 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
             <UserPlus className="w-4 h-4" />
             <span>حساب مستقل للعامل الجديد</span>
           </div>
+          {formError && (
+            <div className="p-2.5 rounded-[var(--r-sm)] bg-[var(--expense-soft)] border border-[var(--expense)]/30 text-xs font-semibold text-[var(--expense)]">
+              {formError}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-2.5">
             <label className="block space-y-1 text-xs">
@@ -570,26 +596,56 @@ export function TeamWorkersCard({ ctx }: { ctx: AppCtx }) {
 
       <BottomSheet
         open={Boolean(editingWorker)}
-        onClose={() => setEditingWorker(null)}
+        onClose={() => {
+          setEditingWorker(null);
+          setEditError('');
+        }}
         title={`تعديل العامل: ${editingWorker?.name || ''}`}
         subtitle="تحديث الوظيفة ووصف العمل والمستودعات والصلاحيات"
       >
         {editingWorker && (
           <form onSubmit={handleSaveEditWorker} className="space-y-3">
+            {editError && (
+              <div className="p-2.5 rounded-[var(--r-sm)] bg-[var(--expense-soft)] border border-[var(--expense)]/30 text-xs font-semibold text-[var(--expense)]">
+                {editError}
+              </div>
+            )}
             <label className="block space-y-1 text-xs">
               <span className="font-semibold text-[var(--text)]">الاسم *</span>
-              <input className={inputCls} value={editName} onChange={(e) => setEditName(e.target.value)} required />
+              <input className={inputCls} value={editName} onChange={(e) => { setEditName(e.target.value); setEditError(''); }} required />
             </label>
             <div className="grid grid-cols-2 gap-2">
               <label className="block space-y-1 text-xs">
                 <span className="font-semibold text-[var(--text)]">رقم الدخول / الجوال</span>
-                <input dir="ltr" className={`${inputCls} font-mono-num text-start`} value={editPhone} onChange={(e) => setEditPhone(e.target.value)} />
+                <input dir="ltr" className={`${inputCls} font-mono-num text-start`} value={editPhone} onChange={(e) => { setEditPhone(e.target.value); setEditError(''); }} />
               </label>
               <label className="block space-y-1 text-xs">
                 <span className="font-semibold text-[var(--text)]">كلمة مرور جديدة (اختياري)</span>
-                <input type="password" dir="ltr" className={`${inputCls} text-start`} value={editNewPass} onChange={(e) => setEditNewPass(e.target.value)} placeholder="اتركها فارغة" />
+                <div className="relative">
+                  <input
+                    type={editShowPass ? 'text' : 'password'}
+                    dir="ltr"
+                    className={`${inputCls} pe-10 text-start`}
+                    value={editNewPass}
+                    onChange={(e) => { setEditNewPass(e.target.value); setEditError(''); }}
+                    placeholder="اتركها فارغة"
+                  />
+                  <button
+                    type="button"
+                    aria-label={editShowPass ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                    onClick={() => setEditShowPass((v) => !v)}
+                    className="absolute inset-y-0 end-0 w-9 flex items-center justify-center text-[var(--text-muted)] cursor-pointer"
+                  >
+                    {editShowPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </label>
             </div>
+            {editNewPass.trim().length > 0 && (
+              <div className="text-[11px] text-[var(--text-muted)]">
+                تغيير كلمة المرور ينهي جميع جلسات العامل النشطة فوراً.
+              </div>
+            )}
 
             <div className="space-y-2">
               <div className="text-[12.5px] font-bold text-[var(--text)]">تطبيق قالب وظيفة جاهزة (اختياري)</div>

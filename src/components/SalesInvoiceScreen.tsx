@@ -93,6 +93,15 @@ function fmtCleanNum(n: number): string {
   return String(round2(n));
 }
 
+function safeParseLines(json?: string | null): SalesDraftLine[] {
+  try {
+    const parsed = JSON.parse(json || '[]');
+    return Array.isArray(parsed) ? (parsed as SalesDraftLine[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 function resolveLineName(l: SalesDraftLine, items: ItemRow[]): string {
   const it = items.find((x) => x.id === l.itemId);
   return (l.name || l.itemName || it?.name || '').trim() || 'صنف';
@@ -170,6 +179,8 @@ export function SalesInvoiceScreen({
   const [editPrice, setEditPrice] = useState<string>('0');
   const [editTier, setEditTier] = useState<1 | 2 | 3>(1);
   const [editQty, setEditQty] = useState<string>('1');
+  const [editUnitFactor, setEditUnitFactor] = useState<number>(1);
+  const [editUnitName, setEditUnitName] = useState<string>('حبة');
   const [editDiscType, setEditDiscType] = useState<'amount' | 'percent'>('amount');
   const [editDiscInput, setEditDiscInput] = useState<string>('0');
   const [editNote, setEditNote] = useState<string>('');
@@ -178,13 +189,14 @@ export function SalesInvoiceScreen({
   // Sales-only clean utilities: pending drafts sheet, quick price check, post-save modal
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [confirmDeleteDraft, setConfirmDeleteDraft] = useState<DocRow | null>(null);
+  const [deletingDraftId, setDeletingDraftId] = useState<string | null>(null);
   const [priceCheckOpen, setPriceCheckOpen] = useState(false);
   const [priceCheckQuery, setPriceCheckQuery] = useState('');
   const [priceCheckCamOpen, setPriceCheckCamOpen] = useState(false);
   const warnedLowStockRef = useRef<Set<string>>(new Set());
   const [savedDoc, setSavedDoc] = useState<DocRow | null>(null);
   const [savedKindLabel, setSavedKindLabel] = useState<string>('فاتورة مبيعات');
-  const [sharingDoc, setSharingDoc] = useState(false);
+  const sharingDoc = false;
 
   const pendingSalesDrafts = useMemo(
     () =>
@@ -198,8 +210,9 @@ export function SalesInvoiceScreen({
 
   const priceCheckMatches = useMemo(() => {
     const q = priceCheckQuery.trim().toLowerCase();
-    if (!q) return ctx.items.slice(0, 12);
-    return ctx.items
+    const activeItems = ctx.items.filter((it) => it.active !== 0);
+    if (!q) return activeItems.slice(0, 12);
+    return activeItems
       .filter(
         (it) =>
           (it.name || '').toLowerCase().includes(q) ||
@@ -325,6 +338,7 @@ export function SalesInvoiceScreen({
   const pickerItems = useMemo(() => {
     const q = pickerSearch.trim().toLowerCase();
     return ctx.items.filter((it) => {
+      if (it.active === 0) return false;
       if (pickerCatId !== 'all' && it.category_id !== pickerCatId) return false;
       if (!q) return true;
       return (
@@ -414,9 +428,10 @@ export function SalesInvoiceScreen({
   function handleSearchSubmit() {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return;
+    const activeItems = ctx.items.filter((i) => i.active !== 0);
     const exact =
-      ctx.items.find((i) => (i.barcode || '').toLowerCase() === q || (i.sku || '').toLowerCase() === q) ||
-      ctx.items.find((i) => (i.name || '').toLowerCase() === q) ||
+      activeItems.find((i) => (i.barcode || '').toLowerCase() === q || (i.sku || '').toLowerCase() === q) ||
+      activeItems.find((i) => (i.name || '').toLowerCase() === q) ||
       searchMatches[0];
     if (!exact) {
       ctx.notify(`لم يتم العثور على منتج مطابق لـ "${searchQuery.trim()}"`, 'warn');
@@ -485,6 +500,8 @@ export function SalesInvoiceScreen({
     setEditPrice(String(l.price));
     setEditTier(l.priceTier || 1);
     setEditQty(String(l.qty));
+    setEditUnitFactor(Number(l.unitFactor || 1) > 0 ? Number(l.unitFactor || 1) : 1);
+    setEditUnitName(l.unitName || 'حبة');
     setEditDiscType(l.discountType || 'amount');
     setEditDiscInput(String(l.discountInput !== undefined ? l.discountInput : l.discount || 0));
     setEditNote(l.note || '');
@@ -494,24 +511,63 @@ export function SalesInvoiceScreen({
   const editingItem = editingLine ? ctx.items.find((x) => x.id === editingLine.itemId) || null : null;
   const priceLocked =
     !isPurchase && ctx.user.roleKey !== 'owner' && (Boolean(ctx.settings.lockPriceOnSale) || !ctx.can(ctx.screen, 'edit'));
+  const canCreateQuote = isPurchase ? ctx.can('ORV-041', 'add') : ctx.can('ORV-019', 'add');
+  const canPostInvoice = ctx.can(isPurchase ? 'ORV-037' : 'ORV-013', 'post');
+
+  const unitOptions = useMemo(() => {
+    const list: Array<{ name: string; factor: number }> = [{ name: 'حبة', factor: 1 }];
+    if (editingItem?.unit_name && Number(editingItem.unit_factor || 1) > 0) {
+      const f = Number(editingItem.unit_factor || 1);
+      if (!list.some((u) => u.name === editingItem.unit_name && u.factor === f)) {
+        list.push({ name: editingItem.unit_name, factor: f });
+      }
+    }
+    for (const u of ctx.units || []) {
+      const f = Number(u.factor || 1);
+      if (f > 0 && !list.some((x) => x.name === u.name && x.factor === f)) {
+        list.push({ name: u.name, factor: f });
+      }
+    }
+    if (editingLine?.unitName && Number(editingLine.unitFactor || 1) > 0) {
+      const f = Number(editingLine.unitFactor || 1);
+      if (!list.some((x) => x.name === editingLine.unitName && x.factor === f)) {
+        list.push({ name: editingLine.unitName, factor: f });
+      }
+    }
+    return list;
+  }, [ctx.units, editingItem, editingLine]);
 
   // Live preview calculations for Item Edit Modal
   const editPriceNum = Math.max(0, parseFloat(editPrice) || 0);
   const editQtyNum = Math.max(0, parseFloat(editQty) || 0);
-  const editDiscValNum = Math.max(0, parseFloat(editDiscInput) || 0);
+  const editDiscValNum = priceLocked ? 0 : Math.max(0, parseFloat(editDiscInput) || 0);
   const editGross = round2(editQtyNum * editPriceNum);
-  const editDiscAmount =
-    editDiscType === 'percent' ? round2((editGross * Math.min(100, editDiscValNum)) / 100) : round2(Math.min(editGross, editDiscValNum));
+  const editDiscAmount = priceLocked
+    ? round2(Number(editingLine?.discount || 0))
+    : editDiscType === 'percent'
+      ? round2((editGross * Math.min(100, editDiscValNum)) / 100)
+      : round2(Math.min(editGross, editDiscValNum));
   const editLineTotal = round2(Math.max(0, editGross - editDiscAmount));
 
   function applyPriceTier(tier: 1 | 2 | 3) {
     if (priceLocked || !editingLine) return;
     setEditTier(tier);
-    const factor = Number(editingLine.unitFactor || 1) > 0 ? Number(editingLine.unitFactor || 1) : 1;
+    const factor = editUnitFactor > 0 ? editUnitFactor : 1;
     const baseVal = editingItem ? Number(isPurchase ? editingItem.cost || 0 : editingItem.price || 0) : editingLine.price;
     const basePrice = editingItem ? round2(baseVal * factor) : editingLine.price;
     const mult = tier === 1 ? 1 : tier === 2 ? 0.95 : 0.9;
     setEditPrice(String(round2(basePrice * mult)));
+  }
+
+  function handleEditUnitChange(nextName: string, nextFactor: number) {
+    const safeFactor = nextFactor > 0 ? nextFactor : 1;
+    setEditUnitName(nextName);
+    setEditUnitFactor(safeFactor);
+    if (editingItem) {
+      const baseVal = Number(isPurchase ? editingItem.cost || 0 : editingItem.price || 0);
+      const mult = priceLocked ? 1 : editTier === 1 ? 1 : editTier === 2 ? 0.95 : 0.9;
+      setEditPrice(String(round2(baseVal * safeFactor * mult)));
+    }
   }
 
   function saveItemEdit() {
@@ -530,14 +586,18 @@ export function SalesInvoiceScreen({
               name: resolvedName,
               itemName: resolvedName,
               barcode: resolvedBarcode,
-              price: round2(editPriceNum),
-              priceTier: editTier,
+              price: priceLocked ? row.price : round2(editPriceNum),
+              priceTier: priceLocked ? row.priceTier || 1 : editTier,
+              unitFactor: editUnitFactor,
+              unitName: editUnitName,
               qty: round2(editQtyNum),
-              discount: editDiscAmount,
-              discountType: editDiscType,
-              discountInput: editDiscValNum,
+              discount: priceLocked ? row.discount : editDiscAmount,
+              discountType: priceLocked ? row.discountType || 'amount' : editDiscType,
+              discountInput: priceLocked ? row.discountInput : editDiscValNum,
               note: editNote.trim(),
-              total: editLineTotal,
+              total: priceLocked
+                ? round2(Math.max(0, round2(editQtyNum) * row.price - Number(row.discount || 0)))
+                : editLineTotal,
             }
           : row,
       ),
@@ -619,13 +679,36 @@ export function SalesInvoiceScreen({
     }
 
     const isQuoteOrOrder = checkoutMethod === 'quote';
+    if (isQuoteOrOrder && !canCreateQuote) {
+      const msg = isPurchase ? 'ليست لديك صلاحية إنشاء طلب شراء' : 'ليست لديك صلاحية إنشاء عرض سعر';
+      setCheckoutError(msg);
+      ctx.notify(msg, 'err');
+      return;
+    }
+    if (!isQuoteOrOrder && !canPostInvoice) {
+      const msg = 'ليست لديك صلاحية ترحيل الفاتورة — يمكنك حفظها كمعلقة';
+      setCheckoutError(msg);
+      ctx.notify(msg, 'err');
+      return;
+    }
+
     let effectivePartyId: string | null = partyId || null;
 
     // Try matching typed party name if partyId not explicitly picked
     if (!effectivePartyId && customerSearch.trim()) {
       const q = customerSearch.trim().toLowerCase();
-      const matched = parties.find((c) => (c.name || '').toLowerCase() === q);
+      const matched = parties.find((c) => c.active !== 0 && (c.name || '').toLowerCase() === q);
       if (matched) effectivePartyId = matched.id;
+    }
+
+    if (effectivePartyId) {
+      const chosen = parties.find((c) => c.id === effectivePartyId);
+      if (chosen && chosen.active === 0) {
+        const msg = isPurchase ? 'هذا المورد معطل — اختر مورداً نشطاً' : 'هذا العميل معطل — اختر عميلاً نشطاً';
+        setCheckoutError(msg);
+        ctx.notify(msg, 'warn');
+        return;
+      }
     }
 
     if (!isQuoteOrOrder && checkoutMethod === 'credit' && !effectivePartyId) {
@@ -815,6 +898,11 @@ export function SalesInvoiceScreen({
         },
         `${actionLabel} (${formatMoney(finalTotal, currency, ctx.lang)})`,
       );
+      if (res?.error) {
+        setCheckoutError(String(res.error));
+        ctx.notify(String(res.error), 'err');
+        return;
+      }
       setCheckoutOpen(false);
       setEditingDraftId(null);
       setOrigDocId?.('');
@@ -825,6 +913,10 @@ export function SalesInvoiceScreen({
       setCustomerSearch('');
       setInvDiscountInput('0');
       warnedLowStockRef.current.clear();
+      if (res?.pendingApproval || res?.queuedOffline) {
+        ctx.go(isQuoteOrOrder ? (isPurchase ? 'ORV-041' : 'ORV-019') : isPurchase ? 'ORV-036' : 'ORV-012');
+        return;
+      }
       const docObj = res.doc as DocRow | undefined;
       if (!isPurchase && docObj?.id) {
         setSavedKindLabel(isQuoteOrOrder ? 'عرض سعر' : 'فاتورة مبيعات');
@@ -861,10 +953,15 @@ export function SalesInvoiceScreen({
           partyId: partyId || null,
           repId: repId || null,
           payMethod,
+          paid: paidNum > 0 ? paidNum : 0,
           currency,
           exchangeRate,
           taxMode,
           taxKind,
+          origDocId: origDocId || null,
+          discountType: invDiscountSubAmount > 0 ? invDiscountType : undefined,
+          discountValue: invDiscountSubAmount > 0 ? invDiscountVal : undefined,
+          discountAmount: invDiscountSubAmount > 0 ? invDiscountSubAmount : undefined,
           memo,
           lines: enrichedLines,
         },
@@ -888,6 +985,10 @@ export function SalesInvoiceScreen({
   }
 
   async function handleQuickQuoteSave() {
+    if (!canCreateQuote) {
+      ctx.notify('ليست لديك صلاحية إنشاء عرض سعر.', 'err');
+      return;
+    }
     if (lines.length === 0) {
       ctx.notify('أضف صنفاً واحداً على الأقل لحفظ عرض السعر.', 'warn');
       return;
@@ -918,6 +1019,10 @@ export function SalesInvoiceScreen({
         },
         `عرض سعر (${formatMoney(finalTotal, currency, ctx.lang)})`,
       );
+      if (res?.error) {
+        ctx.notify(String(res.error), 'err');
+        return;
+      }
       setCheckoutOpen(false);
       setEditingDraftId(null);
       setOrigDocId?.('');
@@ -927,6 +1032,10 @@ export function SalesInvoiceScreen({
       setPartyId('');
       setCustomerSearch('');
       setInvDiscountInput('0');
+      if (res?.pendingApproval || res?.queuedOffline) {
+        ctx.go('ORV-019');
+        return;
+      }
       const docObj = res.doc as DocRow | undefined;
       if (docObj?.id) {
         setSavedKindLabel('عرض سعر');
@@ -941,26 +1050,39 @@ export function SalesInvoiceScreen({
   }
 
   function loadDraftIntoComposer(d: DocRow) {
-    try {
-      const parsed = JSON.parse(d.lines_json || '[]') as SalesDraftLine[];
-      setLines(parsed.map((x) => ({ ...x, discount: Number(x.discount || 0), condition: x.condition || 'good' })));
-      setPartyId(d.party_id || '');
-      setCustomerSearch(d.party_name || '');
-      setMemo(d.memo || '');
-      setDocDate?.(d.date || getLocalToday());
-      setEditingDraftId(d.id);
-      setOrigDocId?.('');
-      setDraftsOpen(false);
-      ctx.notify(`تم فتح المسودة ${d.code} للتعديل`, 'ok');
-    } catch {
+    const parsed = safeParseLines(d.lines_json);
+    if (parsed.length === 0) {
       ctx.notify('تعذر تحميل بنود المسودة', 'err');
+      return;
     }
+    setLines(parsed.map((x) => ({ ...x, discount: Number(x.discount || 0), condition: x.condition || 'good' })));
+    setPartyId(d.party_id || '');
+    setCustomerSearch(d.party_name || '');
+    setMemo(d.memo || '');
+    setDocDate?.(d.date || getLocalToday());
+    if (d.pay_method === 'cash' || d.pay_method === 'credit' || d.pay_method === 'bank' || d.pay_method === 'partial') {
+      setPayMethod(d.pay_method);
+    }
+    setPaidAmount(Number(d.paid || 0));
+    if (d.orig_doc_id) setOrigDocId?.(d.orig_doc_id);
+    else setOrigDocId?.('');
+    setEditingDraftId(d.id);
+    setDraftsOpen(false);
+    ctx.notify(`تم فتح المسودة ${d.code} للتعديل`, 'ok');
   }
 
   async function postDraftNow(d: DocRow) {
+    if (!canPostInvoice) {
+      ctx.notify('ليست لديك صلاحية ترحيل الفاتورة.', 'err');
+      return;
+    }
+    const parsed = safeParseLines(d.lines_json);
+    if (parsed.length === 0) {
+      ctx.notify('المسودة لا تحتوي على بنود صالحة للترحيل.', 'warn');
+      return;
+    }
     setSubmitting(true);
     try {
-      const parsed = JSON.parse(d.lines_json || '[]') as SalesDraftLine[];
       const res = await ctx.postDoc(
         {
           id: d.id,
@@ -968,18 +1090,28 @@ export function SalesInvoiceScreen({
           date: d.date,
           partyId: d.party_id || null,
           repId: d.rep_id || repId || null,
+          warehouseId: d.warehouse_id || undefined,
+          origDocId: d.orig_doc_id || null,
           payMethod: (d.pay_method || 'cash') as 'cash' | 'credit' | 'bank' | 'partial',
           paid: Number(d.paid || 0),
           currency: d.currency || currency,
           exchangeRate: Number(d.exchange_rate || exchangeRate),
           taxMode: (d.tax_mode || taxMode) as 'exclusive' | 'inclusive',
           taxKind: (d.tax_kind || taxKind) as 'standard' | 'zero' | 'exempt',
+          discountType: d.discount_type || undefined,
+          discountValue: d.discount_value != null ? Number(d.discount_value) : undefined,
+          discountAmount: d.discount_amount != null ? Number(d.discount_amount) : undefined,
           memo: d.memo || '',
           lines: parsed,
         },
         `ترحيل ${d.code}`,
       );
+      if (res?.error) {
+        ctx.notify(String(res.error), 'err');
+        return;
+      }
       setDraftsOpen(false);
+      if (res?.pendingApproval || res?.queuedOffline) return;
       const docObj = res.doc as DocRow | undefined;
       if (docObj?.id && !isPurchase) {
         setSavedKindLabel('فاتورة مبيعات');
@@ -1017,7 +1149,15 @@ export function SalesInvoiceScreen({
 
             {/* Center: Title */}
             <h1 className={`${keyboardOpen ? 'text-[15px]' : 'text-[17.5px]'} font-bold text-[var(--tx)] tracking-tight truncate`}>
-              {origDocId && Array.isArray(ctx?.docs) && ctx.docs.find(d => d && d.id === origDocId)?.kind === 'quote' ? 'تحويل عرض سعر لفاتورة' : origDocId ? 'مرتجع مبيعات' : 'فاتورة بيع جديدة'}
+              {isPurchase
+                ? origDocId
+                  ? 'فوترة طلب شراء'
+                  : 'فاتورة شراء جديدة'
+                : origDocId && Array.isArray(ctx?.docs) && ctx.docs.find((d) => d && d.id === origDocId)?.kind === 'quote'
+                  ? 'تحويل عرض سعر لفاتورة'
+                  : origDocId
+                    ? 'فاتورة بيع مرتبطة'
+                    : 'فاتورة بيع جديدة'}
             </h1>
 
             {/* Left: Menu (≡) */}
@@ -1135,7 +1275,13 @@ export function SalesInvoiceScreen({
         )}
         {origDocId && (
           <div dir="rtl" className="px-3 py-1.5 bg-[var(--primary-soft)] border-t border-[var(--pri)]/25 flex items-center justify-between gap-2 text-[12px]">
-            <span className="font-bold text-[var(--pri)]">تحويل عرض سعر إلى فاتورة بيع</span>
+            <span className="font-bold text-[var(--pri)]">
+              {isPurchase
+                ? 'فوترة طلب شراء مستلم'
+                : ctx.docs.find((d) => d.id === origDocId)?.kind === 'quote'
+                  ? 'تحويل عرض سعر إلى فاتورة بيع'
+                  : 'مرتبط بمستند أصلي'}
+            </span>
             <button
               type="button"
               onClick={() => {
@@ -1439,7 +1585,7 @@ export function SalesInvoiceScreen({
                     { key: 'credit', label: 'آجل' },
                     { key: 'card', label: 'بطاقة' },
                     { key: 'cheque', label: 'شيك' },
-                    { key: 'quote', label: isPurchase ? 'طلب شراء' : 'عرض سعر' },
+                    ...(canCreateQuote ? [{ key: 'quote' as CheckoutMethod, label: isPurchase ? 'طلب شراء' : 'عرض سعر' }] : []),
                   ] as Array<{ key: CheckoutMethod; label: string }>
                 ).map((opt) => {
                   const active = checkoutMethod === opt.key;
@@ -1503,16 +1649,18 @@ export function SalesInvoiceScreen({
                   inputMode="decimal"
                   step="any"
                   min={0}
+                  disabled={priceLocked}
                   value={invDiscountInput}
                   onFocus={(e) => e.currentTarget.select()}
                   onChange={(e) => handleInvDiscountChange(e.target.value, invDiscountType)}
-                  className="w-full min-w-0 h-11 px-2 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border-strong)] text-center font-bold text-[15px] text-[var(--tx)] tabular-nums focus:outline-none focus:border-[var(--pri)]"
+                  className="w-full min-w-0 h-11 px-2 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border-strong)] text-center font-bold text-[15px] text-[var(--tx)] tabular-nums focus:outline-none focus:border-[var(--pri)] disabled:opacity-60"
                 />
                 <button
                   type="button"
+                  disabled={priceLocked}
                   title="تبديل بين نسبة % ومبلغ ثابت"
                   onClick={() => handleInvDiscountChange(invDiscountInput, invDiscountType === 'percent' ? 'amount' : 'percent')}
-                  className="h-11 min-w-[40px] px-2 rounded-[var(--r-sm)] border border-[var(--pri)]/40 bg-[var(--primary-soft)] text-[var(--pri)] font-bold text-[13px] cursor-pointer shrink-0"
+                  className="h-11 min-w-[40px] px-2 rounded-[var(--r-sm)] border border-[var(--pri)]/40 bg-[var(--primary-soft)] text-[var(--pri)] font-bold text-[13px] cursor-pointer shrink-0 disabled:opacity-50"
                 >
                   {invDiscountType === 'percent' ? '%' : currencyLabel}
                 </button>
@@ -1531,9 +1679,19 @@ export function SalesInvoiceScreen({
               </div>
             </div>
 
+            {invDiscountType === 'percent' && invDiscountVal > 100 && (
+              <div className="text-[12px] font-semibold text-[var(--wa)] text-center bg-[var(--warning-soft)] rounded-[var(--r-xs)] py-1 px-2">
+                تم تثبيت نسبة الخصم عند الحد الأقصى 100%.
+              </div>
+            )}
             {invDiscountSubAmount > 0 && (
               <div className="text-[12.5px] font-semibold text-[var(--pri)] text-center bg-[var(--primary-soft)]/60 rounded-[var(--r-xs)] py-1.5 px-2 tabular-nums">
                 قيمة الخصم المخصومة: {invDiscountSubAmount.toFixed(2)} {currencyLabel}
+              </div>
+            )}
+            {checkoutMethod === 'credit' && paidNum >= finalTotal && finalTotal > 0 && (
+              <div className="text-[12px] font-semibold text-[var(--pri)] text-center bg-[var(--primary-soft)]/60 rounded-[var(--r-xs)] py-1.5 px-2">
+                تم إدخال كامل المبلغ — ستُسجّل الفاتورة كنقدية تلقائياً.
               </div>
             )}
 
@@ -1554,27 +1712,49 @@ export function SalesInvoiceScreen({
                       setCustomerDropdownOpen(true);
                     }}
                     placeholder={isPurchase ? 'ابحث عن مورد أو اكتب اسم' : 'ابحث عن عميل أو اكتب اسم'}
-                    className="w-full h-11 px-3 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border-strong)] text-[14px] text-[var(--tx)] placeholder:text-[var(--mu)] focus:outline-none focus:border-[var(--pri)]"
+                    className="w-full h-11 pe-3 ps-9 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border-strong)] text-[14px] text-[var(--tx)] placeholder:text-[var(--mu)] focus:outline-none focus:border-[var(--pri)]"
                   />
+                  {(customerSearch || partyId) && (
+                    <button
+                      type="button"
+                      aria-label="مسح العميل"
+                      onClick={() => {
+                        setPartyId('');
+                        setCustomerSearch('');
+                        setCustomerDropdownOpen(false);
+                      }}
+                      className="w-7 h-7 inline-flex items-center justify-center rounded-full text-[var(--mu)] hover:bg-[var(--card)] absolute start-1.5 top-2 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
                   {customerDropdownOpen && filteredParties.length > 0 && (
                     <div className="mt-1.5 rounded-[var(--r-sm)] bg-[var(--card)] border border-[var(--border-strong)] shadow-[var(--shadow-drawer)] max-h-[160px] overflow-y-auto divide-y divide-[var(--bd)]">
-                      {filteredParties.map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            setPartyId(c.id);
-                            setCustomerSearch(c.name);
-                            setCustomerDropdownOpen(false);
-                            setCheckoutError('');
-                          }}
-                          className="w-full px-3 py-2.5 text-start flex items-center justify-between gap-2 active:bg-[var(--primary-soft)] cursor-pointer"
-                        >
-                          <span className="text-[13.5px] font-bold text-[var(--tx)] truncate">{c.name}</span>
-                          {c.phone && <span className="text-[12px] font-medium text-[var(--mu)] tabular-nums shrink-0">{c.phone}</span>}
-                        </button>
-                      ))}
+                      {filteredParties.map((c) => {
+                        const isDisabled = c.active === 0;
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            disabled={isDisabled}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              if (isDisabled) return;
+                              setPartyId(c.id);
+                              setCustomerSearch(c.name);
+                              setCustomerDropdownOpen(false);
+                              setCheckoutError('');
+                            }}
+                            className="w-full px-3 py-2.5 text-start flex items-center justify-between gap-2 active:bg-[var(--primary-soft)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                          >
+                            <span className="text-[13.5px] font-bold text-[var(--tx)] truncate">
+                              {c.name}
+                              {isDisabled ? ' — معطل' : ''}
+                            </span>
+                            {c.phone && <span className="text-[12px] font-medium text-[var(--mu)] tabular-nums shrink-0">{c.phone}</span>}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1590,6 +1770,26 @@ export function SalesInvoiceScreen({
                   <MapPin className="w-5 h-5" />
                 </button>
               </div>
+
+              {selectedParty && (
+                <div className="px-3 py-2 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--bd)] text-[12px] flex items-center justify-between gap-2">
+                  <span className="text-[var(--mu)] font-semibold">
+                    رصيد {isPurchase ? 'المورد' : 'العميل'} الحالي:
+                  </span>
+                  <span className="font-extrabold text-[var(--tx)] tabular-nums">
+                    {formatMoney(selectedParty.balance || 0, currency, ctx.lang)}
+                  </span>
+                </div>
+              )}
+              {!isPurchase &&
+                selectedParty &&
+                checkoutMethod === 'credit' &&
+                Number(selectedParty.credit_limit || 0) > 0 &&
+                round2(Number(selectedParty.balance || 0) + Math.max(0, finalTotal - paidNum)) > Number(selectedParty.credit_limit || 0) && (
+                  <div className="px-3 py-2 rounded-[var(--r-sm)] bg-[var(--warning-soft)] border border-[var(--warning)]/35 text-[12px] font-bold text-[var(--warning)] tabular-nums">
+                    تنبيه: يتجاوز الرصيد بعد الفاتورة الحد الائتماني ({formatMoney(selectedParty.credit_limit, currency, ctx.lang)})
+                  </div>
+                )}
 
               {/* Invoice Note */}
               <input
@@ -1630,7 +1830,7 @@ export function SalesInvoiceScreen({
                 </button>
                 <button
                   type="button"
-                  disabled={submitting}
+                  disabled={submitting || (checkoutMethod === 'quote' ? !canCreateQuote : !canPostInvoice)}
                   onClick={handleCheckoutSubmit}
                   className="flex-1 h-11 px-5 rounded-[var(--r-sm)] orvex-pri-grad font-bold text-[14.5px] cursor-pointer disabled:opacity-45"
                 >
@@ -1640,20 +1840,24 @@ export function SalesInvoiceScreen({
                       ? isPurchase
                         ? 'حفظ كطلب شراء'
                         : 'حفظ كعرض سعر'
-                      : 'اعتماد وحفظ'}
+                      : !canPostInvoice
+                        ? 'لا تملك صلاحية الترحيل'
+                        : 'اعتماد وحفظ'}
                 </button>
               </div>
               {!isPurchase && checkoutMethod !== 'quote' && (
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={handleQuickQuoteSave}
-                    className="h-10 px-3 rounded-[var(--r-sm)] bg-[var(--primary-soft)] border border-[var(--pri)]/30 text-[var(--pri)] font-bold text-[12.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <FileText className="w-4 h-4" />
-                    <span>حفظ كعرض سعر</span>
-                  </button>
+                <div className={`grid gap-2 ${canCreateQuote ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                  {canCreateQuote && (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={handleQuickQuoteSave}
+                      className="h-10 px-3 rounded-[var(--r-sm)] bg-[var(--primary-soft)] border border-[var(--pri)]/30 text-[var(--pri)] font-bold text-[12.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <FileText className="w-4 h-4" />
+                      <span>حفظ كعرض سعر</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={submitting}
@@ -1757,6 +1961,28 @@ export function SalesInvoiceScreen({
               )}
             </div>
 
+            {/* الوحدة */}
+            <div className="grid grid-cols-12 items-center gap-2">
+              <label className="col-span-3 text-[12.5px] font-bold text-[var(--tx)]">الوحدة</label>
+              <div className="col-span-9">
+                <select
+                  aria-label="الوحدة"
+                  value={`${editUnitName}|${editUnitFactor}`}
+                  onChange={(e) => {
+                    const [uName, uFac] = e.target.value.split('|');
+                    handleEditUnitChange(uName || 'حبة', Number(uFac) || 1);
+                  }}
+                  className="w-full h-10 px-2.5 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border-strong)] text-[13px] font-bold text-[var(--tx)] focus:outline-none focus:border-[var(--pri)]"
+                >
+                  {unitOptions.map((u) => (
+                    <option key={`${u.name}|${u.factor}`} value={`${u.name}|${u.factor}`}>
+                      {u.name} (×{u.factor})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
             {/* الخصم + زر التبديل مبلغ ثابت / نسبة % */}
             <div className="grid grid-cols-12 items-center gap-2">
               <label className="col-span-3 text-[12.5px] font-bold text-[var(--tx)]">الخصم</label>
@@ -1766,22 +1992,29 @@ export function SalesInvoiceScreen({
                   inputMode="decimal"
                   step="any"
                   min={0}
+                  disabled={priceLocked}
                   value={editDiscInput}
                   onFocus={(e) => e.currentTarget.select()}
                   onChange={(e) => setEditDiscInput(e.target.value)}
-                  className="w-full h-10 px-2 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border-strong)] text-center font-bold text-[15px] text-[var(--tx)] tabular-nums focus:outline-none focus:border-[var(--pri)]"
+                  className="w-full h-10 px-2 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--border-strong)] text-center font-bold text-[15px] text-[var(--tx)] tabular-nums focus:outline-none focus:border-[var(--pri)] disabled:opacity-60"
                 />
               </div>
               <div className="col-span-5">
                 <button
                   type="button"
+                  disabled={priceLocked}
                   onClick={() => setEditDiscType((t) => (t === 'percent' ? 'amount' : 'percent'))}
-                  className="w-full h-10 px-2.5 rounded-[var(--r-sm)] border border-[var(--pri)]/35 bg-[var(--primary-soft)] text-[var(--pri)] font-bold text-[12.5px] flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="w-full h-10 px-2.5 rounded-[var(--r-sm)] border border-[var(--pri)]/35 bg-[var(--primary-soft)] text-[var(--pri)] font-bold text-[12.5px] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <span>{editDiscType === 'percent' ? 'نسبة %' : `مبلغ (${currencyLabel})`}</span>
                 </button>
               </div>
             </div>
+            {priceLocked && (
+              <div className="text-[11.5px] font-semibold text-[var(--mu)]">
+                تم قفل تعديل السعر والخصم وفق صلاحيات البيع.
+              </div>
+            )}
 
             {/* ملاحظة للمنتج تظهر في الفاتورة + مسح باركود */}
             <div className="space-y-1.5 pt-1">
@@ -1816,6 +2049,16 @@ export function SalesInvoiceScreen({
                 {editingItem?.is_service ? 'خدمة' : formatNum(editingItem?.stockQty ?? 0)}
               </div>
             </div>
+            {!isPurchase &&
+              !ctx.settings.allowNegativeStock &&
+              !repId &&
+              editingItem &&
+              !editingItem.is_service &&
+              editQtyNum * editUnitFactor > Number(editingItem.stockQty || 0) + 0.0001 && (
+                <div className="px-2.5 py-1.5 rounded-[var(--r-xs)] bg-[var(--error-soft)] border border-[var(--er)]/30 text-[12px] font-bold text-[var(--er)] tabular-nums">
+                  الكمية المطلوبة ({formatNum(editQtyNum * editUnitFactor)}) تتجاوز المتاح ({formatNum(editingItem.stockQty || 0)}).
+                </div>
+              )}
 
             {/* إلغاء المنتج من القائمة */}
             <button
@@ -2063,7 +2306,7 @@ export function SalesInvoiceScreen({
         onDetected={(code) => {
           const q = code.trim().toLowerCase();
           const found = ctx.items.find(
-            (it) => (it.barcode || '').toLowerCase() === q || (it.sku || '').toLowerCase() === q,
+            (it) => it.active !== 0 && ((it.barcode || '').toLowerCase() === q || (it.sku || '').toLowerCase() === q),
           );
           if (found) {
             addItem(found);
@@ -2153,23 +2396,29 @@ export function SalesInvoiceScreen({
 
                 {quickPickerParties.map((p) => {
                   const active = partyId === p.id;
+                  const isDisabled = p.active === 0;
                   return (
                     <button
                       key={p.id}
                       type="button"
+                      disabled={isDisabled}
                       onClick={() => {
+                        if (isDisabled) return;
                         setPartyId(p.id);
                         setCustomerSearch(p.name);
                         setPartyPickerOpen(false);
                       }}
-                      className={`w-full px-3.5 py-3 text-start flex items-center justify-between gap-2.5 cursor-pointer transition-colors ${
+                      className={`w-full px-3.5 py-3 text-start flex items-center justify-between gap-2.5 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                         active
                           ? 'bg-[var(--primary-soft)]'
                           : 'bg-[var(--card)] active:bg-[var(--primary-soft)]/50'
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="text-[14.5px] font-bold text-[var(--tx)] truncate">{p.shop_name || p.name}</div>
+                        <div className="text-[14.5px] font-bold text-[var(--tx)] truncate">
+                          {p.shop_name || p.name}
+                          {isDisabled ? ' — معطل' : ''}
+                        </div>
                         <div className="text-[12.5px] font-medium text-[var(--mu)] truncate mt-0.5">
                           {p.shop_name && p.shop_name !== p.name ? `${p.name} · ` : ''}
                           {p.phone || 'بدون جوال'}
@@ -2279,7 +2528,7 @@ export function SalesInvoiceScreen({
         <div
           dir="rtl"
           className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-[var(--backdrop)] backdrop-blur-[1.5px]"
-          onClick={() => setConfirmDeleteDraft(null)}
+          onClick={() => !deletingDraftId && setConfirmDeleteDraft(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -2292,27 +2541,33 @@ export function SalesInvoiceScreen({
             <div className="flex items-center gap-2 pt-1">
               <button
                 type="button"
+                disabled={Boolean(deletingDraftId)}
                 onClick={() => setConfirmDeleteDraft(null)}
-                className="flex-1 h-10 rounded-[10px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] font-bold text-[13px] cursor-pointer"
+                className="flex-1 h-10 rounded-[10px] bg-[var(--surface-2)] border border-[var(--bd)] text-[var(--tx)] font-bold text-[13px] cursor-pointer disabled:opacity-50"
               >
                 إلغاء
               </button>
               <button
                 type="button"
+                disabled={Boolean(deletingDraftId)}
                 onClick={async () => {
                   const target = confirmDeleteDraft;
-                  setConfirmDeleteDraft(null);
+                  if (deletingDraftId) return;
+                  setDeletingDraftId(target.id);
                   try {
                     await ctx.deleteDraft(target.id);
                     if (editingDraftId === target.id) setEditingDraftId(null);
+                    setConfirmDeleteDraft(null);
                     ctx.notify('تم حذف الفاتورة المعلقة', 'ok');
                   } catch (err) {
                     ctx.notify(err instanceof Error ? err.message : 'تعذر حذف المسودة', 'err');
+                  } finally {
+                    setDeletingDraftId(null);
                   }
                 }}
-                className="flex-1 h-10 rounded-[10px] bg-[var(--er)] text-white font-bold text-[13px] cursor-pointer"
+                className="flex-1 h-10 rounded-[10px] bg-[var(--er)] text-white font-bold text-[13px] cursor-pointer disabled:opacity-50"
               >
-                حذف
+                {deletingDraftId ? '...' : 'حذف'}
               </button>
             </div>
           </div>

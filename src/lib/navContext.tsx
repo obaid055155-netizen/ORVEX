@@ -148,7 +148,7 @@ export const ORVEX_MENU_MODULES: MainMenuModuleDef[] = [
       { code: 'ORV-037', labelAr: 'فاتورة شراء جديدة', labelEn: 'New Purchase Bill', descAr: 'تسجيل شراء نقدي أو تحويل أو آجل' },
       { code: 'ORV-036', labelAr: 'فواتير الشراء', labelEn: 'Purchase Bills', descAr: 'سجل فواتير الشراء والبحث بالتاريخ والرقم' },
       { code: 'ORV-041', labelAr: 'طلبات الشراء والمتابعة', labelEn: 'Purchase Orders', descAr: 'متابعة طلبات الشراء حتى الاستلام' },
-      { code: 'ORV-038', labelAr: 'استلام البضاعة', labelEn: 'Receive Goods', descAr: 'تحميل بضاعة العهدة للمندوب' },
+      { code: 'ORV-038', labelAr: 'استلام البضاعة', labelEn: 'Receive Goods', descAr: 'استلام بضاعة المشتريات للمستودع' },
       { code: 'ORV-040', labelAr: 'متوسط التكلفة', labelEn: 'Weighted Average Cost', descAr: 'احتساب المتوسط المرجح لتكلفة الأصناف' },
     ],
     icon: ShoppingBag,

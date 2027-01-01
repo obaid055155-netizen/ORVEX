@@ -622,6 +622,7 @@ export function ConfirmSheet({
   busy = false,
   onConfirm,
   onCancel,
+  children,
 }: {
   open: boolean;
   title: string;
@@ -632,6 +633,7 @@ export function ConfirmSheet({
   busy?: boolean;
   onConfirm: () => void | Promise<void>;
   onCancel: () => void;
+  children?: React.ReactNode;
 }) {
   const confirmBtnCls =
     tone === 'danger' ? btnDanger : tone === 'warning' ? btnGold : btnPrimary;
@@ -652,6 +654,7 @@ export function ConfirmSheet({
       }
     >
       <p className="text-[14px] font-medium text-[var(--mu)] leading-relaxed">{message}</p>
+      {children}
     </BottomSheet>
   );
 }

@@ -34,7 +34,7 @@ export function AuthViews({
   onAuthenticated: (user: UserSession, settings: TenantSettings) => void;
 }) {
   const [email, setEmail] = useState(demoMode ? 'owner@orvex.app' : '');
-  const [password, setPassword] = useState(demoMode ? 'Owner@1234' : '');
+  const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');

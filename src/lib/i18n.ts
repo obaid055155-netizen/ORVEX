@@ -139,6 +139,9 @@ export function labelKind(kind: string, lang: Lang = 'ar'): string {
 
 export const EXPENSE_SOURCE_LABELS: Record<string, { ar: string; en: string }> = {
   custody: { ar: 'من العهدة النقدية', en: 'From Cash Custody' },
+  cashbox: { ar: 'من الصندوق الرئيسي', en: 'From Main Cashbox' },
+  cash: { ar: 'من الصندوق الرئيسي', en: 'From Cashbox' },
+  bank: { ar: 'من الحساب البنكي', en: 'From Bank Account' },
   personal: { ar: 'مصروف شخصي (توثيق فقط)', en: 'Personal (Log Only)' },
   rep_paid: { ar: 'دفعه المندوب من جيبه (مستحق له)', en: 'Paid by Rep (Reimbursable)' },
 };
