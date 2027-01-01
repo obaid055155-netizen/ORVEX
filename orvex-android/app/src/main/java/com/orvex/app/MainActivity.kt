@@ -41,8 +41,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.math.BigDecimal
-import java.math.RoundingMode
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -151,9 +149,7 @@ private fun ProductsScreen(products: List<ProductEntity>, dao: ProductDao) {
     var sku by remember { mutableStateOf("") }
     var price by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
-    val parsedMinor = remember(price) {
-        runCatching { BigDecimal(price.trim()).movePointRight(2).setScale(0, RoundingMode.HALF_UP).longValueExact() }.getOrNull()
-    }
+    val parsedMinor = remember(price) { MoneyAmount.parseToMinorUnits(price) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
         Text("المنتجات", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         OutlinedTextField(name, { name = it }, label = { Text("اسم المنتج") }, singleLine = true, modifier = Modifier.fillMaxWidth())
