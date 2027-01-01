@@ -16,6 +16,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: orvex-android-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   native-debug:
     runs-on: ubuntu-latest
