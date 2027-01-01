@@ -10,6 +10,10 @@ Independent Android-native project. It does not replace the legacy React/Express
 - Product create/list/delete.
 - Dashboard counts driven by Room Flows.
 - Product prices stored as integer minor units.
+- Explicit Arabic RTL layout direction.
+- Validated money parsing (Arabic-Indic digits and Arabic decimal separator; rejects more than two fractional digits).
+- Room schema export configured for future reviewed migrations.
+- Unit tests covering money parsing and invalid input.
 
 ## Build requirements
 
@@ -31,4 +35,4 @@ Expected debug APK: `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Scope boundary
 
-This is the first functional vertical slice, not a commercially complete accounting system. It does not yet implement authentication, tenant isolation, accounting postings, invoices, stock movements, backups, cloud sync, roles, tax compliance, or production release signing. Those must be implemented and tested before commercial use.
+This is the first functional vertical slice, not a commercially complete accounting system. It does not yet implement authentication, tenant isolation, accounting postings, invoices, stock movements, backups, cloud sync, roles, tax compliance, or production release signing. Those must be implemented and tested before commercial use. The current build is an engineering baseline only; a successful CI run and APK artifact are required before installation.
