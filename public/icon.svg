@@ -1,24 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-  <defs>
-    <linearGradient id="orvexSqBg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#1C1C1E"/>
-      <stop offset="1" stop-color="#000000"/>
-    </linearGradient>
-    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#fff"/>
-      <stop offset="1" stop-color="#A1A1A6"/>
-    </linearGradient>
-    <mask id="m">
-      <rect width="100" height="100" fill="#fff"/>
-      <path d="M0 0L100 100M100 0L0 100" stroke="#000" stroke-width="6"/>
-    </mask>
-    <clipPath id="c">
-      <path d="M50 50L0 100H100z"/>
-    </clipPath>
-  </defs>
-  <rect width="100" height="100" rx="22" fill="url(#orvexSqBg)"/>
-  <g mask="url(#m)">
-    <circle cx="50" cy="50" r="34" fill="url(#g)"/>
-    <circle cx="50" cy="50" r="34" fill="#FF9F0A" clip-path="url(#c)"/>
+  <rect width="100" height="100" rx="22" fill="#1F1F1F"/>
+  <g transform="translate(50 50) scale(0.76) translate(-50 -50)">
+    <path
+      fill="#E8EAED"
+      fill-rule="evenodd"
+      d="M40,12 L52,12 L80,40 L80,68 A20,20 0 0,1 60,88 L40,88 A20,20 0 0,1 20,68 L20,32 A20,20 0 0,1 40,12 Z M44,28 L56,28 A8,8 0 0,1 64,36 L64,64 A8,8 0 0,1 56,72 L44,72 A8,8 0 0,1 36,64 L36,36 A8,8 0 0,1 44,28 Z"
+    />
+    <path fill="#000000" fill-opacity="0.10" d="M43,28 L52,12 L52,28 Z"/>
+    <path fill="#008773" d="M64,40 L80,40 L80,43.5 L64,43.5 Z"/>
+    <path fill="#00A88F" d="M52,12 L80,40 L60,40 Q52,40 52,32 Z"/>
+    <path fill="#008773" d="M52,12 L80,40 L76.6,40 L52,15.4 Z"/>
   </g>
 </svg>

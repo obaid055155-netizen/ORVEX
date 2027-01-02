@@ -37,9 +37,17 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          components: platform-tools,platforms;android-34,build-tools;34.0.0
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Run linter and tests
+        run: |
+          npm run lint
+          npm test
+
 
       - name: Build web assets (no secrets embedded)
         env:

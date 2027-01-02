@@ -11,6 +11,7 @@ import {
   BarChart3,
   Briefcase,
   Building2,
+  Calendar,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -20,16 +21,22 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileSpreadsheet,
+  FileText,
   Fingerprint,
   FlaskConical,
   Globe,
   Hash,
   KeyRound,
   Layers,
+  LocateFixed,
   Lock,
   MapPin,
   Moon,
+  Navigation,
   Package,
+  Pencil,
+  Phone,
   Plus,
   Printer,
   RefreshCw,
@@ -57,7 +64,7 @@ import { readLocalPinMeta, saveLocalPin } from '../lib/localPin';
 import { saveBlobToDevice } from '../lib/nativeFiles';
 import type { AppCtx } from '../lib/appTypes';
 import { getEmployeesHubConfig } from '../lib/employeesHub';
-import { downloadFile, formatDateAr, formatInt, formatMoney, formatNum, getLocalToday, labelKind } from '../lib/i18n';
+import { downloadFile, exportRowsCSV, formatDateAr, formatInt, formatMoney, formatNum, getLocalToday, labelKind } from '../lib/i18n';
 import { extractOutboxCreatedRefs, extractOutboxDepRefs, removeOutboxItem, updateOutboxItem } from '../lib/offline';
 import { usePWAInstall } from '../lib/pwa';
 import {
@@ -90,6 +97,7 @@ import {
   OrvexLogo,
   PrintButton,
   ScreenHeader,
+  SectionTabs,
   ToggleSwitch,
   btnDanger,
   btnEmerald,
@@ -225,6 +233,8 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [empBranchId, setEmpBranchId] = useState('');
   const [empSearch, setEmpSearch] = useState('');
   const [empBranchFilter, setEmpBranchFilter] = useState('');
+  const [empStatusFilter, setEmpStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [empToggleBusyId, setEmpToggleBusyId] = useState<string | null>(null);
   const [editingEmp, setEditingEmp] = useState<NonNullable<NonNullable<AppCtx['ops']>['employees']>[number] | null>(null);
   const [editEmpName, setEditEmpName] = useState('');
   const [editEmpJob, setEditEmpJob] = useState('');
@@ -290,15 +300,75 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [payAmount, setPayAmount] = useState(4500);
   const [payDeduct, setPayDeduct] = useState(0);
   const [payMethodHr, setPayMethodHr] = useState<'cash' | 'bank'>('cash');
+  const [payAccIdHr, setPayAccIdHr] = useState('');
+  const [payDateHr, setPayDateHr] = useState(getLocalToday());
+  const [payMemoHr, setPayMemoHr] = useState('');
+  const [hrBusy, setHrBusy] = useState(false);
+  const [hrSearch, setHrSearch] = useState('');
+  const [hrKindFilter, setHrKindFilter] = useState<'all' | 'payroll' | 'loan'>('all');
+  const [hrStatusFilter, setHrStatusFilter] = useState<'all' | 'posted' | 'void'>('all');
+  const [pendingVoidHrDoc, setPendingVoidHrDoc] = useState<{ id: string; code: string; label: string } | null>(null);
+  const [hrVoidReason, setHrVoidReason] = useState('');
+  const [hrVoidBusy, setHrVoidBusy] = useState(false);
   const [attEmpId, setAttEmpId] = useState('');
+  const [attSearch, setAttSearch] = useState('');
+  const [attDateFilter, setAttDateFilter] = useState('');
+  const [attStatusFilter, setAttStatusFilter] = useState<'all' | 'present' | 'late' | 'absent' | 'leave'>('all');
+  const [attBusy, setAttBusy] = useState(false);
+  const [editingAtt, setEditingAtt] = useState<{
+    id: string;
+    employeeId: string;
+    empName: string;
+    date: string;
+    checkIn: string;
+    checkOut: string;
+    status: string;
+  } | null>(null);
+  const [attEditBusy, setAttEditBusy] = useState(false);
 
   // Visits, Tasks, Goals (ORV-011, ORV-106..109)
-  const [vPartyId, setVPartyId] = useState(ctx.parties.find((p) => p.type === 'customer')?.id || '');
+  const [vPartyId, setVPartyId] = useState(ctx.parties.find((p) => p.type === 'customer' && p.active !== 0)?.id || '');
+  const [vDate, setVDate] = useState(getLocalToday());
   const [vTime, setVTime] = useState('10:00');
+  const [vNotes, setVNotes] = useState('');
+  const [visitSaving, setVisitSaving] = useState(false);
+  const [visitSearch, setVisitSearch] = useState('');
+  const [visitStatusFilter, setVisitStatusFilter] = useState<'all' | 'planned' | 'done' | 'cancelled'>('all');
+  const [visitDateFilter, setVisitDateFilter] = useState('');
+  const [visitReorderBusy, setVisitReorderBusy] = useState(false);
+  const [visitActionBusyId, setVisitActionBusyId] = useState<string | null>(null);
+  const [editingVisit, setEditingVisit] = useState<{
+    id: string;
+    partyId: string;
+    partyName: string;
+    date: string;
+    time: string;
+    status: string;
+    result: string;
+    notes: string;
+    origStatus: string;
+    origResult: string;
+    origNotes: string;
+  } | null>(null);
+  const [pendingDeleteVisit, setPendingDeleteVisit] = useState<{ id: string; partyName: string } | null>(null);
+  const [selectedVisitId, setSelectedVisitId] = useState('');
+  const [detailDate, setDetailDate] = useState(getLocalToday());
+  const [detailTime, setDetailTime] = useState('10:00');
+  const [detailStatus, setDetailStatus] = useState<'planned' | 'done' | 'cancelled'>('planned');
+  const [detailResult, setDetailResult] = useState('');
+  const [detailNotes, setDetailNotes] = useState('');
+  const [detailSaving, setDetailSaving] = useState(false);
+  const [mapSearch, setMapSearch] = useState('');
+  const [mapFilter, setMapFilter] = useState<'all' | 'with_coords' | 'missing_coords' | 'planned'>('all');
+  const [editingCoordsParty, setEditingCoordsParty] = useState<{ id: string; name: string; lat: string; lng: string } | null>(null);
+  const [coordsSaving, setCoordsSaving] = useState(false);
+  const [gpsLoading, setGpsLoading] = useState(false);
   const [visitNotesDraft, setVisitNotesDraft] = useState<Record<string, string>>({});
   const [tTitle, setTTitle] = useState('');
   const [tDate, setTDate] = useState(getLocalToday());
   const [tFilter, setTFilter] = useState<'all' | 'pending' | 'done'>('all');
+  const [taskSaving, setTaskSaving] = useState(false);
+  const [taskBusyId, setTaskBusyId] = useState<string | null>(null);
   const [goalVal, setGoalVal] = useState(ctx.settings.monthlyGoal || 50000);
   const [commRate, setCommRate] = useState(ctx.settings.commissionRate || 2.5);
 
@@ -378,17 +448,38 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [brName, setBrName] = useState('');
   const [brCity, setBrCity] = useState('');
   const [brAddress, setBrAddress] = useState('');
+  const [branchSearch, setBranchSearch] = useState('');
+  const [branchBusy, setBranchBusy] = useState(false);
+  const [branchEditBusy, setBranchEditBusy] = useState(false);
+  const [pendingDeleteBranch, setPendingDeleteBranch] = useState<{ id: string; name: string } | null>(null);
+  const [branchDeleteBusy, setBranchDeleteBusy] = useState(false);
   const [editingBranch, setEditingBranch] = useState<{ id: string; name: string; city: string; address: string } | null>(null);
   const [exCurr, setExCurr] = useState('USD');
   const [exRate, setExRate] = useState(0.2667);
+  const [exSearch, setExSearch] = useState('');
+  const [exBusy, setExBusy] = useState(false);
+  const [pendingDeleteExCurr, setPendingDeleteExCurr] = useState<string | null>(null);
+  const [exDeleteBusy, setExDeleteBusy] = useState(false);
+  const [docNumSaving, setDocNumSaving] = useState(false);
+  const [printTemplateSaving, setPrintTemplateSaving] = useState(false);
   const [oldPass, setOldPass] = useState('');
   const [newPass, setNewPass] = useState('');
+  const [passBusy, setPassBusy] = useState(false);
+  const [prefsBusy, setPrefsBusy] = useState(false);
+  const [pinBusy, setPinBusy] = useState(false);
   const [csvImportEntity, setCsvImportEntity] = useState<'items' | 'customers'>('items');
   const [csvText, setCsvText] = useState('صنف مستورد 1,50,30\nصنف مستورد 2,85,55');
+  const [csvImportBusy, setCsvImportBusy] = useState(false);
+  const [outboxSearch, setOutboxSearch] = useState('');
+  const [syncingNow, setSyncingNow] = useState(false);
+  const [pendingDeleteOutbox, setPendingDeleteOutbox] = useState<OutboxItem | null>(null);
+  const [outboxDeleteBusy, setOutboxDeleteBusy] = useState(false);
   const [settingsSearch, setSettingsSearch] = useState('');
   const [activeSettingsGroup, setActiveSettingsGroup] = useState<string | null>(null);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsSaveError, setSettingsSaveError] = useState('');
+  const [taxSaving, setTaxSaving] = useState(false);
+  const [prefixSearch, setPrefixSearch] = useState('');
 
   // Integrations, Rules, QA, Test Accounts (ORV-133..140)
   const [apiKeyName, setApiKeyName] = useState('');
@@ -399,11 +490,20 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [apiKeyStatusFilter, setApiKeyStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [apiKeyBusyId, setApiKeyBusyId] = useState<string | null>(null);
   const [apiKeyError, setApiKeyError] = useState('');
+  const [editingApiKey, setEditingApiKey] = useState<{ id: string; name: string } | null>(null);
+  const [editingApiKeyBusy, setEditingApiKeyBusy] = useState(false);
   const [waPhone, setWaPhone] = useState('966501234561');
   const [waMsg, setWaMsg] = useState('مرحباً، مرفق ملخص كشف الحساب من ORVEX.');
   const [ruleKind, setRuleKind] = useState('low_stock');
   const [ruleChannel, setRuleChannel] = useState('inapp');
   const [ruleThreshold, setRuleThreshold] = useState(5);
+  const [ruleSearch, setRuleSearch] = useState('');
+  const [ruleFilter, setRuleFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
+  const [ruleBusyId, setRuleBusyId] = useState<string | null>(null);
+  const [editingRule, setEditingRule] = useState<{ id: string; kind: string; channel: string; threshold: number } | null>(null);
+  const [editingRuleBusy, setEditingRuleBusy] = useState(false);
+  const [pendingDeleteRule, setPendingDeleteRule] = useState<{ id: string; label: string } | null>(null);
+  const [ruleDeleteBusy, setRuleDeleteBusy] = useState(false);
   const [qaResults, setQaResults] = useState<{ results: Array<{ name: string; pass: boolean; detail: string }>; passed: number; total: number } | null>(null);
   const [qaRunning, setQaRunning] = useState(false);
 
@@ -411,6 +511,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
   const [snapshots, setSnapshots] = useState<VersionSnapshotMeta[]>([]);
   const [snapLabel, setSnapLabel] = useState('نسخة مستقرة — v3.5');
   const [snapNotes, setSnapNotes] = useState('');
+  const [snapSearch, setSnapSearch] = useState('');
   const [snapBusy, setSnapBusy] = useState(false);
   const [pendingDeleteTask, setPendingDeleteTask] = useState<{ id: string; title: string } | null>(null);
   const [pendingDeleteApiKey, setPendingDeleteApiKey] = useState<{ id: string; name: string } | null>(null);
@@ -436,9 +537,12 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     }>
   >([]);
   const [platformBusyId, setPlatformBusyId] = useState<string | null>(null);
+  const [platformSearch, setPlatformSearch] = useState('');
+  const [platformStatusFilter, setPlatformStatusFilter] = useState<'all' | 'active' | 'expired'>('all');
+  const [pendingToggleTenant, setPendingToggleTenant] = useState<{ id: string; name: string; nextStatus: 'active' | 'expired' } | null>(null);
 
   const loadSnapshots = async () => {
-    if (!ctx.can('ORV-117', 'view') || ctx.user.roleKey === 'platform') return;
+    if (ctx.user.roleKey !== 'owner' || !ctx.can('ORV-117', 'view')) return;
     try {
       const res = await apiFetch<{ snapshots: VersionSnapshotMeta[] }>('/api/snapshots');
       setSnapshots(res.snapshots || []);
@@ -583,31 +687,334 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     }
   }, [sc, ctx.user.roleKey]);
 
-  // ==================== ORV-011 & ORV-106..109 VISITS, TASKS & TARGETS ====================
+  useEffect(() => {
+    const activeCusts = ctx.parties.filter((p) => p.type === 'customer' && p.active !== 0);
+    if (activeCusts.length > 0 && (!vPartyId || !activeCusts.some((p) => p.id === vPartyId))) {
+      setVPartyId(activeCusts[0].id);
+    }
+  }, [ctx.parties, vPartyId]);
+
+  useEffect(() => {
+    const visitsList = ctx.ops?.visits || [];
+    const paramVisitId = typeof ctx.screenParam?.visitId === 'string' ? ctx.screenParam.visitId : '';
+    const paramPartyId = typeof ctx.screenParam?.partyId === 'string' ? ctx.screenParam.partyId : '';
+    let nextId = selectedVisitId;
+    if (paramVisitId && visitsList.some((v) => v.id === paramVisitId)) {
+      nextId = paramVisitId;
+    } else if (paramPartyId) {
+      const byParty = visitsList.find((v) => v.party_id === paramPartyId);
+      if (byParty) nextId = byParty.id;
+    }
+    if (!nextId || !visitsList.some((v) => v.id === nextId)) {
+      nextId = visitsList[0]?.id || '';
+    }
+    if (nextId !== selectedVisitId) {
+      setSelectedVisitId(nextId);
+    }
+  }, [ctx.ops?.visits, ctx.screenParam, selectedVisitId]);
+
+  useEffect(() => {
+    const visitsList = ctx.ops?.visits || [];
+    const cur = visitsList.find((v) => v.id === selectedVisitId);
+    if (!cur) return;
+    setDetailDate(cur.date || getLocalToday());
+    setDetailTime(cur.time || '10:00');
+    setDetailStatus((cur.status === 'done' || cur.status === 'cancelled' ? cur.status : 'planned') as 'planned' | 'done' | 'cancelled');
+    setDetailResult(cur.result || '');
+    setDetailNotes(cur.notes || '');
+  }, [selectedVisitId, ctx.ops?.visits]);
+
+  // ==================== ORV-011 & ORV-106..109 VISITS, TASKS & DIRECTIONS ====================
   if (['ORV-011', 'ORV-106', 'ORV-107', 'ORV-108', 'ORV-109'].includes(sc)) {
     const visits = ctx.ops?.visits || [];
     const tasks = ctx.ops?.tasks || [];
+    const activeCustomers = ctx.parties.filter((p) => p.type === 'customer' && p.active !== 0);
     const salesTotal = Number(ctx.dashboard?.metrics?.salesTotal || 0);
     const goal = ctx.settings.monthlyGoal || 50000;
     const pct = Math.min(100, Math.round((salesTotal / Math.max(1, goal)) * 100));
 
+    const canAddVisit = ctx.can('ORV-106', 'add') || ctx.can('ORV-107', 'add');
+    const canEditVisit = ctx.can('ORV-106', 'edit') || ctx.can('ORV-107', 'edit');
+    const canDeleteVisit = ctx.can('ORV-106', 'delete') || ctx.can('ORV-107', 'delete');
+    const canEditPartyCoords = ctx.can('ORV-023', 'edit');
+    const canAddTask = ctx.can('ORV-011', 'add') || ctx.can('ORV-106', 'add') || ctx.can('ORV-106', 'edit');
+    const canEditTask = ctx.can('ORV-011', 'edit') || ctx.can('ORV-106', 'edit');
+    const canDeleteTask = ctx.can('ORV-011', 'delete') || ctx.can('ORV-106', 'delete');
+
+    const visitTabs = [
+      ctx.can('ORV-106', 'view') ? { id: 'ORV-106', label: 'خطة السير', count: visits.filter((v) => v.status === 'planned').length } : null,
+      ctx.can('ORV-107', 'view') ? { id: 'ORV-107', label: 'تفاصيل الزيارة' } : null,
+      ctx.can('ORV-108', 'view') ? { id: 'ORV-108', label: 'خريطة الاتجاهات' } : null,
+      ctx.can('ORV-011', 'view') ? { id: 'ORV-011', label: 'المهام اليومية', count: tasks.filter((t) => !t.done).length } : null,
+    ].filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    const visitStatusLabel = (s: string) => (s === 'done' ? 'منجزة' : s === 'cancelled' ? 'ملغاة' : 'مخططة');
+    const visitStatusBadge = (s: string) =>
+      s === 'done'
+        ? 'bg-[var(--income-soft)] text-[var(--income)]'
+        : s === 'cancelled'
+          ? 'bg-[var(--expense-soft)] text-[var(--expense)]'
+          : 'bg-[var(--primary-soft)] text-[var(--brand)]';
+
     async function moveVisit(idx: number, dir: -1 | 1) {
+      if (!canEditVisit || visitReorderBusy) return;
       const target = idx + dir;
       if (target < 0 || target >= visits.length) return;
       const copy = [...visits];
       const [item] = copy.splice(idx, 1);
       copy.splice(target, 0, item);
+      setVisitReorderBusy(true);
       try {
         await apiFetch('/api/visits/reorder', { method: 'POST', body: JSON.stringify({ orderedIds: copy.map((v) => v.id) }) });
         await ctx.refreshAll();
       } catch (err) {
         ctx.notify(err instanceof Error ? err.message : 'تعذر إعادة ترتيب الزيارات', 'err');
+      } finally {
+        setVisitReorderBusy(false);
       }
     }
 
+    const qV = visitSearch.trim().toLowerCase();
+    const filteredVisits = visits.filter((v) => {
+      if (visitStatusFilter !== 'all' && (v.status || 'planned') !== visitStatusFilter) return false;
+      if (visitDateFilter && v.date !== visitDateFilter) return false;
+      if (!qV) return true;
+      return `${v.party_name || ''} ${v.party_shop_name || ''} ${v.party_city || ''} ${v.result || ''} ${v.notes || ''}`.toLowerCase().includes(qV);
+    });
+    const canReorderRows = canEditVisit && !qV && visitStatusFilter === 'all' && !visitDateFilter && visits.length > 1;
+
+    const tasksSection = (
+      <div className={`${cardCls} p-3.5 space-y-3`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-extrabold text-[15.5px] text-[var(--text)]">المهام اليومية</h2>
+          <div className="flex gap-1 text-[12.5px] font-bold">
+            {(
+              [
+                ['all', `الكل (${tasks.length})`],
+                ['pending', `المعلقة (${tasks.filter((t) => !t.done).length})`],
+                ['done', `المنجزة (${tasks.filter((t) => Boolean(t.done)).length})`],
+              ] as const
+            ).map(([fk, fl]) => (
+              <button
+                key={fk}
+                type="button"
+                onClick={() => setTFilter(fk)}
+                className={`px-3 py-1.5 rounded-[var(--r-sm)] border cursor-pointer transition-colors ${
+                  tFilter === fk
+                    ? 'bg-[var(--primary-solid)] text-[var(--on-primary)] border-[var(--primary-solid)]'
+                    : 'border-[var(--border)] text-[var(--text-muted)] bg-[var(--surface-2)]'
+                }`}
+              >
+                {fl}
+              </button>
+            ))}
+          </div>
+        </div>
+        {canAddTask && (
+          <div className="space-y-2">
+            <input className={inputCls} value={tTitle} onChange={(e) => setTTitle(e.target.value)} placeholder="أضف مهمة متابعة..." />
+            <div className="flex gap-2">
+              <input type="date" className={`${inputCls} flex-1 font-mono-num`} value={tDate} onChange={(e) => setTDate(e.target.value)} />
+              <button
+                type="button"
+                disabled={taskSaving || !tTitle.trim()}
+                onClick={async () => {
+                  if (!tTitle.trim() || taskSaving) return;
+                  setTaskSaving(true);
+                  try {
+                    const titleClean = tTitle.trim();
+                    const clientId =
+                      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+                        ? crypto.randomUUID()
+                        : `task-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                    const res = await apiFetch<{ queuedOffline?: boolean }>('/api/tasks', {
+                      method: 'POST',
+                      tenantId: ctx.user.tenantId,
+                      userId: ctx.user.id,
+                      offlineLabel: `إضافة مهمة: ${titleClean}`,
+                      body: JSON.stringify({ clientId, title: titleClean, date: tDate }),
+                    });
+                    setTTitle('');
+                    await ctx.refreshAll();
+                    ctx.notify(
+                      res.queuedOffline ? 'تم حفظ المهمة محلياً بانتظار المزامنة' : 'تمت إضافة المهمة',
+                      res.queuedOffline ? 'warn' : 'ok',
+                    );
+                  } catch (err) {
+                    ctx.notify(err instanceof Error ? err.message : 'تعذر إضافة المهمة', 'err');
+                  } finally {
+                    setTaskSaving(false);
+                  }
+                }}
+                className={`${btnPrimary} shrink-0 disabled:opacity-50`}
+              >
+                {taskSaving ? 'جاري الحفظ...' : 'إضافة'}
+              </button>
+            </div>
+          </div>
+        )}
+        <div className={listGroupCls}>
+          {tasks
+            .filter((t) => (tFilter === 'pending' ? !t.done : tFilter === 'done' ? Boolean(t.done) : true))
+            .map((t) => (
+              <div key={t.id} className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                <label className={`flex items-center gap-2.5 min-w-0 flex-1 ${canEditTask ? 'cursor-pointer' : ''}`}>
+                  <input
+                    type="checkbox"
+                    disabled={!canEditTask || taskBusyId === t.id}
+                    checked={Boolean(t.done)}
+                    className="accent-[var(--brand)] w-4 h-4 shrink-0"
+                    onChange={async (e) => {
+                      if (!canEditTask || taskBusyId === t.id) return;
+                      setTaskBusyId(t.id);
+                      try {
+                        const nextDone = e.target.checked;
+                        const res = await apiFetch<{ queuedOffline?: boolean }>('/api/tasks', {
+                          method: 'POST',
+                          tenantId: ctx.user.tenantId,
+                          userId: ctx.user.id,
+                          offlineLabel: `${nextDone ? 'إنجاز' : 'إعادة فتح'} مهمة: ${t.title}`,
+                          body: JSON.stringify({
+                            id: t.id,
+                            done: nextDone,
+                            _baseSnapshot: {
+                              title: t.title,
+                              date: t.date || '',
+                              done: Boolean(t.done),
+                            },
+                          }),
+                        });
+                        await ctx.refreshAll();
+                        if (res.queuedOffline) {
+                          ctx.notify('تم حفظ حالة المهمة محلياً بانتظار المزامنة', 'warn');
+                        }
+                      } catch (err) {
+                        ctx.notify(err instanceof Error ? err.message : 'تعذر تحديث المهمة', 'err');
+                      } finally {
+                        setTaskBusyId(null);
+                      }
+                    }}
+                  />
+                  <div className="min-w-0">
+                    <div className={`text-[14.5px] font-bold ${t.done ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text)]'}`}>{t.title}</div>
+                    {t.date && <div className="text-[12.5px] font-medium text-[var(--text-muted)]">{formatDateAr(t.date, ctx.lang)}</div>}
+                  </div>
+                </label>
+                {canDeleteTask && (
+                  <button
+                    type="button"
+                    onClick={() => setPendingDeleteTask({ id: t.id, title: t.title })}
+                    className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--expense)] active:bg-[var(--expense-soft)] rounded-[var(--r-sm)] cursor-pointer shrink-0"
+                    title="حذف المهمة"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            ))}
+          {tasks.filter((t) => (tFilter === 'pending' ? !t.done : tFilter === 'done' ? Boolean(t.done) : true)).length === 0 && (
+            <div className="py-5 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد مهام مطابقة.</div>
+          )}
+        </div>
+      </div>
+    );
+
+    // Selected visit for ORV-107
+    const activeVisit = visits.find((v) => v.id === selectedVisitId) || visits[0] || null;
+    const activeParty = activeVisit ? ctx.parties.find((p) => p.id === activeVisit.party_id) || null : null;
+
+    // Stops for ORV-108 Directions Map
+    const qMap = mapSearch.trim().toLowerCase();
+    const visitDerivedStops = visits.map((v, idx) => {
+      const p = ctx.parties.find((x) => x.id === v.party_id);
+      return {
+        key: v.id,
+        visitId: v.id,
+        partyId: v.party_id,
+        orderNo: idx + 1,
+        name: v.party_shop_name || v.party_name || p?.shop_name || p?.name || 'عميل',
+        contactName: v.party_name || p?.name || '',
+        phone: v.party_phone || p?.phone || '',
+        address: v.party_address || p?.address || '',
+        city: v.party_city || p?.city || '',
+        lat: v.lat ?? p?.lat ?? null,
+        lng: v.lng ?? p?.lng ?? null,
+        visitTime: v.time,
+        visitDate: v.date,
+        visitStatus: v.status || 'planned',
+      };
+    });
+    const extraCustomers = activeCustomers
+      .filter((p) => !visitDerivedStops.some((s) => s.partyId === p.id))
+      .map((p, idx) => ({
+        key: `party-${p.id}`,
+        visitId: '',
+        partyId: p.id,
+        orderNo: visitDerivedStops.length + idx + 1,
+        name: p.shop_name || p.name,
+        contactName: p.name,
+        phone: p.phone || '',
+        address: p.address || '',
+        city: p.city || '',
+        lat: p.lat ?? null,
+        lng: p.lng ?? null,
+        visitTime: '',
+        visitDate: '',
+        visitStatus: 'customer',
+      }));
+    const allMapStops = [...visitDerivedStops, ...extraCustomers];
+    const filteredMapStops = allMapStops.filter((s) => {
+      const hasCoords = s.lat !== null && s.lng !== null && Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lng));
+      if (mapFilter === 'with_coords' && !hasCoords) return false;
+      if (mapFilter === 'missing_coords' && hasCoords) return false;
+      if (mapFilter === 'planned' && s.visitStatus !== 'planned') return false;
+      if (!qMap) return true;
+      return `${s.name} ${s.contactName} ${s.city} ${s.address} ${s.phone}`.toLowerCase().includes(qMap);
+    });
+    const plannedCoordsStops = visitDerivedStops.filter(
+      (s) => s.visitStatus === 'planned' && s.lat !== null && s.lng !== null && Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lng)),
+    );
+    const anyCoordsStops = filteredMapStops.filter(
+      (s) => s.lat !== null && s.lng !== null && Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lng)),
+    );
+    const routeStopsForMaps = plannedCoordsStops.length > 0 ? plannedCoordsStops : anyCoordsStops;
+    const multiStopMapsHref =
+      routeStopsForMaps.length >= 2
+        ? `https://www.google.com/maps/dir/${routeStopsForMaps.slice(0, 8).map((s) => `${s.lat},${s.lng}`).join('/')}`
+        : routeStopsForMaps.length === 1
+          ? `https://www.google.com/maps/dir/?api=1&destination=${routeStopsForMaps[0].lat},${routeStopsForMaps[0].lng}`
+          : '';
+
     return (
-      <div className="space-y-3">
-        <ScreenHeader code={sc} lang={ctx.lang} />
+      <div className="space-y-3" data-screen-code={sc}>
+        <ScreenHeader
+          code={sc}
+          lang={ctx.lang}
+          subtitle={
+            sc === 'ORV-107'
+              ? 'تسجيل نتيجة الزيارة وتحديث الحالة والربط المباشر بالمبيعات والتحصيل'
+              : sc === 'ORV-108'
+                ? 'ترتيب محطات السير وعرض إحداثيات العملاء وفتح الاتجاهات عبر خرائط Google'
+                : sc === 'ORV-011'
+                  ? 'جدول المهام اليومية والزيارات الميدانية المجدولة'
+                  : 'جدولة زيارات العملاء وترتيب خط السير وتوثيق النتائج'
+          }
+        />
+
+        {sc !== 'ORV-109' && visitTabs.length > 1 && (
+          <SectionTabs tabs={visitTabs} activeId={sc} onSelect={(id) => ctx.go(id)} />
+        )}
+
+        {ctx.opsError && !ctx.ops && (
+          <div className={`${cardCls} p-3 flex items-center justify-between gap-2 no-print`}>
+            <span className="text-[12.5px] font-semibold text-[var(--expense)]">{ctx.opsError}</span>
+            <button type="button" onClick={() => void ctx.refreshAll()} className={`${btnSecondary} min-h-[34px] px-2.5 text-xs shrink-0`}>
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>إعادة المحاولة</span>
+            </button>
+          </div>
+        )}
+
         {sc === 'ORV-109' ? (
           <div className={`${cardCls} p-4 space-y-3`}>
             <div className="grid grid-cols-2 gap-2.5">
@@ -640,84 +1047,617 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               حفظ الهدف
             </button>
           </div>
-        ) : (
-          <div className="space-y-3">
-            <div className={`${cardCls} p-3.5 space-y-3`}>
-              <h2 className="font-bold text-sm text-[var(--text)]">خطة السير والزيارات الميدانية</h2>
-              <div className="space-y-2">
-                <select className={inputCls} value={vPartyId} onChange={(e) => setVPartyId(e.target.value)}>
-                  {ctx.parties.filter((p) => p.type === 'customer').map((p) => (
-                    <option key={p.id} value={p.id}>{p.shop_name || p.name}</option>
-                  ))}
-                </select>
-                <div className="flex gap-2">
-                  <input type="time" className={`${inputCls} w-32 font-mono-num`} value={vTime} onChange={(e) => setVTime(e.target.value)} />
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        const partyLabel = ctx.parties.find((p) => p.id === vPartyId)?.name || 'عميل';
-                        const clientId =
-                          typeof crypto !== 'undefined' && 'randomUUID' in crypto
-                            ? crypto.randomUUID()
-                            : `visit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-                        const res = await apiFetch<{ queuedOffline?: boolean }>('/api/visits', {
-                          method: 'POST',
-                          tenantId: ctx.user.tenantId,
-                          userId: ctx.user.id,
-                          offlineLabel: `إضافة زيارة: ${partyLabel}`,
-                          body: JSON.stringify({ clientId, partyId: vPartyId, time: vTime }),
-                        });
-                        await ctx.refreshAll();
-                        ctx.notify(
-                          res.queuedOffline ? 'تم حفظ الزيارة محلياً بانتظار المزامنة' : 'تمت إضافة الزيارة',
-                          res.queuedOffline ? 'warn' : 'ok',
-                        );
-                      } catch (err) {
-                        ctx.notify(err instanceof Error ? err.message : 'تعذر إضافة الزيارة', 'err');
-                      }
-                    }}
-                    className={`${btnPrimary} flex-1`}
-                  >
-                    إضافة زيارة
+        ) : sc === 'ORV-107' ? (
+          <div className="space-y-3" data-testid="visit-details-screen">
+            {visits.length === 0 ? (
+              <div className={`${cardCls} p-6 text-center space-y-3`}>
+                <div className="text-[15px] font-extrabold text-[var(--text)]">لا توجد زيارات مسجلة لعرض تفاصيلها</div>
+                <p className="text-[13px] text-[var(--text-muted)]">قم بجدولة زيارة عميل أولاً من خطة السير والزيارات.</p>
+                {ctx.can('ORV-106', 'view') && (
+                  <button type="button" onClick={() => ctx.go('ORV-106')} className={`${btnPrimary} mx-auto`}>
+                    فتح خطة السير والزيارات
                   </button>
+                )}
+              </div>
+            ) : activeVisit && (
+              <>
+                <div className={`${cardCls} p-3.5 space-y-2`}>
+                  <label className="block text-[12px] font-bold text-[var(--text-muted)]">اختر الزيارة المطلوب متابعتها</label>
+                  <select className={inputCls} value={activeVisit.id} onChange={(e) => setSelectedVisitId(e.target.value)}>
+                    {visits.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {(v.party_shop_name || v.party_name)} — {formatDateAr(v.date, ctx.lang)} {v.time} ({visitStatusLabel(v.status)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Customer Info & Quick Field Links */}
+                <div className={`${cardCls} p-3.5 space-y-3`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[16px] font-extrabold text-[var(--text)] truncate">
+                        {activeVisit.party_shop_name || activeVisit.party_name}
+                      </div>
+                      {activeVisit.party_shop_name && activeVisit.party_name && (
+                        <div className="text-[12.5px] font-semibold text-[var(--text-muted)] truncate">{activeVisit.party_name}</div>
+                      )}
+                      <div className="text-[12.5px] text-[var(--text-muted)] mt-0.5 truncate">
+                        {[activeVisit.party_city || activeParty?.city, activeVisit.party_address || activeParty?.address].filter(Boolean).join(' · ') || 'لا يوجد عنوان مسجل'}
+                      </div>
+                    </div>
+                    <span className={`px-2.5 py-1 rounded-[var(--r-xs)] text-[11.5px] font-bold shrink-0 ${visitStatusBadge(activeVisit.status)}`}>
+                      {visitStatusLabel(activeVisit.status)}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    {(activeVisit.party_phone || activeParty?.phone) && (
+                      <a
+                        href={`tel:${activeVisit.party_phone || activeParty?.phone}`}
+                        className={`${btnSecondary} min-h-[42px] text-[12.5px] justify-center`}
+                      >
+                        <Phone className="w-4 h-4 text-[var(--brand)]" />
+                        <span dir="ltr" className="font-mono-num">{activeVisit.party_phone || activeParty?.phone}</span>
+                      </a>
+                    )}
+                    {((activeVisit.lat ?? activeParty?.lat) !== null && (activeVisit.lng ?? activeParty?.lng) !== null) && (
+                      <a
+                        href={`https://www.google.com/maps/dir/?api=1&destination=${activeVisit.lat ?? activeParty?.lat},${activeVisit.lng ?? activeParty?.lng}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className={`${btnSecondary} min-h-[42px] text-[12.5px] justify-center`}
+                      >
+                        <Navigation className="w-4 h-4 text-[var(--brand)]" />
+                        <span>فتح الاتجاهات</span>
+                      </a>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[var(--border)]">
+                    {ctx.can('ORV-013', 'add') && (
+                      <button type="button" onClick={() => ctx.go('ORV-013', { partyId: activeVisit.party_id })} className={`${btnPrimary} min-h-[44px] text-[12.5px]`}>
+                        <ShoppingCart className="w-4 h-4" />
+                        <span>إنشاء فاتورة بيع</span>
+                      </button>
+                    )}
+                    {ctx.can('ORV-026', 'add') && (
+                      <button type="button" onClick={() => ctx.go('ORV-026', { partyId: activeVisit.party_id })} className={`${btnEmerald} min-h-[44px] text-[12.5px]`}>
+                        <Banknote className="w-4 h-4" />
+                        <span>سند قبض</span>
+                      </button>
+                    )}
+                    {ctx.can('ORV-024', 'view') && (
+                      <button type="button" onClick={() => ctx.go('ORV-024', { partyId: activeVisit.party_id })} className={`${btnSecondary} min-h-[42px] text-[12.5px]`}>
+                        <FileText className="w-4 h-4" />
+                        <span>ملف العميل</span>
+                      </button>
+                    )}
+                    {ctx.can('ORV-108', 'view') && (
+                      <button type="button" onClick={() => ctx.go('ORV-108', { partyId: activeVisit.party_id })} className={`${btnSecondary} min-h-[42px] text-[12.5px]`}>
+                        <MapPin className="w-4 h-4" />
+                        <span>خريطة الجولة</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Visit Details Edit Form */}
+                <div className={`${cardCls} p-3.5 space-y-3`}>
+                  <h2 className="font-extrabold text-[14.5px] text-[var(--text)]">توثيق الزيارة والحالة</h2>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[12px] font-semibold text-[var(--text-muted)] mb-1">التاريخ</label>
+                      <input
+                        disabled={!canEditVisit}
+                        type="date"
+                        className={`${inputCls} font-mono-num`}
+                        value={detailDate}
+                        onChange={(e) => setDetailDate(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[12px] font-semibold text-[var(--text-muted)] mb-1">الوقت</label>
+                      <input
+                        disabled={!canEditVisit}
+                        type="time"
+                        className={`${inputCls} font-mono-num`}
+                        value={detailTime}
+                        onChange={(e) => setDetailTime(e.target.value)}
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <label className="block text-[12px] font-semibold text-[var(--text-muted)] mb-1">الحالة</label>
+                      <select
+                        disabled={!canEditVisit}
+                        className={inputCls}
+                        value={detailStatus}
+                        onChange={(e) => setDetailStatus(e.target.value as 'planned' | 'done' | 'cancelled')}
+                      >
+                        <option value="planned">مخططة</option>
+                        <option value="done">منجزة</option>
+                        <option value="cancelled">ملغاة</option>
+                      </select>
+                    </div>
+                    <div className="col-span-2">
+                      <label className="block text-[12px] font-semibold text-[var(--text-muted)] mb-1">نتيجة الزيارة</label>
+                      <input
+                        disabled={!canEditVisit}
+                        className={inputCls}
+                        value={detailResult}
+                        onChange={(e) => setDetailResult(e.target.value)}
+                        placeholder="مثال: تم تسليم الطلب وتحصيل الدفعة / العميل غير متواجد"
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <label className="block text-[12px] font-semibold text-[var(--text-muted)] mb-1">ملاحظات إضافية</label>
+                      <input
+                        disabled={!canEditVisit}
+                        className={inputCls}
+                        value={detailNotes}
+                        onChange={(e) => setDetailNotes(e.target.value)}
+                        placeholder="تفاصيل إضافية للمتابعة القادمة..."
+                      />
+                    </div>
+                  </div>
+                  {(canEditVisit || canDeleteVisit) && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {canEditVisit && (
+                        <button
+                          type="button"
+                          disabled={detailSaving}
+                          onClick={async () => {
+                            if (detailSaving) return;
+                            setDetailSaving(true);
+                            try {
+                              const res = await apiFetch<{ queuedOffline?: boolean }>('/api/visits', {
+                                method: 'POST',
+                                tenantId: ctx.user.tenantId,
+                                userId: ctx.user.id,
+                                offlineLabel: `تحديث تفاصيل زيارة: ${activeVisit.party_name}`,
+                                body: JSON.stringify({
+                                  id: activeVisit.id,
+                                  date: detailDate,
+                                  time: detailTime,
+                                  status: detailStatus,
+                                  result: detailResult.trim(),
+                                  notes: detailNotes.trim(),
+                                  _baseSnapshot: {
+                                    status: activeVisit.status || 'planned',
+                                    result: activeVisit.result || '',
+                                    notes: activeVisit.notes || '',
+                                  },
+                                }),
+                              });
+                              await ctx.refreshAll();
+                              ctx.notify(
+                                res.queuedOffline ? 'تم حفظ التعديلات محلياً بانتظار المزامنة' : 'تم حفظ تفاصيل الزيارة بنجاح',
+                                res.queuedOffline ? 'warn' : 'ok',
+                              );
+                            } catch (err) {
+                              ctx.notify(err instanceof Error ? err.message : 'تعذر حفظ تفاصيل الزيارة', 'err');
+                            } finally {
+                              setDetailSaving(false);
+                            }
+                          }}
+                          className={`${btnPrimary} flex-1 disabled:opacity-50`}
+                        >
+                          {detailSaving ? 'جاري الحفظ...' : 'حفظ تفاصيل الزيارة'}
+                        </button>
+                      )}
+                      {canDeleteVisit && (
+                        <button
+                          type="button"
+                          disabled={detailSaving}
+                          onClick={() => setPendingDeleteVisit({ id: activeVisit.id, partyName: activeVisit.party_shop_name || activeVisit.party_name })}
+                          className={`${btnDanger} shrink-0 disabled:opacity-50`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                          <span>حذف</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        ) : sc === 'ORV-108' ? (
+          <div className="space-y-3" data-testid="directions-map-screen">
+            <div className="grid grid-cols-3 gap-2">
+              <div className={`${cardCls} p-2.5 text-center`}>
+                <div className="text-[11px] font-semibold text-[var(--text-muted)]">إجمالي المحطات</div>
+                <div className="font-mono-num text-[16px] font-extrabold text-[var(--text)] mt-0.5">{formatInt(allMapStops.length)}</div>
+              </div>
+              <div className={`${cardCls} p-2.5 text-center`}>
+                <div className="text-[11px] font-semibold text-[var(--text-muted)]">بإحداثيات GPS</div>
+                <div className="font-mono-num text-[16px] font-extrabold text-[var(--income)] mt-0.5">
+                  {formatInt(allMapStops.filter((s) => s.lat !== null && s.lng !== null).length)}
                 </div>
               </div>
+              <div className={`${cardCls} p-2.5 text-center`}>
+                <div className="text-[11px] font-semibold text-[var(--text-muted)]">مخططة اليوم</div>
+                <div className="font-mono-num text-[16px] font-extrabold text-[var(--brand)] mt-0.5">
+                  {formatInt(visitDerivedStops.filter((s) => s.visitStatus === 'planned').length)}
+                </div>
+              </div>
+            </div>
+
+            {multiStopMapsHref && (
+              <a
+                href={multiStopMapsHref}
+                target="_blank"
+                rel="noreferrer"
+                className={`${btnPrimary} w-full justify-center`}
+              >
+                <Navigation className="w-4 h-4" />
+                <span>فتح مسار الجولة الكامل في خرائط Google ({Math.min(8, routeStopsForMaps.length)})</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
+
+            <div className={`${cardCls} p-3 space-y-2 no-print`}>
+              <div className="relative">
+                <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                <input
+                  className={`${inputCls} ps-9 ${mapSearch ? 'pe-9' : ''}`}
+                  value={mapSearch}
+                  onChange={(e) => setMapSearch(e.target.value)}
+                  placeholder="بحث باسم العميل أو الحي أو المدينة..."
+                />
+                {mapSearch && (
+                  <button
+                    type="button"
+                    aria-label="مسح البحث"
+                    onClick={() => setMapSearch('')}
+                    className="w-8 h-8 inline-flex items-center justify-center text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1.5 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+              <div className="flex gap-1.5 flex-wrap">
+                {(
+                  [
+                    ['all', 'الكل'],
+                    ['planned', 'زيارات مخططة'],
+                    ['with_coords', 'لديهم إحداثيات'],
+                    ['missing_coords', 'بدون إحداثيات'],
+                  ] as const
+                ).map(([fid, flabel]) => (
+                  <button
+                    key={fid}
+                    type="button"
+                    onClick={() => setMapFilter(fid)}
+                    className={`px-2.5 py-1.5 rounded-full text-[11.5px] font-bold cursor-pointer border ${
+                      mapFilter === fid
+                        ? 'bg-[var(--primary-soft)] border-[var(--pri)] text-[var(--pri)]'
+                        : 'bg-[var(--card)] border-[var(--border)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {flabel}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className={listGroupCls}>
+              {filteredMapStops.map((stop) => {
+                const hasCoords = stop.lat !== null && stop.lng !== null && Number.isFinite(Number(stop.lat)) && Number.isFinite(Number(stop.lng));
+                return (
+                  <div key={stop.key} className="px-3.5 py-3 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-mono-num text-[12px] font-bold text-[var(--text-muted)] shrink-0">#{stop.orderNo}</span>
+                          <span className="text-[14.5px] font-extrabold text-[var(--text)] truncate">{stop.name}</span>
+                          {stop.visitId && (
+                            <span className={`px-2 py-0.5 rounded-[var(--r-xs)] text-[11px] font-bold shrink-0 ${visitStatusBadge(stop.visitStatus)}`}>
+                              {visitStatusLabel(stop.visitStatus)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[12.5px] text-[var(--text-muted)] mt-0.5 truncate">
+                          {[stop.city, stop.address].filter(Boolean).join(' · ') || 'بدون عنوان'}
+                          {stop.visitTime ? ` · ${stop.visitTime}` : ''}
+                        </div>
+                        <div className="text-[11.5px] font-mono-num text-[var(--text-muted)] mt-0.5" dir="ltr">
+                          {hasCoords ? `${Number(stop.lat).toFixed(5)}, ${Number(stop.lng).toFixed(5)}` : 'الإحداثيات غير محددة'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {stop.phone && (
+                          <a href={`tel:${stop.phone}`} className={`${btnSecondary} min-h-[38px] px-2.5 text-xs`} title="اتصال">
+                            <Phone className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                        {hasCoords && (
+                          <a
+                            href={`https://www.google.com/maps/dir/?api=1&destination=${stop.lat},${stop.lng}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className={`${btnPrimary} min-h-[38px] px-2.5 text-xs`}
+                          >
+                            <Navigation className="w-3.5 h-3.5" />
+                            <span>اتجاهات</span>
+                          </a>
+                        )}
+                        {canEditPartyCoords && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingCoordsParty({
+                                id: stop.partyId,
+                                name: stop.name,
+                                lat: hasCoords ? String(stop.lat) : '',
+                                lng: hasCoords ? String(stop.lng) : '',
+                              })
+                            }
+                            className={`${btnSecondary} min-h-[38px] px-2.5 text-xs`}
+                          >
+                            <MapPin className="w-3.5 h-3.5" />
+                            <span>{hasCoords ? 'تعديل الموقع' : 'تحديد الموقع'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+              {filteredMapStops.length === 0 && (
+                <div className="py-6 text-center text-[13.5px] text-[var(--text-muted)]">لا توجد محطات أو عملاء مطابقون للتصفية.</div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {sc === 'ORV-011' && tasksSection}
+
+            <div className={`${cardCls} p-3.5 space-y-3`}>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-bold text-sm text-[var(--text)]">خطة السير والزيارات الميدانية</h2>
+                <span className="text-[12px] font-bold text-[var(--text-muted)] font-mono-num">
+                  {filteredVisits.length} / {visits.length}
+                </span>
+              </div>
+
+              {canAddVisit && (
+                <div className="space-y-2 p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)]/50 border border-[var(--border)]">
+                  <select className={inputCls} value={vPartyId} onChange={(e) => setVPartyId(e.target.value)}>
+                    {activeCustomers.length === 0 && <option value="">لا يوجد عملاء نشطون</option>}
+                    {activeCustomers.map((p) => (
+                      <option key={p.id} value={p.id}>{p.shop_name || p.name}</option>
+                    ))}
+                  </select>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="relative">
+                      <Calendar className="w-3.5 h-3.5 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-2.5 pointer-events-none" />
+                      <input type="date" className={`${inputCls} ps-8 font-mono-num text-[13px]`} value={vDate} onChange={(e) => setVDate(e.target.value)} />
+                    </div>
+                    <input type="time" className={`${inputCls} font-mono-num text-[13px]`} value={vTime} onChange={(e) => setVTime(e.target.value)} />
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      className={`${inputCls} flex-1 text-[13px]`}
+                      value={vNotes}
+                      onChange={(e) => setVNotes(e.target.value)}
+                      placeholder="غرض الزيارة أو ملاحظة (اختياري)..."
+                    />
+                    <button
+                      type="button"
+                      disabled={visitSaving || !vPartyId}
+                      onClick={async () => {
+                        if (visitSaving || !vPartyId) {
+                          if (!vPartyId) ctx.notify('اختر عميلاً لإضافة الزيارة.', 'warn');
+                          return;
+                        }
+                        setVisitSaving(true);
+                        try {
+                          const partyLabel = ctx.parties.find((p) => p.id === vPartyId)?.name || 'عميل';
+                          const clientId =
+                            typeof crypto !== 'undefined' && 'randomUUID' in crypto
+                              ? crypto.randomUUID()
+                              : `visit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                          const res = await apiFetch<{ queuedOffline?: boolean }>('/api/visits', {
+                            method: 'POST',
+                            tenantId: ctx.user.tenantId,
+                            userId: ctx.user.id,
+                            offlineLabel: `إضافة زيارة: ${partyLabel}`,
+                            body: JSON.stringify({ clientId, partyId: vPartyId, date: vDate, time: vTime, notes: vNotes.trim() }),
+                          });
+                          setVNotes('');
+                          await ctx.refreshAll();
+                          ctx.notify(
+                            res.queuedOffline ? 'تم حفظ الزيارة محلياً بانتظار المزامنة' : 'تمت إضافة الزيارة',
+                            res.queuedOffline ? 'warn' : 'ok',
+                          );
+                        } catch (err) {
+                          ctx.notify(err instanceof Error ? err.message : 'تعذر إضافة الزيارة', 'err');
+                        } finally {
+                          setVisitSaving(false);
+                        }
+                      }}
+                      className={`${btnPrimary} shrink-0 disabled:opacity-50`}
+                    >
+                      {visitSaving ? 'جاري الحفظ...' : 'إضافة زيارة'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Search & Status/Date Filters */}
+              {visits.length > 0 && (
+                <div className="space-y-2 no-print">
+                  <div className="flex gap-2">
+                    <div className="relative flex-1 min-w-0">
+                      <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                      <input
+                        className={`${inputCls} ps-9 ${visitSearch ? 'pe-9' : ''} text-[13px]`}
+                        value={visitSearch}
+                        onChange={(e) => setVisitSearch(e.target.value)}
+                        placeholder="بحث بالعميل أو المدينة أو الملاحظة..."
+                      />
+                      {visitSearch && (
+                        <button
+                          type="button"
+                          aria-label="مسح البحث"
+                          onClick={() => setVisitSearch('')}
+                          className="w-8 h-8 inline-flex items-center justify-center text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1.5 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="date"
+                      aria-label="تصفية بالتاريخ"
+                      className={`${inputCls} w-36 font-mono-num text-[12px]`}
+                      value={visitDateFilter}
+                      onChange={(e) => setVisitDateFilter(e.target.value)}
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {(
+                      [
+                        ['all', `الكل (${visits.length})`],
+                        ['planned', `مخططة (${visits.filter((v) => (v.status || 'planned') === 'planned').length})`],
+                        ['done', `منجزة (${visits.filter((v) => v.status === 'done').length})`],
+                        ['cancelled', `ملغاة (${visits.filter((v) => v.status === 'cancelled').length})`],
+                      ] as const
+                    ).map(([stKey, stLabel]) => (
+                      <button
+                        key={stKey}
+                        type="button"
+                        onClick={() => setVisitStatusFilter(stKey)}
+                        className={`px-2.5 py-1 rounded-full text-[11.5px] font-bold cursor-pointer border ${
+                          visitStatusFilter === stKey
+                            ? 'bg-[var(--primary-soft)] border-[var(--pri)] text-[var(--pri)]'
+                            : 'bg-[var(--card)] border-[var(--border)] text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {stLabel}
+                      </button>
+                    ))}
+                    {visitDateFilter && (
+                      <button type="button" onClick={() => setVisitDateFilter('')} className="text-[11.5px] font-bold text-[var(--expense)] px-2 cursor-pointer">
+                        مسح التاريخ
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div className="divide-y divide-[var(--border)]">
-                {visits.map((v, i) => (
+                {filteredVisits.map((v, i) => (
                   <div key={v.id} className="py-3 space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
-                        <div className="text-[15px] font-bold text-[var(--text)]">
-                          {v.party_name} <span className="tabular-nums text-[12.5px] font-semibold text-[var(--text-muted)]">· {v.time}</span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[15px] font-bold text-[var(--text)]">
+                            {v.party_shop_name || v.party_name}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-[var(--r-xs)] text-[11px] font-bold ${visitStatusBadge(v.status)}`}>
+                            {visitStatusLabel(v.status)}
+                          </span>
                         </div>
-                        <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 flex items-center gap-1">
-                          {v.status === 'done' && <Check className="w-3.5 h-3.5 text-[var(--income)] shrink-0" />}
-                          <span>الحالة: {v.status === 'done' ? `منجزة${v.result ? ` — ${v.result}` : ''}` : 'مخططة'}</span>
+                        <div className="text-[12px] font-medium text-[var(--text-muted)] mt-0.5 font-mono-num">
+                          {formatDateAr(v.date, ctx.lang)} · {v.time}
+                          {v.party_city ? ` · ${v.party_city}` : ''}
                         </div>
+                        {(v.result || v.notes) && (
+                          <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 flex items-center gap-1">
+                            {v.status === 'done' && <Check className="w-3.5 h-3.5 text-[var(--income)] shrink-0" />}
+                            <span className="truncate">{v.result || v.notes}</span>
+                          </div>
+                        )}
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
-                        <button type="button" onClick={() => moveVisit(i, -1)} className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-[var(--r-sm)] border border-[var(--border)] text-[var(--text-muted)] active:bg-[var(--surface-2)] cursor-pointer"><ArrowUp className="w-4 h-4" /></button>
-                        <button type="button" onClick={() => moveVisit(i, 1)} className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-[var(--r-sm)] border border-[var(--border)] text-[var(--text-muted)] active:bg-[var(--surface-2)] cursor-pointer"><ArrowDown className="w-4 h-4" /></button>
+                        {canReorderRows && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={i === 0 || visitReorderBusy}
+                              onClick={() => moveVisit(i, -1)}
+                              className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-[var(--r-sm)] border border-[var(--border)] text-[var(--text-muted)] active:bg-[var(--surface-2)] cursor-pointer disabled:opacity-40"
+                              title="أعلى"
+                            >
+                              <ArrowUp className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={i === filteredVisits.length - 1 || visitReorderBusy}
+                              onClick={() => moveVisit(i, 1)}
+                              className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-[var(--r-sm)] border border-[var(--border)] text-[var(--text-muted)] active:bg-[var(--surface-2)] cursor-pointer disabled:opacity-40"
+                              title="أسفل"
+                            >
+                              <ArrowDown className="w-4 h-4" />
+                            </button>
+                          </>
+                        )}
+                        {ctx.can('ORV-107', 'view') && (
+                          <button
+                            type="button"
+                            onClick={() => ctx.go('ORV-107', { visitId: v.id })}
+                            className={`${btnSecondary} min-h-[36px] px-2.5 text-[12px]`}
+                          >
+                            تفاصيل
+                          </button>
+                        )}
+                        {canEditVisit && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingVisit({
+                                id: v.id,
+                                partyId: v.party_id,
+                                partyName: v.party_shop_name || v.party_name,
+                                date: v.date || getLocalToday(),
+                                time: v.time || '10:00',
+                                status: v.status || 'planned',
+                                result: v.result || '',
+                                notes: v.notes || '',
+                                origStatus: v.status || 'planned',
+                                origResult: v.result || '',
+                                origNotes: v.notes || '',
+                              })
+                            }
+                            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-[var(--r-sm)] border border-[var(--border)] text-[var(--brand)] cursor-pointer"
+                            title="تعديل الزيارة"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {canDeleteVisit && (
+                          <button
+                            type="button"
+                            onClick={() => setPendingDeleteVisit({ id: v.id, partyName: v.party_shop_name || v.party_name })}
+                            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-[var(--r-sm)] border border-[var(--border)] text-[var(--expense)] cursor-pointer"
+                            title="حذف الزيارة"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         {v.lat && v.lng && (
-                          <a href={`https://www.google.com/maps/dir/?api=1&destination=${v.lat},${v.lng}`} target="_blank" rel="noreferrer" className={`${btnSecondary} min-h-[40px] px-2.5 text-[12.5px]`}>
+                          <a href={`https://www.google.com/maps/dir/?api=1&destination=${v.lat},${v.lng}`} target="_blank" rel="noreferrer" className={`${btnSecondary} min-h-[36px] px-2 text-[12px]`}>
                             <MapPin className="w-3.5 h-3.5" />
-                            <span>اتجاهات</span>
                           </a>
                         )}
                       </div>
                     </div>
-                    {v.status !== 'done' && (
+                    {canEditVisit && (v.status || 'planned') === 'planned' && (
                       <div className="flex items-center gap-2">
                         <input
-                          className={`${inputCls} text-[13.5px] py-1.5 min-h-[44px] flex-1 min-w-0`}
+                          className={`${inputCls} text-[13.5px] py-1.5 min-h-[42px] flex-1 min-w-0`}
                           value={visitNotesDraft[v.id] ?? ''}
                           onChange={(e) => setVisitNotesDraft((prev) => ({ ...prev, [v.id]: e.target.value }))}
                           placeholder="نتيجة / ملاحظة..."
                         />
                         <button
                           type="button"
+                          disabled={visitActionBusyId === v.id}
                           onClick={async () => {
+                            if (visitActionBusyId === v.id) return;
+                            setVisitActionBusyId(v.id);
                             try {
                               const note = (visitNotesDraft[v.id] || '').trim() || 'تمت الزيارة';
                               const res = await apiFetch<{ queuedOffline?: boolean }>('/api/visits', {
@@ -749,142 +1689,249 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                               );
                             } catch (err) {
                               ctx.notify(err instanceof Error ? err.message : 'تعذر تسجيل الزيارة', 'err');
+                            } finally {
+                              setVisitActionBusyId(null);
                             }
                           }}
-                          className={`${btnEmerald} min-h-[44px] px-3.5 text-[13px] shrink-0`}
+                          className={`${btnEmerald} min-h-[42px] px-3.5 text-[13px] shrink-0 disabled:opacity-50`}
                         >
-                          إتمام
+                          {visitActionBusyId === v.id ? 'جاري الحفظ...' : 'إتمام'}
                         </button>
                       </div>
                     )}
                   </div>
                 ))}
-                {visits.length === 0 && <div className="py-5 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد زيارات مجدولة اليوم.</div>}
-              </div>
-            </div>
-
-            <div className={`${cardCls} p-3.5 space-y-3`}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-extrabold text-[15.5px] text-[var(--text)]">المهام اليومية</h2>
-                <div className="flex gap-1 text-[12.5px] font-bold">
-                  {(
-                    [
-                      ['all', 'الكل'],
-                      ['pending', 'المعلقة'],
-                      ['done', 'المنجزة'],
-                    ] as const
-                  ).map(([fk, fl]) => (
-                    <button
-                      key={fk}
-                      type="button"
-                      onClick={() => setTFilter(fk)}
-                      className={`px-3 py-1.5 rounded-[var(--r-sm)] border cursor-pointer transition-colors ${
-                        tFilter === fk
-                          ? 'bg-[var(--primary-solid)] text-[var(--on-primary)] border-[var(--primary-solid)]'
-                          : 'border-[var(--border)] text-[var(--text-muted)] bg-[var(--surface-2)]'
-                      }`}
-                    >
-                      {fl}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="space-y-2">
-                <input className={inputCls} value={tTitle} onChange={(e) => setTTitle(e.target.value)} placeholder="أضف مهمة متابعة..." />
-                <div className="flex gap-2">
-                  <input type="date" className={`${inputCls} flex-1 font-mono-num`} value={tDate} onChange={(e) => setTDate(e.target.value)} />
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (!tTitle.trim()) return;
-                      try {
-                        const titleClean = tTitle.trim();
-                        const clientId =
-                          typeof crypto !== 'undefined' && 'randomUUID' in crypto
-                            ? crypto.randomUUID()
-                            : `task-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-                        const res = await apiFetch<{ queuedOffline?: boolean }>('/api/tasks', {
-                          method: 'POST',
-                          tenantId: ctx.user.tenantId,
-                          userId: ctx.user.id,
-                          offlineLabel: `إضافة مهمة: ${titleClean}`,
-                          body: JSON.stringify({ clientId, title: titleClean, date: tDate }),
-                        });
-                        setTTitle('');
-                        await ctx.refreshAll();
-                        ctx.notify(
-                          res.queuedOffline ? 'تم حفظ المهمة محلياً بانتظار المزامنة' : 'تمت إضافة المهمة',
-                          res.queuedOffline ? 'warn' : 'ok',
-                        );
-                      } catch (err) {
-                        ctx.notify(err instanceof Error ? err.message : 'تعذر إضافة المهمة', 'err');
-                      }
-                    }}
-                    className={`${btnPrimary} shrink-0`}
-                  >
-                    إضافة
-                  </button>
-                </div>
-              </div>
-              <div className={listGroupCls}>
-                {tasks
-                  .filter((t) => (tFilter === 'pending' ? !t.done : tFilter === 'done' ? Boolean(t.done) : true))
-                  .map((t) => (
-                    <div key={t.id} className="flex items-center justify-between gap-2 px-3.5 py-2.5">
-                      <label className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(t.done)}
-                          className="accent-[var(--brand)] w-4 h-4 shrink-0"
-                          onChange={async (e) => {
-                            try {
-                              const nextDone = e.target.checked;
-                              const res = await apiFetch<{ queuedOffline?: boolean }>('/api/tasks', {
-                                method: 'POST',
-                                tenantId: ctx.user.tenantId,
-                                userId: ctx.user.id,
-                                offlineLabel: `${nextDone ? 'إنجاز' : 'إعادة فتح'} مهمة: ${t.title}`,
-                                body: JSON.stringify({
-                                  id: t.id,
-                                  done: nextDone,
-                                  _baseSnapshot: {
-                                    title: t.title,
-                                    date: t.date || '',
-                                    done: Boolean(t.done),
-                                  },
-                                }),
-                              });
-                              await ctx.refreshAll();
-                              if (res.queuedOffline) {
-                                ctx.notify('تم حفظ حالة المهمة محلياً بانتظار المزامنة', 'warn');
-                              }
-                            } catch (err) {
-                              ctx.notify(err instanceof Error ? err.message : 'تعذر تحديث المهمة', 'err');
-                            }
-                          }}
-                        />
-                        <div className="min-w-0">
-                          <div className={`text-[14.5px] font-bold ${t.done ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text)]'}`}>{t.title}</div>
-                          {t.date && <div className="text-[12.5px] font-medium text-[var(--text-muted)]">{formatDateAr(t.date, ctx.lang)}</div>}
-                        </div>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setPendingDeleteTask({ id: t.id, title: t.title })}
-                        className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--expense)] active:bg-[var(--expense-soft)] rounded-[var(--r-sm)] cursor-pointer shrink-0"
-                        title="حذف المهمة"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
-                {tasks.filter((t) => (tFilter === 'pending' ? !t.done : tFilter === 'done' ? Boolean(t.done) : true)).length === 0 && (
-                  <div className="py-5 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد مهام مطابقة.</div>
+                {filteredVisits.length === 0 && (
+                  <div className="py-5 text-center text-[13.5px] font-medium text-[var(--text-muted)]">
+                    {visits.length === 0 ? 'لا توجد زيارات مجدولة اليوم.' : 'لا توجد زيارات مطابقة للبحث أو التصفية.'}
+                  </div>
                 )}
               </div>
             </div>
+
+            {sc !== 'ORV-011' && tasksSection}
           </div>
         )}
+
+        {/* Edit Visit Sheet */}
+        <BottomSheet
+          open={Boolean(editingVisit)}
+          title="تعديل بيانات الزيارة"
+          onClose={() => !visitSaving && setEditingVisit(null)}
+          footer={
+            editingVisit && (
+              <div className="w-full grid grid-cols-2 gap-2">
+                <button type="button" disabled={visitSaving} onClick={() => setEditingVisit(null)} className={btnSecondary}>إلغاء</button>
+                <button
+                  type="button"
+                  disabled={visitSaving}
+                  onClick={async () => {
+                    if (!editingVisit || visitSaving) return;
+                    setVisitSaving(true);
+                    try {
+                      await apiFetch('/api/visits', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                          id: editingVisit.id,
+                          partyId: editingVisit.partyId,
+                          date: editingVisit.date,
+                          time: editingVisit.time,
+                          status: editingVisit.status,
+                          result: editingVisit.result.trim(),
+                          notes: editingVisit.notes.trim(),
+                          _baseSnapshot: {
+                            status: editingVisit.origStatus,
+                            result: editingVisit.origResult,
+                            notes: editingVisit.origNotes,
+                          },
+                        }),
+                      });
+                      setEditingVisit(null);
+                      await ctx.refreshAll();
+                      ctx.notify('تم تحديث الزيارة بنجاح', 'ok');
+                    } catch (err) {
+                      ctx.notify(err instanceof Error ? err.message : 'تعذر تعديل الزيارة', 'err');
+                    } finally {
+                      setVisitSaving(false);
+                    }
+                  }}
+                  className={`${btnPrimary} disabled:opacity-50`}
+                >
+                  {visitSaving ? 'جاري الحفظ...' : 'حفظ التعديل'}
+                </button>
+              </div>
+            )
+          }
+        >
+          {editingVisit && (
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold mb-1">العميل</label>
+                <select className={inputCls} value={editingVisit.partyId} onChange={(e) => setEditingVisit({ ...editingVisit, partyId: e.target.value })}>
+                  {activeCustomers.map((p) => (
+                    <option key={p.id} value={p.id}>{p.shop_name || p.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">التاريخ</label>
+                  <input type="date" className={`${inputCls} font-mono-num`} value={editingVisit.date} onChange={(e) => setEditingVisit({ ...editingVisit, date: e.target.value })} />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">الوقت</label>
+                  <input type="time" className={`${inputCls} font-mono-num`} value={editingVisit.time} onChange={(e) => setEditingVisit({ ...editingVisit, time: e.target.value })} />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">الحالة</label>
+                <select className={inputCls} value={editingVisit.status} onChange={(e) => setEditingVisit({ ...editingVisit, status: e.target.value })}>
+                  <option value="planned">مخططة</option>
+                  <option value="done">منجزة</option>
+                  <option value="cancelled">ملغاة</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">النتيجة</label>
+                <input className={inputCls} value={editingVisit.result} onChange={(e) => setEditingVisit({ ...editingVisit, result: e.target.value })} />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">ملاحظات</label>
+                <input className={inputCls} value={editingVisit.notes} onChange={(e) => setEditingVisit({ ...editingVisit, notes: e.target.value })} />
+              </div>
+            </div>
+          )}
+        </BottomSheet>
+
+        {/* Edit Customer GPS Coordinates Sheet (ORV-108) */}
+        <BottomSheet
+          open={Boolean(editingCoordsParty)}
+          title={`تحديد إحداثيات: ${editingCoordsParty?.name || ''}`}
+          onClose={() => !coordsSaving && setEditingCoordsParty(null)}
+          footer={
+            editingCoordsParty && (
+              <div className="w-full grid grid-cols-2 gap-2">
+                <button type="button" disabled={coordsSaving} onClick={() => setEditingCoordsParty(null)} className={btnSecondary}>إلغاء</button>
+                <button
+                  type="button"
+                  disabled={coordsSaving}
+                  onClick={async () => {
+                    if (!editingCoordsParty || coordsSaving) return;
+                    const latNum = Number(editingCoordsParty.lat);
+                    const lngNum = Number(editingCoordsParty.lng);
+                    if (!Number.isFinite(latNum) || latNum < -90 || latNum > 90 || !Number.isFinite(lngNum) || lngNum < -180 || lngNum > 180) {
+                      ctx.notify('أدخل خط عرض (-90 إلى 90) وخط طول (-180 إلى 180) صحيحين.', 'warn');
+                      return;
+                    }
+                    setCoordsSaving(true);
+                    try {
+                      await apiFetch('/api/parties', {
+                        method: 'POST',
+                        body: JSON.stringify({ id: editingCoordsParty.id, lat: latNum, lng: lngNum }),
+                      });
+                      setEditingCoordsParty(null);
+                      await ctx.refreshAll();
+                      ctx.notify('تم حفظ موقع العميل بنجاح', 'ok');
+                    } catch (err) {
+                      ctx.notify(err instanceof Error ? err.message : 'تعذر حفظ الإحداثيات', 'err');
+                    } finally {
+                      setCoordsSaving(false);
+                    }
+                  }}
+                  className={`${btnPrimary} disabled:opacity-50`}
+                >
+                  {coordsSaving ? 'جاري الحفظ...' : 'حفظ الموقع'}
+                </button>
+              </div>
+            )
+          }
+        >
+          {editingCoordsParty && (
+            <div className="space-y-3">
+              <button
+                type="button"
+                disabled={gpsLoading}
+                onClick={() => {
+                  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+                    ctx.notify('ميزة تحديد الموقع GPS غير مدعومة على هذا المتصفح.', 'warn');
+                    return;
+                  }
+                  setGpsLoading(true);
+                  navigator.geolocation.getCurrentPosition(
+                    (pos) => {
+                      setEditingCoordsParty((prev) =>
+                        prev ? { ...prev, lat: pos.coords.latitude.toFixed(6), lng: pos.coords.longitude.toFixed(6) } : prev,
+                      );
+                      setGpsLoading(false);
+                      ctx.notify('تم التقاط الإحداثيات الحالية بنجاح', 'ok');
+                    },
+                    () => {
+                      setGpsLoading(false);
+                      ctx.notify('تعذر التقاط الموقع تلقائياً. يرجى السماح بصلاحية الموقع أو إدخال الإحداثيات يدوياً.', 'err');
+                    },
+                    { enableHighAccuracy: true, timeout: 10000 },
+                  );
+                }}
+                className={`${btnSecondary} w-full`}
+              >
+                <LocateFixed className="w-4 h-4 text-[var(--brand)]" />
+                <span>{gpsLoading ? 'جاري التقاط موقعك...' : 'استخدام موقعي الحالي (GPS)'}</span>
+              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">خط العرض (Latitude)</label>
+                  <input
+                    dir="ltr"
+                    type="number"
+                    step="any"
+                    className={`${inputCls} font-mono-num`}
+                    value={editingCoordsParty.lat}
+                    onChange={(e) => setEditingCoordsParty({ ...editingCoordsParty, lat: e.target.value })}
+                    placeholder="24.7136"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">خط الطول (Longitude)</label>
+                  <input
+                    dir="ltr"
+                    type="number"
+                    step="any"
+                    className={`${inputCls} font-mono-num`}
+                    value={editingCoordsParty.lng}
+                    onChange={(e) => setEditingCoordsParty({ ...editingCoordsParty, lng: e.target.value })}
+                    placeholder="46.6753"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+        </BottomSheet>
+
+        <ConfirmSheet
+          open={Boolean(pendingDeleteVisit)}
+          title="تأكيد حذف الزيارة"
+          message={`هل أنت متأكد من حذف زيارة (${pendingDeleteVisit?.partyName || ''})؟`}
+          confirmLabel="حذف الزيارة"
+          cancelLabel="تراجع"
+          tone="danger"
+          busy={deleteBusy}
+          onCancel={() => setPendingDeleteVisit(null)}
+          onConfirm={async () => {
+            if (!pendingDeleteVisit) return;
+            setDeleteBusy(true);
+            try {
+              await apiFetch(`/api/visits/${pendingDeleteVisit.id}`, { method: 'DELETE' });
+              setPendingDeleteVisit(null);
+              await ctx.refreshAll();
+              ctx.notify('تم حذف الزيارة بنجاح', 'ok');
+            } catch (err) {
+              ctx.notify(err instanceof Error ? err.message : 'تعذر حذف الزيارة', 'err');
+            } finally {
+              setDeleteBusy(false);
+            }
+          }}
+        />
+
         <ConfirmSheet
           open={Boolean(pendingDeleteTask)}
           title="تأكيد حذف المهمة"
@@ -1304,7 +2351,15 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
 
         {/* Interactive Unified Activity Timeline */}
         <div className={listGroupCls} data-testid="company-activity-feed">
-          {isActivityLoading ? (
+          {ctx.opsError && !ctx.ops ? (
+            <div className="p-5 text-center space-y-2.5">
+              <div className="text-[13.5px] font-semibold text-[var(--expense)]">{ctx.opsError}</div>
+              <button type="button" onClick={() => void ctx.refreshAll()} className={btnSecondary}>
+                <RefreshCw className="w-4 h-4" />
+                <span>إعادة المحاولة</span>
+              </button>
+            </div>
+          ) : isActivityLoading ? (
             <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">جاري تحميل سجل الحركة...</div>
           ) : (
             <>
@@ -1622,7 +2677,15 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
         </div>
 
         <div className={listGroupCls}>
-          {isAuditLoading ? (
+          {ctx.opsError && !ctx.ops ? (
+            <div className="p-5 text-center space-y-2.5">
+              <div className="text-[13.5px] font-semibold text-[var(--expense)]">{ctx.opsError}</div>
+              <button type="button" onClick={() => void ctx.refreshAll()} className={btnSecondary}>
+                <RefreshCw className="w-4 h-4" />
+                <span>إعادة المحاولة</span>
+              </button>
+            </div>
+          ) : isAuditLoading ? (
             <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">جاري تحميل سجل التدقيق...</div>
           ) : (
             <>
@@ -1827,7 +2890,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
         try {
           const lines = JSON.parse(j.lines_json) as Array<{ acc: string; debit?: number; credit?: number; partyId?: string | null }>;
           for (const l of lines) {
-            if (l.partyId === empId && l.acc.endsWith(':2150')) {
+            if (l.partyId === empId && (l.acc.endsWith('-2150') || l.acc.endsWith(':2150'))) {
               bal += Number(l.debit || 0) - Number(l.credit || 0);
             }
           }
@@ -3246,87 +4309,163 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
 
     if (sc === 'ORV-083') {
       const employeesList = ctx.ops?.employees || [];
+      const activeEmployees = employeesList.filter((e) => e.active);
       const attendanceList = ctx.ops?.attendance || [];
       const todayKey = getLocalToday();
       const todayAtt = attendanceList.filter((a) => a.date === todayKey);
       const presentCount = todayAtt.length;
       const checkedOutCount = todayAtt.filter((a) => Boolean(a.check_out)).length;
       const canChooseOtherEmp = !(Boolean(ctx.user.repId) && !ctx.user.isIndependent);
-      const resolvedAttEmpId = attEmpId || ctx.user.repId || employeesList[0]?.id || '';
+      const resolvedAttEmpId =
+        attEmpId && (!canChooseOtherEmp || activeEmployees.some((e) => e.id === attEmpId))
+          ? attEmpId
+          : ctx.user.repId || activeEmployees[0]?.id || '';
+      const canRecordAtt = ctx.can('ORV-083', 'add');
+      const canEditAtt = ctx.can('ORV-083', 'edit');
+      const ATT_STATUS_LABELS: Record<string, string> = {
+        present: 'حاضر',
+        late: 'متأخر',
+        absent: 'غائب',
+        leave: 'إجازة',
+      };
+      const qAtt = attSearch.trim().toLowerCase();
+      const filteredAttendance = attendanceList.filter((at) => {
+        if (attDateFilter && at.date !== attDateFilter) return false;
+        if (attStatusFilter !== 'all' && (at.status || 'present') !== attStatusFilter) return false;
+        if (!qAtt) return true;
+        const empName = employeesList.find((e) => e.id === at.employee_id)?.name || at.employee_id;
+        return `${empName} ${at.date} ${ATT_STATUS_LABELS[at.status || 'present'] || at.status}`.toLowerCase().includes(qAtt);
+      });
 
       return (
         <div className="space-y-3">
-          <ScreenHeader code="ORV-083" lang={ctx.lang} />
+          <ScreenHeader
+            code="ORV-083"
+            lang={ctx.lang}
+            actions={
+              <div className="flex items-center gap-1.5 no-print">
+                {ctx.can('ORV-083', 'export') && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportRowsCSV(
+                        'orvex-attendance.csv',
+                        ['الموظف', 'التاريخ', 'الدخول', 'الخروج', 'الحالة'],
+                        filteredAttendance.map((at) => [
+                          employeesList.find((e) => e.id === at.employee_id)?.name || at.employee_id,
+                          at.date,
+                          at.check_in,
+                          at.check_out || '',
+                          ATT_STATUS_LABELS[at.status || 'present'] || at.status,
+                        ]),
+                      )
+                    }
+                    className={btnSecondary}
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-[var(--pri)]" />
+                    <span>CSV</span>
+                  </button>
+                )}
+                <PrintButton />
+              </div>
+            }
+          />
 
-          <div className={`${cardCls} p-3.5 space-y-2.5`}>
-            {canChooseOtherEmp && employeesList.length > 0 && (
-              <select className={inputCls} value={resolvedAttEmpId} onChange={(e) => setAttEmpId(e.target.value)} aria-label="اختر الموظف">
-                {employeesList.map((emp) => (
-                  <option key={emp.id} value={emp.id}>
-                    {emp.name}
-                  </option>
-                ))}
-              </select>
-            )}
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    const clientId =
-                      typeof crypto !== 'undefined' && 'randomUUID' in crypto
-                        ? crypto.randomUUID()
-                        : `att-in-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-                    const res = await apiFetch<{ queuedOffline?: boolean }>('/api/hr/attendance', {
-                      method: 'POST',
-                      tenantId: ctx.user.tenantId,
-                      userId: ctx.user.id,
-                      offlineLabel: 'تسجيل حضور',
-                      body: JSON.stringify({ clientId, employeeId: resolvedAttEmpId || undefined, action: 'in' }),
-                    });
-                    await ctx.refreshAll();
-                    ctx.notify(
-                      res.queuedOffline ? 'تم حفظ تسجيل الحضور محلياً بانتظار المزامنة' : 'تم تسجيل الحضور',
-                      res.queuedOffline ? 'warn' : 'ok',
-                    );
-                  } catch (err) {
-                    ctx.notify(err instanceof Error ? err.message : 'تعذر تسجيل الحضور', 'err');
-                  }
-                }}
-                className={`${btnEmerald} w-full`}
-              >
-                تسجيل حضور
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    const clientId =
-                      typeof crypto !== 'undefined' && 'randomUUID' in crypto
-                        ? crypto.randomUUID()
-                        : `att-out-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-                    const res = await apiFetch<{ queuedOffline?: boolean }>('/api/hr/attendance', {
-                      method: 'POST',
-                      tenantId: ctx.user.tenantId,
-                      userId: ctx.user.id,
-                      offlineLabel: 'تسجيل انصراف',
-                      body: JSON.stringify({ clientId, employeeId: resolvedAttEmpId || undefined, action: 'out' }),
-                    });
-                    await ctx.refreshAll();
-                    ctx.notify(
-                      res.queuedOffline ? 'تم حفظ تسجيل الانصراف محلياً بانتظار المزامنة' : 'تم تسجيل الانصراف',
-                      res.queuedOffline ? 'warn' : 'ok',
-                    );
-                  } catch (err) {
-                    ctx.notify(err instanceof Error ? err.message : 'تعذر تسجيل الانصراف', 'err');
-                  }
-                }}
-                className={`${btnSecondary} w-full`}
-              >
-                تسجيل انصراف
+          {ctx.opsError && !ctx.ops && (
+            <div className={`${cardCls} p-3 flex items-center justify-between gap-2 border border-[var(--expense)]/40 no-print`}>
+              <span className="text-[12.5px] font-semibold text-[var(--expense)]">{ctx.opsError}</span>
+              <button type="button" onClick={() => void ctx.refreshAll()} className={`${btnSecondary} min-h-[34px] px-2.5 text-xs shrink-0`}>
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>إعادة</span>
               </button>
             </div>
-          </div>
+          )}
+
+          {canRecordAtt && (
+            <div className={`${cardCls} p-3.5 space-y-2.5`}>
+              {canChooseOtherEmp && (
+                activeEmployees.length > 0 ? (
+                  <select className={inputCls} value={resolvedAttEmpId} onChange={(e) => setAttEmpId(e.target.value)} aria-label="اختر الموظف">
+                    {activeEmployees.map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="text-[12.5px] font-semibold text-[var(--warning)]">لا يوجد موظفون نشطون لتسجيل الحضور.</div>
+                )
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={attBusy || !resolvedAttEmpId}
+                  onClick={async () => {
+                    if (!resolvedAttEmpId || attBusy) return;
+                    setAttBusy(true);
+                    try {
+                      const clientId =
+                        typeof crypto !== 'undefined' && 'randomUUID' in crypto
+                          ? crypto.randomUUID()
+                          : `att-in-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                      const res = await apiFetch<{ queuedOffline?: boolean }>('/api/hr/attendance', {
+                        method: 'POST',
+                        tenantId: ctx.user.tenantId,
+                        userId: ctx.user.id,
+                        offlineLabel: 'تسجيل حضور',
+                        body: JSON.stringify({ clientId, employeeId: resolvedAttEmpId, action: 'in' }),
+                      });
+                      await ctx.refreshAll();
+                      ctx.notify(
+                        res.queuedOffline ? 'تم حفظ تسجيل الحضور محلياً بانتظار المزامنة' : 'تم تسجيل الحضور',
+                        res.queuedOffline ? 'warn' : 'ok',
+                      );
+                    } catch (err) {
+                      ctx.notify(err instanceof Error ? err.message : 'تعذر تسجيل الحضور', 'err');
+                    } finally {
+                      setAttBusy(false);
+                    }
+                  }}
+                  className={`${btnEmerald} w-full disabled:opacity-50`}
+                >
+                  {attBusy ? 'جارٍ...' : 'تسجيل حضور'}
+                </button>
+                <button
+                  type="button"
+                  disabled={attBusy || !resolvedAttEmpId}
+                  onClick={async () => {
+                    if (!resolvedAttEmpId || attBusy) return;
+                    setAttBusy(true);
+                    try {
+                      const clientId =
+                        typeof crypto !== 'undefined' && 'randomUUID' in crypto
+                          ? crypto.randomUUID()
+                          : `att-out-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                      const res = await apiFetch<{ queuedOffline?: boolean }>('/api/hr/attendance', {
+                        method: 'POST',
+                        tenantId: ctx.user.tenantId,
+                        userId: ctx.user.id,
+                        offlineLabel: 'تسجيل انصراف',
+                        body: JSON.stringify({ clientId, employeeId: resolvedAttEmpId, action: 'out' }),
+                      });
+                      await ctx.refreshAll();
+                      ctx.notify(
+                        res.queuedOffline ? 'تم حفظ تسجيل الانصراف محلياً بانتظار المزامنة' : 'تم تسجيل الانصراف',
+                        res.queuedOffline ? 'warn' : 'ok',
+                      );
+                    } catch (err) {
+                      ctx.notify(err instanceof Error ? err.message : 'تعذر تسجيل الانصراف', 'err');
+                    } finally {
+                      setAttBusy(false);
+                    }
+                  }}
+                  className={`${btnSecondary} w-full disabled:opacity-50`}
+                >
+                  {attBusy ? 'جارٍ...' : 'تسجيل انصراف'}
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-3 gap-2">
             <div className={`${cardCls} p-3`}>
@@ -3339,39 +4478,258 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             </div>
             <div className={`${cardCls} p-3`}>
               <div className="text-[12.5px] font-semibold text-[var(--text-muted)]">إجمالي السجلات</div>
-              <div className="font-extrabold text-[18px] tabular-nums text-[var(--text)] mt-0.5">{attendanceList.length}</div>
+              <div className="font-extrabold text-[18px] tabular-nums text-[var(--text)] mt-0.5">{filteredAttendance.length}</div>
             </div>
           </div>
 
-          <div className={listGroupCls}>
-            {attendanceList.map((at) => (
-              <div key={at.id} className="px-3.5 py-3 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="font-bold text-[15px] text-[var(--text)]">{employeesList.find((e) => e.id === at.employee_id)?.name || at.employee_id}</div>
-                  <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5">{formatDateAr(at.date, ctx.lang)}</div>
-                </div>
-                <div className="text-end tabular-nums shrink-0 text-[13px]">
-                  <div className="text-[var(--income)] font-bold">دخول: {at.check_in}</div>
-                  <div className="font-medium text-[var(--text-muted)]">خروج: {at.check_out || '—'}</div>
-                </div>
-              </div>
-            ))}
-            {attendanceList.length === 0 && <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد سجلات حضور بعد.</div>}
+          <div className={`${cardCls} p-3 space-y-2 no-print`}>
+            <div className="relative">
+              <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+              <input
+                className={`${inputCls} ps-9 ${attSearch ? 'pe-9' : ''}`}
+                value={attSearch}
+                onChange={(e) => setAttSearch(e.target.value)}
+                placeholder="بحث باسم الموظف أو التاريخ..."
+              />
+              {attSearch && (
+                <button
+                  type="button"
+                  aria-label="مسح البحث"
+                  onClick={() => setAttSearch('')}
+                  className="w-8 h-8 inline-flex items-center justify-center text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1.5 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <input type="date" className={inputCls} value={attDateFilter} onChange={(e) => setAttDateFilter(e.target.value)} aria-label="تصفية بالتاريخ" />
+              <select
+                className={inputCls}
+                value={attStatusFilter}
+                onChange={(e) => setAttStatusFilter(e.target.value as 'all' | 'present' | 'late' | 'absent' | 'leave')}
+                aria-label="تصفية بالحالة"
+              >
+                <option value="all">كل الحالات</option>
+                <option value="present">حاضر</option>
+                <option value="late">متأخر</option>
+                <option value="absent">غائب</option>
+                <option value="leave">إجازة</option>
+              </select>
+            </div>
+            {(attSearch || attDateFilter || attStatusFilter !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAttSearch('');
+                  setAttDateFilter('');
+                  setAttStatusFilter('all');
+                }}
+                className={`${btnSecondary} w-full text-xs`}
+              >
+                مسح التصفية
+              </button>
+            )}
           </div>
+
+          <div className={listGroupCls}>
+            {filteredAttendance.map((at) => {
+              const empObj = employeesList.find((e) => e.id === at.employee_id);
+              const empLabel = empObj?.name || at.employee_id;
+              const st = at.status || 'present';
+              return (
+                <div key={at.id} className="px-3.5 py-3 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-bold text-[15px] text-[var(--text)] truncate">{empLabel}</span>
+                      <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded-[6px] shrink-0 ${st === 'present' ? 'bg-[var(--success-soft)] text-[var(--income)]' : st === 'late' ? 'bg-[var(--warning-soft)] text-[var(--warning)]' : 'bg-[var(--expense-soft)] text-[var(--expense)]'}`}>
+                        {ATT_STATUS_LABELS[st] || st}
+                      </span>
+                    </div>
+                    <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5">{formatDateAr(at.date, ctx.lang)}</div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div className="text-end tabular-nums text-[13px]">
+                      <div className="text-[var(--income)] font-bold">دخول: {at.check_in}</div>
+                      <div className="font-medium text-[var(--text-muted)]">خروج: {at.check_out || '—'}</div>
+                    </div>
+                    {canEditAtt && (
+                      <button
+                        type="button"
+                        aria-label={`تعديل حضور ${empLabel}`}
+                        onClick={() =>
+                          setEditingAtt({
+                            id: at.id,
+                            employeeId: at.employee_id,
+                            empName: empLabel,
+                            date: at.date,
+                            checkIn: at.check_in || '',
+                            checkOut: at.check_out || '',
+                            status: st,
+                          })
+                        }
+                        className="w-8 h-8 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--border)] text-[var(--brand)] inline-flex items-center justify-center cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            {filteredAttendance.length === 0 && (
+              <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">
+                {attendanceList.length === 0 ? 'لا توجد سجلات حضور بعد.' : 'لا توجد سجلات مطابقة للبحث أو التصفية.'}
+              </div>
+            )}
+          </div>
+
+          <BottomSheet
+            open={Boolean(editingAtt)}
+            onClose={() => !attEditBusy && setEditingAtt(null)}
+            title={editingAtt ? `تعديل سجل: ${editingAtt.empName}` : ''}
+            subtitle={editingAtt ? formatDateAr(editingAtt.date, ctx.lang) : undefined}
+          >
+            {editingAtt && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">وقت الدخول</label>
+                    <input
+                      type="time"
+                      className={`${inputCls} font-mono-num`}
+                      value={editingAtt.checkIn}
+                      onChange={(e) => setEditingAtt({ ...editingAtt, checkIn: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">وقت الخروج</label>
+                    <input
+                      type="time"
+                      className={`${inputCls} font-mono-num`}
+                      value={editingAtt.checkOut}
+                      onChange={(e) => setEditingAtt({ ...editingAtt, checkOut: e.target.value })}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1">الحالة</label>
+                  <select className={inputCls} value={editingAtt.status} onChange={(e) => setEditingAtt({ ...editingAtt, status: e.target.value })}>
+                    <option value="present">حاضر</option>
+                    <option value="late">متأخر</option>
+                    <option value="absent">غائب</option>
+                    <option value="leave">إجازة</option>
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  disabled={attEditBusy}
+                  onClick={async () => {
+                    if (!editingAtt || attEditBusy) return;
+                    setAttEditBusy(true);
+                    try {
+                      await apiFetch(`/api/hr/attendance/${editingAtt.id}`, {
+                        method: 'PUT',
+                        body: JSON.stringify({
+                          checkIn: editingAtt.checkIn,
+                          checkOut: editingAtt.checkOut || null,
+                          status: editingAtt.status,
+                        }),
+                      });
+                      setEditingAtt(null);
+                      await ctx.refreshAll();
+                      ctx.notify('تم تحديث سجل الحضور', 'ok');
+                    } catch (err) {
+                      ctx.notify(err instanceof Error ? err.message : 'تعذر تعديل سجل الحضور', 'err');
+                    } finally {
+                      setAttEditBusy(false);
+                    }
+                  }}
+                  className={`${btnPrimary} w-full disabled:opacity-50`}
+                >
+                  {attEditBusy ? 'جاري الحفظ...' : 'حفظ التعديل'}
+                </button>
+              </div>
+            )}
+          </BottomSheet>
         </div>
       );
     }
 
     if (sc === 'ORV-084') {
+      const hrEmployees = ctx.ops?.employees || [];
+      const activeHrEmployees = hrEmployees.filter((e) => e.active);
       const hrDocs = ctx.docs.filter((d) => ['payroll', 'loan'].includes(d.kind));
       const totalPayrollPosted = hrDocs.filter((d) => d.kind === 'payroll' && d.status === 'posted').reduce((s, d) => s + Number(d.total || 0), 0);
       const totalLoansPosted = hrDocs.filter((d) => d.kind === 'loan' && d.status === 'posted').reduce((s, d) => s + Number(d.total || 0), 0);
-      const selectedEmp = (ctx.ops?.employees || []).find((e) => e.id === payEmpId) || null;
+      const selectedEmp = hrEmployees.find((e) => e.id === payEmpId) || null;
       const selectedEmpLoan = selectedEmp ? getEmpLoanBalance(selectedEmp.id) : 0;
+      const cashBankAccounts = (ctx.accounting?.accounts || []).filter(
+        (a) => (a.code.startsWith('100') || a.code.startsWith('101')) && a.code !== '1005',
+      );
+      const selectedPayAcc = cashBankAccounts.find((a) => a.id === payAccIdHr) || null;
+      const effectivePayMethod: 'cash' | 'bank' = selectedPayAcc
+        ? selectedPayAcc.code.startsWith('101')
+          ? 'bank'
+          : 'cash'
+        : payMethodHr;
+      const canPostHr = ctx.can('ORV-084', 'post') || ctx.can('ORV-084', 'add');
+      const canVoidHr = ctx.can('ORV-084', 'void') || ctx.can('ORV-018', 'void');
+      const qHr = hrSearch.trim().toLowerCase();
+      const filteredHrDocs = hrDocs.filter((d) => {
+        if (hrKindFilter !== 'all' && d.kind !== hrKindFilter) return false;
+        if (hrStatusFilter !== 'all' && d.status !== hrStatusFilter) return false;
+        if (!qHr) return true;
+        const empName = hrEmployees.find((e) => e.id === d.party_id)?.name || '';
+        return `${empName} ${d.code} ${d.memo || ''} ${labelKind(d.kind, ctx.lang)}`.toLowerCase().includes(qHr);
+      });
 
       return (
         <div className="space-y-3">
-          <ScreenHeader code="ORV-084" lang={ctx.lang} actions={<PrintButton />} />
+          <ScreenHeader
+            code="ORV-084"
+            lang={ctx.lang}
+            actions={
+              <div className="flex items-center gap-1.5 no-print">
+                {ctx.can('ORV-084', 'export') && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportRowsCSV(
+                        'orvex-payroll-loans.csv',
+                        ['الرمز', 'التاريخ', 'النوع', 'الموظف', 'المبلغ', 'طريقة الصرف', 'الحالة', 'البيان'],
+                        filteredHrDocs.map((d) => [
+                          d.code,
+                          d.date,
+                          labelKind(d.kind, ctx.lang),
+                          hrEmployees.find((e) => e.id === d.party_id)?.name || d.memo || '',
+                          d.total,
+                          d.pay_method === 'bank' ? 'تحويل بنكي' : 'صندوق',
+                          d.status === 'void' ? 'ملغى' : 'مرحّل',
+                          d.memo || '',
+                        ]),
+                      )
+                    }
+                    className={btnSecondary}
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-[var(--pri)]" />
+                    <span>CSV</span>
+                  </button>
+                )}
+                <PrintButton />
+              </div>
+            }
+          />
+
+          {ctx.opsError && !ctx.ops && (
+            <div className={`${cardCls} p-3 flex items-center justify-between gap-2 border border-[var(--expense)]/40 no-print`}>
+              <span className="text-[12.5px] font-semibold text-[var(--expense)]">{ctx.opsError}</span>
+              <button type="button" onClick={() => void ctx.refreshAll()} className={`${btnSecondary} min-h-[34px] px-2.5 text-xs shrink-0`}>
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>إعادة</span>
+              </button>
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-2.5">
             <div className={`${cardCls} p-3.5`}>
@@ -3384,149 +4742,335 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             </div>
           </div>
 
-          <div className={`${cardCls} p-3.5 space-y-3`}>
-            <div>
-              <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">الموظف</label>
-              <select
-                className={inputCls}
-                value={payEmpId}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  setPayEmpId(id);
-                  const emp = (ctx.ops?.employees || []).find((x) => x.id === id);
-                  if (emp) {
-                    setPayAmount(Number(emp.salary || 0) + Number(emp.allowance || 0));
-                    const loanBal = getEmpLoanBalance(emp.id);
-                    setPayDeduct(loanBal > 0 ? loanBal : 0);
-                  }
-                }}
-              >
-                <option value="">اختر الموظف...</option>
-                {(ctx.ops?.employees || []).map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.name} (راتب: {formatNum(e.salary)}
-                    {e.allowance ? ` + بدلات ${formatNum(e.allowance)}` : ''})
-                  </option>
-                ))}
-              </select>
-            </div>
-            {selectedEmp && (
-              <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] text-[11px] flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[var(--text-muted)]">
-                  الراتب: <strong className="text-[var(--text)] tabular-nums">{formatMoney(selectedEmp.salary, curr, ctx.lang)}</strong>
-                  {selectedEmp.allowance ? (
-                    <>
-                      {' · '}البدلات: <strong className="text-[var(--text)] tabular-nums">{formatMoney(selectedEmp.allowance, curr, ctx.lang)}</strong>
-                    </>
-                  ) : null}
-                </span>
-                <span className={selectedEmpLoan > 0 ? 'text-[var(--warning)] font-bold tabular-nums' : 'text-[var(--income)] font-semibold'}>
-                  {selectedEmpLoan > 0 ? `سلفة قائمة: ${formatMoney(selectedEmpLoan, curr, ctx.lang)}` : 'لا توجد سلف قائمة'}
-                </span>
-              </div>
-            )}
-            <div className="grid grid-cols-2 gap-2.5">
+          {canPostHr && (
+            <div className={`${cardCls} p-3.5 space-y-3`}>
               <div>
-                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">المبلغ الإجمالي</label>
-                <input type="number" className={`${inputCls} tabular-nums`} value={payAmount} onChange={(e) => setPayAmount(Number(e.target.value))} />
+                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">الموظف</label>
+                <select
+                  className={inputCls}
+                  value={payEmpId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setPayEmpId(id);
+                    const emp = hrEmployees.find((x) => x.id === id);
+                    if (emp) {
+                      setPayAmount(Number(emp.salary || 0) + Number(emp.allowance || 0));
+                      const loanBal = getEmpLoanBalance(emp.id);
+                      setPayDeduct(loanBal > 0 ? loanBal : 0);
+                    }
+                  }}
+                >
+                  <option value="">اختر الموظف...</option>
+                  {activeHrEmployees.map((e) => (
+                    <option key={e.id} value={e.id}>
+                      {e.name} (راتب: {formatNum(e.salary)}
+                      {e.allowance ? ` + بدلات ${formatNum(e.allowance)}` : ''})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {selectedEmp && (
+                <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] text-[11px] flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[var(--text-muted)]">
+                    الراتب: <strong className="text-[var(--text)] tabular-nums">{formatMoney(selectedEmp.salary, curr, ctx.lang)}</strong>
+                    {selectedEmp.allowance ? (
+                      <>
+                        {' · '}البدلات: <strong className="text-[var(--text)] tabular-nums">{formatMoney(selectedEmp.allowance, curr, ctx.lang)}</strong>
+                      </>
+                    ) : null}
+                  </span>
+                  <span className={selectedEmpLoan > 0 ? 'text-[var(--warning)] font-bold tabular-nums' : 'text-[var(--income)] font-semibold'}>
+                    {selectedEmpLoan > 0 ? `سلفة قائمة: ${formatMoney(selectedEmpLoan, curr, ctx.lang)}` : 'لا توجد سلف قائمة'}
+                  </span>
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">المبلغ الإجمالي</label>
+                  <input type="number" min="0" step="any" className={`${inputCls} tabular-nums`} value={payAmount} onChange={(e) => setPayAmount(Number(e.target.value))} />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">استقطاع سلف</label>
+                  <input type="number" min="0" step="any" className={`${inputCls} tabular-nums`} value={payDeduct} onChange={(e) => setPayDeduct(Number(e.target.value))} />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">تاريخ الصرف</label>
+                  <input type="date" className={`${inputCls} font-mono-num`} value={payDateHr} onChange={(e) => setPayDateHr(e.target.value)} />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">حساب الصرف</label>
+                  {cashBankAccounts.length > 0 ? (
+                    <select
+                      className={inputCls}
+                      value={payAccIdHr}
+                      onChange={(e) => {
+                        const accIdVal = e.target.value;
+                        setPayAccIdHr(accIdVal);
+                        const found = cashBankAccounts.find((a) => a.id === accIdVal);
+                        if (found) setPayMethodHr(found.code.startsWith('101') ? 'bank' : 'cash');
+                      }}
+                    >
+                      <option value="">{payMethodHr === 'bank' ? 'تحويل بنكي — الافتراضي (1010)' : 'نقداً — الصندوق (1000)'}</option>
+                      {cashBankAccounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.code} — {a.name_ar} ({formatMoney(a.balance, curr, ctx.lang)})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <select className={inputCls} value={payMethodHr} onChange={(e) => setPayMethodHr(e.target.value as 'cash' | 'bank')}>
+                      <option value="cash">نقداً — الصندوق الرئيسي (1000)</option>
+                      <option value="bank">تحويل بنكي — البنك (1010)</option>
+                    </select>
+                  )}
+                </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">استقطاع سلف</label>
-                <input type="number" className={`${inputCls} tabular-nums`} value={payDeduct} onChange={(e) => setPayDeduct(Number(e.target.value))} />
+                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">ملاحظة / بيان الصرف</label>
+                <input className={inputCls} value={payMemoHr} onChange={(e) => setPayMemoHr(e.target.value)} placeholder="بيان اختياري..." />
+              </div>
+              {payDeduct > payAmount && (
+                <div className="text-[12px] font-bold text-[var(--expense)]">قيمة استقطاع السلفة تتجاوز إجمالي مبلغ الراتب.</div>
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={hrBusy}
+                  onClick={async () => {
+                    if (hrBusy) return;
+                    if (!payEmpId) {
+                      ctx.notify('يرجى اختيار الموظف أولاً', 'warn');
+                      return;
+                    }
+                    if (!Number.isFinite(payAmount) || payAmount <= 0) {
+                      ctx.notify('أدخل مبلغاً موجباً لصرف الراتب', 'warn');
+                      return;
+                    }
+                    if (!Number.isFinite(payDeduct) || payDeduct < 0 || payDeduct > payAmount) {
+                      ctx.notify('استقطاع السلفة يجب أن يكون بين 0 وإجمالي الراتب', 'warn');
+                      return;
+                    }
+                    setHrBusy(true);
+                    try {
+                      const res = await ctx.postDoc({
+                        kind: 'payroll',
+                        employeeId: payEmpId,
+                        partyId: payEmpId,
+                        date: payDateHr || getLocalToday(),
+                        amount: payAmount,
+                        deduct: payDeduct,
+                        payMethod: effectivePayMethod,
+                        ...(payAccIdHr ? { accountId: payAccIdHr } : {}),
+                        memo: payMemoHr.trim() || `مسير راتب: ${selectedEmp?.name || payEmpId}`,
+                      });
+                      if (!res || (res as { error?: string }).error) {
+                        if ((res as { error?: string })?.error) ctx.notify(String((res as { error: string }).error), 'err');
+                        return;
+                      }
+                      setPayDeduct(0);
+                      setPayMemoHr('');
+                    } catch (err) {
+                      ctx.notify(err instanceof Error ? err.message : 'تعذر صرف مسير الراتب', 'err');
+                    } finally {
+                      setHrBusy(false);
+                    }
+                  }}
+                  className={`${btnPrimary} w-full text-xs disabled:opacity-50`}
+                >
+                  {hrBusy ? 'جارٍ...' : 'صرف مسير راتب'}
+                </button>
+                <button
+                  type="button"
+                  disabled={hrBusy}
+                  onClick={async () => {
+                    if (hrBusy) return;
+                    if (!payEmpId) {
+                      ctx.notify('يرجى اختيار الموظف أولاً', 'warn');
+                      return;
+                    }
+                    if (!Number.isFinite(payAmount) || payAmount <= 0) {
+                      ctx.notify('أدخل مبلغاً موجباً للسلفة', 'warn');
+                      return;
+                    }
+                    setHrBusy(true);
+                    try {
+                      const res = await ctx.postDoc({
+                        kind: 'loan',
+                        employeeId: payEmpId,
+                        partyId: payEmpId,
+                        date: payDateHr || getLocalToday(),
+                        amount: payAmount,
+                        payMethod: effectivePayMethod,
+                        ...(payAccIdHr ? { accountId: payAccIdHr } : {}),
+                        memo: payMemoHr.trim() || `سلفة موظف: ${selectedEmp?.name || payEmpId}`,
+                      });
+                      if (!res || (res as { error?: string }).error) {
+                        if ((res as { error?: string })?.error) ctx.notify(String((res as { error: string }).error), 'err');
+                        return;
+                      }
+                      setPayMemoHr('');
+                    } catch (err) {
+                      ctx.notify(err instanceof Error ? err.message : 'تعذر صرف السلفة', 'err');
+                    } finally {
+                      setHrBusy(false);
+                    }
+                  }}
+                  className={`${btnSecondary} w-full text-xs disabled:opacity-50`}
+                >
+                  {hrBusy ? 'جارٍ...' : 'صرف سلفة موظف'}
+                </button>
               </div>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">طريقة الصرف</label>
-              <select className={inputCls} value={payMethodHr} onChange={(e) => setPayMethodHr(e.target.value as 'cash' | 'bank')}>
-                <option value="cash">نقداً — الصندوق الرئيسي (1000)</option>
-                <option value="bank">تحويل بنكي — البنك (1010)</option>
-              </select>
+          )}
+
+          <div className={`${cardCls} p-3 space-y-2 no-print`}>
+            <div className="relative">
+              <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+              <input
+                className={`${inputCls} ps-9 ${hrSearch ? 'pe-9' : ''}`}
+                value={hrSearch}
+                onChange={(e) => setHrSearch(e.target.value)}
+                placeholder="بحث بالموظف أو رقم المستند أو البيان..."
+              />
+              {hrSearch && (
+                <button
+                  type="button"
+                  aria-label="مسح البحث"
+                  onClick={() => setHrSearch('')}
+                  className="w-8 h-8 inline-flex items-center justify-center text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1.5 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!payEmpId) {
-                    ctx.notify('يرجى اختيار الموظف أولاً', 'warn');
-                    return;
-                  }
-                  try {
-                    await ctx.postDoc({
-                      kind: 'payroll',
-                      employeeId: payEmpId,
-                      partyId: payEmpId,
-                      amount: payAmount,
-                      deduct: payDeduct,
-                      payMethod: payMethodHr,
-                      memo: `مسير راتب: ${selectedEmp?.name || payEmpId}`,
-                    });
-                  } catch (err) {
-                    ctx.notify(err instanceof Error ? err.message : 'تعذر صرف مسير الراتب', 'err');
-                  }
-                }}
-                className={`${btnPrimary} w-full text-xs`}
-              >
-                صرف مسير راتب
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!payEmpId) {
-                    ctx.notify('يرجى اختيار الموظف أولاً', 'warn');
-                    return;
-                  }
-                  try {
-                    await ctx.postDoc({
-                      kind: 'loan',
-                      employeeId: payEmpId,
-                      partyId: payEmpId,
-                      amount: payAmount,
-                      payMethod: payMethodHr,
-                      memo: `سلفة موظف: ${selectedEmp?.name || payEmpId}`,
-                    });
-                  } catch (err) {
-                    ctx.notify(err instanceof Error ? err.message : 'تعذر صرف السلفة', 'err');
-                  }
-                }}
-                className={`${btnSecondary} w-full text-xs`}
-              >
-                صرف سلفة موظف
-              </button>
+              <select className={inputCls} value={hrKindFilter} onChange={(e) => setHrKindFilter(e.target.value as 'all' | 'payroll' | 'loan')} aria-label="تصفية بالنوع">
+                <option value="all">الرواتب والسلف</option>
+                <option value="payroll">مسيرات الرواتب</option>
+                <option value="loan">السلف فقط</option>
+              </select>
+              <select className={inputCls} value={hrStatusFilter} onChange={(e) => setHrStatusFilter(e.target.value as 'all' | 'posted' | 'void')} aria-label="تصفية بالحالة">
+                <option value="all">كل الحالات</option>
+                <option value="posted">مرحّل</option>
+                <option value="void">ملغى</option>
+              </select>
             </div>
           </div>
 
           <div className={listGroupCls}>
-            {hrDocs.map((d) => {
-              const empObj = (ctx.ops?.employees || []).find((e) => e.id === d.party_id);
+            {filteredHrDocs.map((d) => {
+              const empObj = hrEmployees.find((e) => e.id === d.party_id);
+              const canOpenDoc = ctx.can('ORV-016', 'view');
               return (
-                <div key={d.id} className="px-3.5 py-3 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="font-bold text-[15px] text-[var(--text)]">
-                      {empObj?.name || d.memo || d.code} · {labelKind(d.kind, ctx.lang)}
+                <div key={d.id} className="px-3.5 py-3 flex items-center justify-between gap-2.5">
+                  <div
+                    onClick={canOpenDoc ? () => ctx.go('ORV-016', { docId: d.id }) : undefined}
+                    className={`min-w-0 flex-1 ${canOpenDoc ? 'cursor-pointer' : ''}`}
+                  >
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-bold text-[15px] text-[var(--text)] truncate">
+                        {empObj?.name || d.memo || d.code} · {labelKind(d.kind, ctx.lang)}
+                      </span>
+                      {d.status === 'void' && (
+                        <span className="text-[10.5px] font-bold px-1.5 py-0.5 rounded-[6px] bg-[var(--expense-soft)] text-[var(--expense)]">
+                          ملغى
+                        </span>
+                      )}
                     </div>
-                    <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 tabular-nums">
+                    <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 tabular-nums truncate">
                       {d.code} · {formatDateAr(d.date, ctx.lang)} · {d.pay_method === 'bank' ? 'تحويل بنكي (1010)' : 'صندوق (1000)'}
                     </div>
                   </div>
-                  <div className="font-extrabold text-[15px] tabular-nums text-[var(--brand)] shrink-0">{formatMoney(d.total, curr, ctx.lang)}</div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div className={`font-extrabold text-[15px] tabular-nums ${d.status === 'void' ? 'text-[var(--text-muted)] line-through' : 'text-[var(--brand)]'}`}>
+                      {formatMoney(d.total, curr, ctx.lang)}
+                    </div>
+                    {d.status === 'posted' && canVoidHr && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHrVoidReason('');
+                          setPendingVoidHrDoc({ id: d.id, code: d.code, label: `${labelKind(d.kind, ctx.lang)} ${d.code}` });
+                        }}
+                        className="h-8 px-2.5 rounded-[var(--r-tile)] bg-[var(--expense-soft)] border border-[var(--expense)]/25 text-[var(--expense)] text-[11.5px] font-bold cursor-pointer"
+                      >
+                        عكس
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}
-            {hrDocs.length === 0 && <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد مسيرات رواتب أو سلف مرحلة بعد.</div>}
+            {filteredHrDocs.length === 0 && (
+              <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">
+                {hrDocs.length === 0 ? 'لا توجد مسيرات رواتب أو سلف مرحلة بعد.' : 'لا توجد مستندات مطابقة للبحث أو التصفية.'}
+              </div>
+            )}
           </div>
+
+          <ConfirmSheet
+            open={Boolean(pendingVoidHrDoc)}
+            title="تأكيد عكس وإلغاء المستند"
+            message={`سيتم عكس القيد المحاسبي لمستند (${pendingVoidHrDoc?.label || ''}) وتسجيل قيد عكسي دون حذف المستند الأصلي.`}
+            confirmLabel="عكس المستند"
+            tone="danger"
+            busy={hrVoidBusy}
+            onCancel={() => {
+              if (!hrVoidBusy) {
+                setPendingVoidHrDoc(null);
+                setHrVoidReason('');
+              }
+            }}
+            onConfirm={async () => {
+              if (!pendingVoidHrDoc || hrVoidBusy) return;
+              if (!hrVoidReason.trim()) {
+                ctx.notify('سبب العكس / الإلغاء إلزامي للتدقيق.', 'warn');
+                return;
+              }
+              setHrVoidBusy(true);
+              try {
+                await apiFetch(`/api/docs/${pendingVoidHrDoc.id}/void`, {
+                  method: 'POST',
+                  body: JSON.stringify({ reason: hrVoidReason.trim() }),
+                });
+                setPendingVoidHrDoc(null);
+                setHrVoidReason('');
+                await ctx.refreshAll();
+                ctx.notify('تم عكس القيد المحاسبي للمستند بنجاح', 'ok');
+              } catch (err) {
+                ctx.notify(err instanceof Error ? err.message : 'تعذر عكس المستند', 'err');
+              } finally {
+                setHrVoidBusy(false);
+              }
+            }}
+          >
+            <input
+              className={`${inputCls} mt-2.5`}
+              value={hrVoidReason}
+              onChange={(e) => setHrVoidReason(e.target.value)}
+              placeholder="سبب العكس أو الإلغاء (إلزامي)..."
+            />
+          </ConfirmSheet>
         </div>
       );
     }
 
     const branchesList = ctx.ops?.branches || [];
     const branchNameOf = (id?: string | null) => branchesList.find((b) => b.id === id)?.name || 'المركز الرئيسي';
+    const canSeeSalary = ctx.user.roleKey === 'owner' || ctx.can('ORV-084', 'view');
     const toggleEmployeeActive = async (empId: string) => {
+      if (empToggleBusyId) return;
+      setEmpToggleBusyId(empId);
       try {
         await apiFetch(`/api/hr/employees/${empId}/toggle`, { method: 'PUT' });
         await ctx.refreshAll();
         ctx.notify('تم تحديث حالة الموظف', 'ok');
       } catch (err) {
         ctx.notify(err instanceof Error ? err.message : 'تعذر تعديل الحالة', 'err');
+      } finally {
+        setEmpToggleBusyId(null);
       }
     };
 
@@ -3542,6 +5086,8 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
 
     const filteredEmployees = (ctx.ops?.employees || []).filter((e) => {
       if (empBranchFilter && e.branch_id !== empBranchFilter) return false;
+      if (empStatusFilter === 'active' && !e.active) return false;
+      if (empStatusFilter === 'inactive' && e.active) return false;
       const q = empSearch.trim().toLowerCase();
       if (!q) return true;
       return `${e.name} ${e.job} ${e.phone || ''}`.toLowerCase().includes(q);
@@ -3549,6 +5095,16 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
 
     return (
       <div className="flex flex-col h-full min-h-0 gap-2.5" data-testid="employees-list-view">
+        {ctx.opsError && !ctx.ops && (
+          <div className={`${cardCls} p-3 flex items-center justify-between gap-2 border border-[var(--expense)]/40 no-print`}>
+            <span className="text-[12.5px] font-semibold text-[var(--expense)]">{ctx.opsError}</span>
+            <button type="button" onClick={() => void ctx.refreshAll()} className={`${btnSecondary} min-h-[34px] px-2.5 text-xs shrink-0`}>
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>إعادة</span>
+            </button>
+          </div>
+        )}
+
         <div className="shrink-0 flex items-center justify-between gap-2 px-1">
           <div className="text-[13px] font-bold text-[var(--mu)] tabular-nums truncate min-w-0">
             {filteredEmployees.length} موظف · {(ctx.ops?.employees || []).filter((e) => e.active).length} نشط
@@ -3572,7 +5128,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               className={`${inputCls} min-h-[44px] py-1.5 ps-9 ${empSearch ? 'pe-9' : ''} text-[14px]`}
               value={empSearch}
               onChange={(e) => setEmpSearch(e.target.value)}
-              placeholder="بحث بالاسم أو الجوال..."
+              placeholder="بحث بالاسم أو المسمى أو الجوال..."
             />
             {empSearch && (
               <button
@@ -3590,7 +5146,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             onClick={() => setEmpFilterOpen(true)}
             aria-label="تصفية"
             className={`shrink-0 min-h-[44px] px-3 rounded-[var(--r-btn)] border inline-flex items-center gap-1.5 text-[13px] font-extrabold cursor-pointer transition-colors ${
-              empBranchFilter
+              empBranchFilter || empStatusFilter !== 'all'
                 ? 'bg-[var(--brand-soft)] border-[var(--brand)] text-[var(--brand)]'
                 : 'bg-[var(--card)] border-[var(--bd)] text-[var(--tx)]'
             }`}
@@ -3612,6 +5168,19 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
         >
           <div className="space-y-3">
             <div>
+              <label className="block text-[12.5px] font-bold text-[var(--mu)] mb-1.5">الحالة</label>
+              <select
+                className={inputCls}
+                value={empStatusFilter}
+                onChange={(e) => setEmpStatusFilter(e.target.value as 'all' | 'active' | 'inactive')}
+                aria-label="تصفية بالحالة"
+              >
+                <option value="all">الكل</option>
+                <option value="active">نشط فقط</option>
+                <option value="inactive">معطل فقط</option>
+              </select>
+            </div>
+            <div>
               <label className="block text-[12.5px] font-bold text-[var(--mu)] mb-1.5">الفرع</label>
               <select
                 className={inputCls}
@@ -3627,8 +5196,15 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 ))}
               </select>
             </div>
-            {empBranchFilter && (
-              <button type="button" onClick={() => setEmpBranchFilter('')} className={`${btnSecondary} w-full`}>
+            {(empBranchFilter || empStatusFilter !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEmpBranchFilter('');
+                  setEmpStatusFilter('all');
+                }}
+                className={`${btnSecondary} w-full`}
+              >
                 مسح التصفية
               </button>
             )}
@@ -3637,26 +5213,37 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
 
         <BottomSheet
           open={addEmpOpen}
-          onClose={() => setAddEmpOpen(false)}
+          onClose={() => !empSaving && setAddEmpOpen(false)}
           title="إضافة موظف جديد"
           footer={
             <div className="w-full flex items-center justify-end gap-2">
-              <button type="button" onClick={() => setAddEmpOpen(false)} className={btnSecondary}>
+              <button type="button" disabled={empSaving} onClick={() => setAddEmpOpen(false)} className={btnSecondary}>
                 إلغاء
               </button>
               <button
                 type="button"
+                disabled={empSaving}
                 onClick={async () => {
+                  const cleanName = empName.trim();
+                  if (!cleanName) {
+                    ctx.notify('اسم الموظف مطلوب', 'warn');
+                    return;
+                  }
+                  if (!Number.isFinite(empSalary) || empSalary < 0 || !Number.isFinite(empAllowance) || empAllowance < 0) {
+                    ctx.notify('الراتب والبدلات يجب أن تكون أرقاماً غير سالبة', 'warn');
+                    return;
+                  }
+                  setEmpSaving(true);
                   try {
                     await apiFetch('/api/hr/employees', {
                       method: 'POST',
                       body: JSON.stringify({
-                        name: empName,
-                        job: empJob,
-                        phone: empPhone,
+                        name: cleanName,
+                        job: empJob.trim() || 'موظف',
+                        phone: empPhone.trim(),
                         salary: empSalary,
                         allowance: empAllowance,
-                        branchId: empBranchId,
+                        branchId: empBranchId || branchesList[0]?.id || '',
                       }),
                     });
                     setEmpName('');
@@ -3668,11 +5255,13 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     ctx.notify('تمت إضافة الموظف', 'ok');
                   } catch (err) {
                     ctx.notify(err instanceof Error ? err.message : 'تعذر إضافة الموظف', 'err');
+                  } finally {
+                    setEmpSaving(false);
                   }
                 }}
-                className={btnPrimary}
+                className={`${btnPrimary} disabled:opacity-50`}
               >
-                حفظ الموظف
+                {empSaving ? 'جاري الحفظ...' : 'حفظ الموظف'}
               </button>
             </div>
           }
@@ -3692,7 +5281,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             </div>
             <div>
               <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">الفرع</label>
-              <select className={inputCls} value={empBranchId} onChange={(e) => setEmpBranchId(e.target.value)} aria-label="فرع الموظف">
+              <select className={inputCls} value={empBranchId || branchesList[0]?.id || ''} onChange={(e) => setEmpBranchId(e.target.value)} aria-label="فرع الموظف">
                 {branchesList.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
@@ -3702,11 +5291,11 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             </div>
             <div>
               <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">الراتب الأساسي</label>
-              <input type="number" className={`${inputCls} tabular-nums`} value={empSalary} onChange={(e) => setEmpSalary(Number(e.target.value))} />
+              <input type="number" min="0" step="any" className={`${inputCls} tabular-nums`} value={empSalary} onChange={(e) => setEmpSalary(Number(e.target.value))} />
             </div>
             <div>
               <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">البدلات الشهرية</label>
-              <input type="number" className={`${inputCls} tabular-nums`} value={empAllowance} onChange={(e) => setEmpAllowance(Number(e.target.value))} />
+              <input type="number" min="0" step="any" className={`${inputCls} tabular-nums`} value={empAllowance} onChange={(e) => setEmpAllowance(Number(e.target.value))} />
             </div>
           </div>
         </BottomSheet>
@@ -3716,6 +5305,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
           {filteredEmployees.map((e) => {
             const linkedAccount = (ctx.ops?.users || []).find((u) => u.id === e.user_id || u.rep_id === e.id);
             const loanBal = getEmpLoanBalance(e.id);
+            const isToggling = empToggleBusyId === e.id;
             return (
               <div key={e.id} className="px-3.5 py-2.5 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
@@ -3729,9 +5319,11 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                       {e.active ? 'نشط' : 'معطل'}
                     </span>
                   </div>
-                  <div className="text-[15px] tabular-nums font-extrabold text-[var(--brand)] shrink-0">
-                    {formatMoney(Number(e.salary || 0) + Number(e.allowance || 0), curr, ctx.lang)}
-                  </div>
+                  {canSeeSalary && (
+                    <div className="text-[15px] tabular-nums font-extrabold text-[var(--brand)] shrink-0">
+                      {formatMoney(Number(e.salary || 0) + Number(e.allowance || 0), curr, ctx.lang)}
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0 flex-1 space-y-0.5">
@@ -3762,10 +5354,11 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                       </button>
                       <button
                         type="button"
-                        onClick={() => toggleEmployeeActive(e.id)}
-                        className="inline-flex items-center justify-center h-[34px] px-2.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)] font-bold text-[12px] hover:border-[var(--brand)]/50 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+                        disabled={Boolean(empToggleBusyId)}
+                        onClick={() => void toggleEmployeeActive(e.id)}
+                        className="inline-flex items-center justify-center h-[34px] px-2.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)] font-bold text-[12px] hover:border-[var(--brand)]/50 active:scale-95 transition-all cursor-pointer whitespace-nowrap disabled:opacity-50"
                       >
-                        {e.active ? 'تعطيل' : 'تفعيل'}
+                        {isToggling ? '...' : e.active ? 'تعطيل' : 'تفعيل'}
                       </button>
                     </div>
                   )}
@@ -3783,7 +5376,10 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
           <div className="shrink-0 pt-1">
             <button
               type="button"
-              onClick={() => setAddEmpOpen(true)}
+              onClick={() => {
+                if (!empBranchId && branchesList[0]?.id) setEmpBranchId(branchesList[0].id);
+                setAddEmpOpen(true);
+              }}
               className={`${btnPrimary} w-full min-h-[48px] text-[15px] font-extrabold`}
             >
               <Plus className="w-5 h-5" />
@@ -3794,12 +5390,12 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
 
         <BottomSheet
           open={Boolean(editingEmp)}
-          onClose={() => setEditingEmp(null)}
+          onClose={() => !empSaving && setEditingEmp(null)}
           title={editingEmp ? `تعديل ملف الموظف: ${editingEmp.name}` : ''}
           footer={
             editingEmp && (
               <div className="w-full flex items-center justify-end gap-2">
-                <button type="button" onClick={() => setEditingEmp(null)} className={btnSecondary}>
+                <button type="button" disabled={empSaving} onClick={() => setEditingEmp(null)} className={btnSecondary}>
                   إلغاء
                 </button>
                 <button
@@ -3807,14 +5403,23 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   data-testid="save-emp-edit-btn"
                   disabled={empSaving}
                   onClick={async () => {
+                    const cleanName = editEmpName.trim();
+                    if (!cleanName) {
+                      ctx.notify('اسم الموظف مطلوب', 'warn');
+                      return;
+                    }
+                    if (!Number.isFinite(editEmpSalary) || editEmpSalary < 0 || !Number.isFinite(editEmpAllowance) || editEmpAllowance < 0) {
+                      ctx.notify('الراتب والبدلات يجب أن تكون أرقاماً غير سالبة', 'warn');
+                      return;
+                    }
                     setEmpSaving(true);
                     try {
                       await apiFetch(`/api/hr/employees/${editingEmp.id}`, {
                         method: 'PUT',
                         body: JSON.stringify({
-                          name: editEmpName,
-                          job: editEmpJob,
-                          phone: editEmpPhone,
+                          name: cleanName,
+                          job: editEmpJob.trim() || 'موظف',
+                          phone: editEmpPhone.trim(),
                           salary: editEmpSalary,
                           allowance: editEmpAllowance,
                           branchId: editEmpBranchId,
@@ -3829,9 +5434,9 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                       setEmpSaving(false);
                     }
                   }}
-                  className={btnPrimary}
+                  className={`${btnPrimary} disabled:opacity-50`}
                 >
-                  حفظ التعديلات
+                  {empSaving ? 'جاري الحفظ...' : 'حفظ التعديلات'}
                 </button>
               </div>
             )
@@ -3854,11 +5459,11 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">الراتب الأساسي</label>
-                  <input type="number" className={`${inputCls} tabular-nums`} value={editEmpSalary} onChange={(e) => setEditEmpSalary(Number(e.target.value))} />
+                  <input type="number" min="0" step="any" className={`${inputCls} tabular-nums`} value={editEmpSalary} onChange={(e) => setEditEmpSalary(Number(e.target.value))} />
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">البدلات</label>
-                  <input type="number" className={`${inputCls} tabular-nums`} value={editEmpAllowance} onChange={(e) => setEditEmpAllowance(Number(e.target.value))} />
+                  <input type="number" min="0" step="any" className={`${inputCls} tabular-nums`} value={editEmpAllowance} onChange={(e) => setEditEmpAllowance(Number(e.target.value))} />
                 </div>
               </div>
               <div>
@@ -3909,22 +5514,60 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     ];
 
     if (sc === 'ORV-111') {
+      const isOwner = ctx.user.roleKey === 'owner';
+      const canAddBranch = isOwner && ctx.can('ORV-111', 'add');
+      const canEditBranch = isOwner && ctx.can('ORV-111', 'edit');
+      const canDeleteBranch = isOwner && (ctx.can('ORV-111', 'delete') || ctx.can('ORV-111', 'edit'));
       const defBranchId = ctx.settings.defaultBranchId || 'br-main';
+      const allBranches = ctx.ops?.branches || [];
+      const bq = branchSearch.trim().toLowerCase();
+      const filteredBranches = allBranches.filter((b) => {
+        if (!bq) return true;
+        return `${b.name || ''} ${b.city || ''} ${b.address || ''}`.toLowerCase().includes(bq);
+      });
       return (
-        <div className="space-y-3">
+        <div className="space-y-3" data-testid="branches-view">
           <ScreenHeader code="ORV-111" lang={ctx.lang} />
-          <div className={`${cardCls} p-3.5 space-y-2.5`}>
-            <div className="grid grid-cols-2 gap-2">
-              <input className={inputCls} value={brName} onChange={(e) => setBrName(e.target.value)} placeholder="اسم الفرع" />
-              <input className={inputCls} value={brCity} onChange={(e) => setBrCity(e.target.value)} placeholder="المدينة" />
-              <input className={`${inputCls} col-span-2`} value={brAddress} onChange={(e) => setBrAddress(e.target.value)} placeholder="العنوان التفصيلي (اختياري)" />
+          {!isOwner && (
+            <div className={`${cardCls} px-3.5 py-2.5 text-xs font-medium text-[var(--warn)]`}>
+              إدارة الفروع وإضافة أو حذف المواقع متاحة لمالك المنشأة فقط. العرض الحالي للقراءة فقط.
+            </div>
+          )}
+          {canAddBranch && (
+            <div className={`${cardCls} p-3.5 space-y-2.5`}>
+              <div className="text-xs font-bold text-[var(--text)]">إضافة فرع جديد</div>
+              <input
+                className={inputCls}
+                value={brName}
+                onChange={(e) => setBrName(e.target.value)}
+                placeholder="اسم الفرع *"
+              />
+              <input
+                className={inputCls}
+                value={brCity}
+                onChange={(e) => setBrCity(e.target.value)}
+                placeholder="المدينة"
+              />
+              <input
+                className={inputCls}
+                value={brAddress}
+                onChange={(e) => setBrAddress(e.target.value)}
+                placeholder="العنوان التفصيلي (اختياري)"
+              />
               <button
                 type="button"
+                disabled={branchBusy}
                 onClick={async () => {
+                  if (branchBusy) return;
+                  if (!brName.trim()) {
+                    ctx.notify('يرجى إدخال اسم الفرع أولاً.', 'warn');
+                    return;
+                  }
+                  setBranchBusy(true);
                   try {
                     await apiFetch('/api/settings/branches', {
                       method: 'POST',
-                      body: JSON.stringify({ name: brName, city: brCity, address: brAddress }),
+                      body: JSON.stringify({ name: brName.trim(), city: brCity.trim(), address: brAddress.trim() }),
                     });
                     setBrName('');
                     setBrCity('');
@@ -3933,21 +5576,49 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     ctx.notify('تمت إضافة الفرع بنجاح', 'ok');
                   } catch (err) {
                     ctx.notify(err instanceof Error ? err.message : 'تعذر إضافة الفرع', 'err');
+                  } finally {
+                    setBranchBusy(false);
                   }
                 }}
-                className={`${btnPrimary} col-span-2`}
+                className={`${btnPrimary} w-full disabled:opacity-50`}
               >
-                إضافة فرع جديد
+                {branchBusy ? 'جارٍ الإضافة...' : 'إضافة فرع جديد'}
               </button>
+            </div>
+          )}
+
+          <div className={`${cardCls} p-2.5`}>
+            <div className="relative">
+              <Search className="w-4 h-4 text-[var(--text-muted)] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                className={`${inputCls} pr-9 pl-9`}
+                value={branchSearch}
+                onChange={(e) => setBranchSearch(e.target.value)}
+                placeholder="بحث باسم الفرع أو المدينة أو العنوان..."
+              />
+              {branchSearch && (
+                <button
+                  type="button"
+                  aria-label="مسح البحث"
+                  onClick={() => setBranchSearch('')}
+                  className="absolute left-2 top-1/2 -translate-y-1/2 p-1.5 rounded-[var(--r-xs)] text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
           </div>
 
-          <div className={listGroupCls}>
-            {(ctx.ops?.branches || []).map((b) => {
-              const isDef = b.id === defBranchId;
-              return (
-                <div key={b.id} className="px-3.5 py-3 space-y-2">
-                  <div className="flex items-start justify-between gap-2">
+          {filteredBranches.length === 0 ? (
+            <div className={`${cardCls} p-6 text-center text-sm text-[var(--text-muted)]`}>
+              {bq ? 'لا توجد فروع مطابقة لعبارة البحث.' : 'لا توجد فروع مسجلة بعد.'}
+            </div>
+          ) : (
+            <div className={listGroupCls}>
+              {filteredBranches.map((b) => {
+                const isDef = b.id === defBranchId;
+                return (
+                  <div key={b.id} className="px-3.5 py-3 space-y-2.5">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-[15px] font-extrabold text-[var(--text)]">{b.name}</span>
@@ -3961,61 +5632,84 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                         {[b.city, b.address].filter(Boolean).join(' · ') || 'بدون مدينة محددة'}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {!isDef && ctx.can('ORV-111', 'edit') && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await apiFetch(`/api/settings/branches/${b.id}`, {
-                                method: 'PUT',
-                                body: JSON.stringify({ name: b.name, city: b.city, address: b.address, setDefault: true }),
-                              });
-                              await ctx.refreshAll();
-                              ctx.notify(`تم تعيين (${b.name}) كفرع افتراضي`, 'ok');
-                            } catch (err) {
-                              ctx.notify(err instanceof Error ? err.message : 'تعذر التعيين', 'err');
-                            }
-                          }}
-                          className={`${btnSecondary} min-h-[48px] px-2.5 text-xs`}
-                        >
-                          تعيين كافتراضي
-                        </button>
-                      )}
-                      {ctx.can('ORV-111', 'edit') && (
-                        <button
-                          type="button"
-                          onClick={() => setEditingBranch({ id: b.id, name: b.name, city: b.city || '', address: b.address || '' })}
-                          className={`${btnSecondary} min-h-[48px] px-2.5 text-xs`}
-                        >
-                          تعديل
-                        </button>
-                      )}
-                    </div>
+                    {(canEditBranch || (canDeleteBranch && !isDef)) && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {!isDef && canEditBranch && (
+                          <button
+                            type="button"
+                            disabled={branchEditBusy}
+                            onClick={async () => {
+                              if (branchEditBusy) return;
+                              setBranchEditBusy(true);
+                              try {
+                                await apiFetch(`/api/settings/branches/${b.id}`, {
+                                  method: 'PUT',
+                                  body: JSON.stringify({ name: b.name, city: b.city, address: b.address, setDefault: true }),
+                                });
+                                await ctx.refreshAll();
+                                ctx.notify(`تم تعيين (${b.name}) كفرع افتراضي`, 'ok');
+                              } catch (err) {
+                                ctx.notify(err instanceof Error ? err.message : 'تعذر التعيين', 'err');
+                              } finally {
+                                setBranchEditBusy(false);
+                              }
+                            }}
+                            className={`${btnSecondary} min-h-[44px] px-2.5 text-xs disabled:opacity-50`}
+                          >
+                            تعيين كافتراضي
+                          </button>
+                        )}
+                        {canEditBranch && (
+                          <button
+                            type="button"
+                            onClick={() => setEditingBranch({ id: b.id, name: b.name, city: b.city || '', address: b.address || '' })}
+                            className={`${btnSecondary} min-h-[44px] px-2.5 text-xs`}
+                          >
+                            تعديل
+                          </button>
+                        )}
+                        {canDeleteBranch && !isDef && allBranches.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setPendingDeleteBranch({ id: b.id, name: b.name })}
+                            className={`${btnDanger} min-h-[44px] px-2.5 text-xs`}
+                          >
+                            حذف
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
 
           <BottomSheet
             open={Boolean(editingBranch)}
             title="تعديل بيانات الفرع"
-            onClose={() => setEditingBranch(null)}
+            onClose={() => { if (!branchEditBusy) setEditingBranch(null); }}
             footer={
               editingBranch && (
                 <div className="w-full grid grid-cols-2 gap-2">
-                  <button type="button" onClick={() => setEditingBranch(null)} className={btnSecondary}>إلغاء</button>
+                  <button type="button" disabled={branchEditBusy} onClick={() => setEditingBranch(null)} className={`${btnSecondary} disabled:opacity-50`}>إلغاء</button>
                   <button
                     type="button"
+                    disabled={branchEditBusy}
                     onClick={async () => {
+                      if (branchEditBusy) return;
+                      if (!editingBranch.name.trim()) {
+                        ctx.notify('اسم الفرع لا يمكن أن يكون فارغاً.', 'warn');
+                        return;
+                      }
+                      setBranchEditBusy(true);
                       try {
                         await apiFetch(`/api/settings/branches/${editingBranch.id}`, {
                           method: 'PUT',
                           body: JSON.stringify({
-                            name: editingBranch.name,
-                            city: editingBranch.city,
-                            address: editingBranch.address,
+                            name: editingBranch.name.trim(),
+                            city: editingBranch.city.trim(),
+                            address: editingBranch.address.trim(),
                           }),
                         });
                         setEditingBranch(null);
@@ -4023,11 +5717,13 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                         ctx.notify('تم تحديث بيانات الفرع بنجاح', 'ok');
                       } catch (err) {
                         ctx.notify(err instanceof Error ? err.message : 'تعذر التحديث', 'err');
+                      } finally {
+                        setBranchEditBusy(false);
                       }
                     }}
-                    className={btnPrimary}
+                    className={`${btnPrimary} disabled:opacity-50`}
                   >
-                    حفظ التعديل
+                    {branchEditBusy ? 'جارٍ الحفظ...' : 'حفظ التعديل'}
                   </button>
                 </div>
               )
@@ -4036,7 +5732,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             {editingBranch && (
               <div className="space-y-3">
                 <div>
-                  <label className="block text-xs font-semibold mb-1">اسم الفرع</label>
+                  <label className="block text-xs font-semibold mb-1">اسم الفرع *</label>
                   <input
                     className={inputCls}
                     value={editingBranch.name}
@@ -4062,13 +5758,45 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               </div>
             )}
           </BottomSheet>
+
+          <ConfirmSheet
+            open={Boolean(pendingDeleteBranch)}
+            title="تأكيد حذف الفرع"
+            message={`هل أنت متأكد من حذف الفرع (${pendingDeleteBranch?.name || ''})؟ لن يُسمح بالحذف إذا كان مرتبطاً بمستخدمين أو موظفين أو مستودعات أو مستندات.`}
+            confirmLabel={branchDeleteBusy ? 'جارٍ الحذف...' : 'حذف الفرع'}
+            cancelLabel="تراجع"
+            tone="danger"
+            busy={branchDeleteBusy}
+            onCancel={() => { if (!branchDeleteBusy) setPendingDeleteBranch(null); }}
+            onConfirm={async () => {
+              if (!pendingDeleteBranch || branchDeleteBusy) return;
+              setBranchDeleteBusy(true);
+              try {
+                await apiFetch(`/api/settings/branches/${pendingDeleteBranch.id}`, { method: 'DELETE' });
+                setPendingDeleteBranch(null);
+                await ctx.refreshAll();
+                ctx.notify('تم حذف الفرع بنجاح', 'ok');
+              } catch (err) {
+                ctx.notify(err instanceof Error ? err.message : 'تعذر حذف الفرع', 'err');
+              } finally {
+                setBranchDeleteBusy(false);
+              }
+            }}
+          />
         </div>
       );
     }
 
     if (sc === 'ORV-112') {
+      const isOwner = ctx.user.roleKey === 'owner';
+      const pq = prefixSearch.trim().toLowerCase();
+      const filteredPrefixes = DOC_PREFIX_CONFIG.filter((cfg) => {
+        if (!pq) return true;
+        const currVal = sDocPrefixes[cfg.kind] ?? cfg.defaultPrefix;
+        return `${cfg.labelAr} ${cfg.kind} ${cfg.defaultPrefix} ${currVal}`.toLowerCase().includes(pq);
+      });
       return (
-        <div className="space-y-3">
+        <div className="space-y-3" data-testid="tax-prefixes-view">
           <ScreenHeader
             code="ORV-112"
             lang={ctx.lang}
@@ -4078,112 +5806,162 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               </button>
             }
           />
+          {!isOwner && (
+            <div className={`${cardCls} px-3.5 py-2.5 text-xs font-medium text-[var(--warn)]`}>
+              تعديل الضرائب وبادئات الترقيم متاح لمالك المنشأة فقط. العرض الحالي للقراءة فقط.
+            </div>
+          )}
           <div className="space-y-3">
             <div className={`${cardCls} p-3.5 space-y-3`}>
               <h2 className="font-bold text-sm text-[var(--text)]">العملة الأساسية وضريبة القيمة المضافة</h2>
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">العملة الأساسية للمنشأة</label>
-                  <select className={inputCls} value={sCurrency} onChange={(e) => setSCurrency(e.target.value)}>
-                    {CURRENCIES.map((c) => (
-                      <option key={c.code} value={c.code}>
-                        {c.code} — {c.nameAr}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">أجزاء العملة</label>
-                  <input
-                    className={inputCls}
-                    value={sCurrencySubunit}
-                    onChange={(e) => setSCurrencySubunit(e.target.value)}
-                    placeholder="هللة / فلس / قرش"
-                  />
-                </div>
+              <div>
+                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">العملة الأساسية للمنشأة</label>
+                <select className={inputCls} disabled={!isOwner} value={sCurrency} onChange={(e) => setSCurrency(e.target.value)}>
+                  {CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code} — {c.nameAr}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">أجزاء العملة</label>
+                <input
+                  className={inputCls}
+                  disabled={!isOwner}
+                  value={sCurrencySubunit}
+                  onChange={(e) => setSCurrencySubunit(e.target.value)}
+                  placeholder="هللة / فلس / قرش"
+                />
               </div>
               <div>
                 <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">الرقم الضريبي للمنشأة</label>
-                <input className={`${inputCls} tabular-nums`} value={sTaxNo} onChange={(e) => setSTaxNo(e.target.value)} />
+                <input className={`${inputCls} tabular-nums`} disabled={!isOwner} value={sTaxNo} onChange={(e) => setSTaxNo(e.target.value)} />
               </div>
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">نسبة الضريبة (%)</label>
-                  <input type="number" className={`${inputCls} tabular-nums`} value={sTaxRate} onChange={(e) => setSTaxRate(Number(e.target.value))} />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">نمط الاحتساب</label>
-                  <select className={inputCls} value={sTaxMode} onChange={(e) => setSTaxMode(e.target.value as 'exclusive' | 'inclusive')}>
-                    <option value="exclusive">غير شامل الضريبة</option>
-                    <option value="inclusive">شامل الضريبة</option>
-                  </select>
-                </div>
+              <div>
+                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">نسبة الضريبة (%)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="any"
+                  disabled={!isOwner}
+                  className={`${inputCls} tabular-nums`}
+                  value={sTaxRate}
+                  onChange={(e) => setSTaxRate(Number(e.target.value))}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">نمط الاحتساب</label>
+                <select className={inputCls} disabled={!isOwner} value={sTaxMode} onChange={(e) => setSTaxMode(e.target.value as 'exclusive' | 'inclusive')}>
+                  <option value="exclusive">غير شامل الضريبة</option>
+                  <option value="inclusive">شامل الضريبة</option>
+                </select>
               </div>
               <div className="flex items-center justify-between gap-2 text-xs text-[var(--text)] pt-1">
                 <span>تفعيل الضريبة تلقائياً على الفواتير</span>
-                <ToggleSwitch checked={sTaxEn} onChange={setSTaxEn} ariaLabel="تفعيل الضريبة تلقائياً على الفواتير" />
+                <ToggleSwitch disabled={!isOwner} checked={sTaxEn} onChange={setSTaxEn} ariaLabel="تفعيل الضريبة تلقائياً على الفواتير" />
               </div>
             </div>
 
             <div className={`${cardCls} p-3.5 space-y-3`}>
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-bold text-sm text-[var(--text)]">بادئات ترقيم المستندات</h2>
-                <button
-                  type="button"
-                  onClick={() => setSDocPrefixes({})}
-                  className={`${btnSecondary} min-h-[48px] px-2.5 text-xs`}
-                >
-                  استعادة الافتراضي
-                </button>
+                {isOwner && (
+                  <button
+                    type="button"
+                    onClick={() => setSDocPrefixes({})}
+                    className={`${btnSecondary} min-h-[44px] px-2.5 text-xs`}
+                  >
+                    استعادة الافتراضي
+                  </button>
+                )}
               </div>
               <p className="text-xs text-[var(--text-muted)]">
                 تتحكم هذه البادئات بالرمز التسلسلي التلقائي لكل فاتورة أو سند عند الترحيل (أحرف إنجليزية أو أرقام حتى 8 خانات).
               </p>
-              <div className="space-y-2">
-                {DOC_PREFIX_CONFIG.map((cfg) => (
-                  <div key={cfg.kind} className="flex items-center justify-between gap-2 p-2.5 rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/40">
-                    <span className="text-xs font-medium text-[var(--text)]">{cfg.labelAr}</span>
-                    <input
-                      className={`${inputCls} w-24 text-center tabular-nums uppercase py-1.5 min-h-[48px]`}
-                      maxLength={8}
-                      dir="ltr"
-                      value={sDocPrefixes[cfg.kind] ?? cfg.defaultPrefix}
-                      onChange={(e) =>
-                        setSDocPrefixes((prev) => ({
-                          ...prev,
-                          [cfg.kind]: e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 8),
-                        }))
-                      }
-                    />
-                  </div>
-                ))}
+              <div className="relative">
+                <Search className="w-4 h-4 text-[var(--text-muted)] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  className={`${inputCls} pr-9 pl-9`}
+                  value={prefixSearch}
+                  onChange={(e) => setPrefixSearch(e.target.value)}
+                  placeholder="بحث باسم المستند أو البادئة..."
+                />
+                {prefixSearch && (
+                  <button
+                    type="button"
+                    aria-label="مسح البحث"
+                    onClick={() => setPrefixSearch('')}
+                    className="absolute left-2 top-1/2 -translate-y-1/2 p-1.5 rounded-[var(--r-xs)] text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await apiFetch('/api/settings', {
-                      method: 'PUT',
-                      body: JSON.stringify({
-                        currency: sCurrency,
-                        currencySubunit: sCurrencySubunit.trim(),
-                        taxNo: sTaxNo,
-                        taxRate: sTaxRate,
-                        taxEnabled: sTaxEn,
-                        taxMode: sTaxMode,
-                        docPrefixes: sDocPrefixes,
-                      }),
-                    });
-                    await ctx.refreshAll();
-                    ctx.notify('تم حفظ إعدادات الضريبة والعملات وبادئات الترقيم', 'ok');
-                  } catch (err) {
-                    ctx.notify(err instanceof Error ? err.message : 'تعذر الحفظ', 'err');
-                  }
-                }}
-                className={`${btnPrimary} w-full`}
-              >
-                حفظ الضرائب والترقيم
-              </button>
+              <div className="space-y-2">
+                {filteredPrefixes.length === 0 ? (
+                  <div className="text-xs text-center text-[var(--text-muted)] py-4">
+                    لا توجد بادئات مطابقة لعبارة البحث.
+                  </div>
+                ) : (
+                  filteredPrefixes.map((cfg) => (
+                    <div key={cfg.kind} className="flex items-center justify-between gap-2 p-2.5 rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/40">
+                      <span className="text-xs font-medium text-[var(--text)]">{cfg.labelAr}</span>
+                      <input
+                        className={`${inputCls} w-24 text-center tabular-nums uppercase py-1.5 min-h-[44px]`}
+                        maxLength={8}
+                        dir="ltr"
+                        disabled={!isOwner}
+                        value={sDocPrefixes[cfg.kind] ?? cfg.defaultPrefix}
+                        onChange={(e) =>
+                          setSDocPrefixes((prev) => ({
+                            ...prev,
+                            [cfg.kind]: e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 8),
+                          }))
+                        }
+                      />
+                    </div>
+                  ))
+                )}
+              </div>
+              {isOwner && (
+                <button
+                  type="button"
+                  disabled={taxSaving}
+                  onClick={async () => {
+                    if (taxSaving) return;
+                    if (!Number.isFinite(sTaxRate) || sTaxRate < 0 || sTaxRate > 100) {
+                      ctx.notify('نسبة الضريبة يجب أن تكون بين 0 و 100.', 'warn');
+                      return;
+                    }
+                    setTaxSaving(true);
+                    try {
+                      await apiFetch('/api/settings', {
+                        method: 'PUT',
+                        body: JSON.stringify({
+                          currency: sCurrency,
+                          currencySubunit: sCurrencySubunit.trim(),
+                          taxNo: sTaxNo.trim(),
+                          taxRate: sTaxRate,
+                          taxEnabled: sTaxEn,
+                          taxMode: sTaxMode,
+                          docPrefixes: sDocPrefixes,
+                        }),
+                      });
+                      await ctx.refreshAll();
+                      ctx.notify('تم حفظ إعدادات الضريبة والعملات وبادئات الترقيم', 'ok');
+                    } catch (err) {
+                      ctx.notify(err instanceof Error ? err.message : 'تعذر الحفظ', 'err');
+                    } finally {
+                      setTaxSaving(false);
+                    }
+                  }}
+                  className={`${btnPrimary} w-full disabled:opacity-50`}
+                >
+                  {taxSaving ? 'جارٍ الحفظ...' : 'حفظ الضرائب والترقيم'}
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -4191,61 +5969,187 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     }
 
     if (sc === 'ORV-113') {
+      const isOwner = ctx.user.roleKey === 'owner';
+      const exq = exSearch.trim().toLowerCase();
+      const filteredRates = (ctx.ops?.exchangeRates || []).filter((r) => {
+        if (!exq) return true;
+        return r.currency.toLowerCase().includes(exq);
+      });
       return (
-        <div className="space-y-3">
+        <div className="space-y-3" data-testid="exchange-rates-view">
           <ScreenHeader code="ORV-113" lang={ctx.lang} />
-          <div className={`${cardCls} p-3.5 grid grid-cols-2 gap-2`}>
-            <select className={`${inputCls} col-span-2`} value={exCurr} onChange={(e) => setExCurr(e.target.value)}>
-              {CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.code} — {c.nameAr}</option>)}
-            </select>
-            <input type="number" step="any" className={`${inputCls} font-mono-num`} value={exRate} onChange={(e) => setExRate(Number(e.target.value))} />
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  await apiFetch('/api/settings/exchange-rates', { method: 'POST', body: JSON.stringify({ currency: exCurr, rateToBase: exRate }) });
-                  await ctx.refreshAll();
-                  ctx.notify('تم تحديث سعر الصرف', 'ok');
-                } catch (err) {
-                  ctx.notify(err instanceof Error ? err.message : 'تعذر حفظ سعر الصرف', 'err');
-                }
-              }}
-              className={btnPrimary}
-            >
-              حفظ السعر
-            </button>
+          {!isOwner && (
+            <div className={`${cardCls} px-3.5 py-2.5 text-xs font-medium text-[var(--warn)]`}>
+              تعديل أو حذف أسعار الصرف متاح لمالك المنشأة فقط. العرض الحالي للقراءة فقط.
+            </div>
+          )}
+          <div className={`${cardCls} p-3.5 space-y-2.5`}>
+            <div className="text-xs text-[var(--text-muted)]">
+              العملة الأساسية للمنشأة: <strong className="font-mono-num text-[var(--text)]">{ctx.settings.currency || 'SAR'}</strong>
+            </div>
+            {isOwner && (
+              <>
+                <select className={inputCls} value={exCurr} onChange={(e) => setExCurr(e.target.value)}>
+                  {CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.code} — {c.nameAr}</option>)}
+                </select>
+                <input
+                  type="number"
+                  step="any"
+                  min="0.000001"
+                  className={`${inputCls} font-mono-num`}
+                  value={exRate}
+                  onChange={(e) => setExRate(Number(e.target.value))}
+                  placeholder="سعر الصرف مقابل العملة الأساسية"
+                />
+                <button
+                  type="button"
+                  disabled={exBusy}
+                  onClick={async () => {
+                    if (exBusy) return;
+                    if (!Number.isFinite(exRate) || exRate <= 0 || exRate > 1_000_000) {
+                      ctx.notify('سعر الصرف يجب أن يكون رقماً موجباً أكبر من الصفر.', 'warn');
+                      return;
+                    }
+                    setExBusy(true);
+                    try {
+                      await apiFetch('/api/settings/exchange-rates', {
+                        method: 'POST',
+                        body: JSON.stringify({ currency: exCurr, rateToBase: exRate }),
+                      });
+                      await ctx.refreshAll();
+                      ctx.notify('تم تحديث سعر الصرف', 'ok');
+                    } catch (err) {
+                      ctx.notify(err instanceof Error ? err.message : 'تعذر حفظ سعر الصرف', 'err');
+                    } finally {
+                      setExBusy(false);
+                    }
+                  }}
+                  className={`${btnPrimary} w-full disabled:opacity-50`}
+                >
+                  {exBusy ? 'جارٍ الحفظ...' : 'حفظ السعر'}
+                </button>
+              </>
+            )}
           </div>
+
+          <div className={`${cardCls} p-2.5`}>
+            <div className="relative">
+              <Search className="w-4 h-4 text-[var(--text-muted)] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                className={`${inputCls} pr-9 pl-9`}
+                value={exSearch}
+                onChange={(e) => setExSearch(e.target.value)}
+                placeholder="بحث برمز العملة (مثل USD)..."
+              />
+              {exSearch && (
+                <button
+                  type="button"
+                  aria-label="مسح البحث"
+                  onClick={() => setExSearch('')}
+                  className="absolute left-2 top-1/2 -translate-y-1/2 p-1.5 rounded-[var(--r-xs)] text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+
           <div className={listGroupCls}>
-            {(ctx.ops?.exchangeRates || []).map((r) => (
+            {filteredRates.map((r) => (
               <div key={r.id} className="px-3.5 py-3 flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="font-mono-num font-extrabold text-[15px] text-[var(--text)]">{r.currency}</div>
                   <div className="font-mono-num text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5">آخر تحديث: {formatDateAr(r.updated_at, ctx.lang)}</div>
                 </div>
-                <div className="font-mono-num font-extrabold text-[16px] text-[var(--brand)] shrink-0">{r.rate_to_base}</div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="font-mono-num font-extrabold text-[16px] text-[var(--brand)]">{r.rate_to_base}</div>
+                  {isOwner && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExCurr(r.currency);
+                          setExRate(Number(r.rate_to_base));
+                        }}
+                        className={`${btnSecondary} min-h-[40px] px-2.5 text-xs`}
+                      >
+                        تعديل
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`حذف سعر ${r.currency}`}
+                        onClick={() => setPendingDeleteExCurr(r.currency)}
+                        className={`${btnDanger} min-h-[40px] px-2.5`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
             ))}
-            {(ctx.ops?.exchangeRates || []).length === 0 && (
-              <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد أسعار صرف مضافة بعد.</div>
+            {filteredRates.length === 0 && (
+              <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">
+                {exq ? 'لا توجد عملات مطابقة لعبارة البحث.' : 'لا توجد أسعار صرف مضافة بعد.'}
+              </div>
             )}
           </div>
+
+          <ConfirmSheet
+            open={Boolean(pendingDeleteExCurr)}
+            title="تأكيد حذف سعر الصرف"
+            message={`هل أنت متأكد من حذف سعر صرف العملة (${pendingDeleteExCurr || ''})؟`}
+            confirmLabel={exDeleteBusy ? 'جارٍ الحذف...' : 'حذف'}
+            cancelLabel="تراجع"
+            tone="danger"
+            busy={exDeleteBusy}
+            onCancel={() => { if (!exDeleteBusy) setPendingDeleteExCurr(null); }}
+            onConfirm={async () => {
+              if (!pendingDeleteExCurr || exDeleteBusy) return;
+              setExDeleteBusy(true);
+              try {
+                await apiFetch(`/api/settings/exchange-rates/${pendingDeleteExCurr}`, { method: 'DELETE' });
+                setPendingDeleteExCurr(null);
+                await ctx.refreshAll();
+                ctx.notify('تم حذف سعر الصرف بنجاح', 'ok');
+              } catch (err) {
+                ctx.notify(err instanceof Error ? err.message : 'تعذر حذف سعر الصرف', 'err');
+              } finally {
+                setExDeleteBusy(false);
+              }
+            }}
+          />
         </div>
       );
     }
 
     if (sc === 'ORV-114') {
-      const canEditDocNum = ctx.can('ORV-114', 'edit');
+      const isOwner = ctx.user.roleKey === 'owner';
+      const canEditDocNum = isOwner && ctx.can('ORV-114', 'edit');
+      const pq = prefixSearch.trim().toLowerCase();
+      const filteredDocPrefixes = DOC_PREFIX_CONFIG.filter((cfg) => {
+        if (!pq) return true;
+        const currVal = sDocPrefixes[cfg.kind] ?? cfg.defaultPrefix;
+        return `${cfg.labelAr} ${cfg.kind} ${cfg.defaultPrefix} ${currVal}`.toLowerCase().includes(pq);
+      });
       return (
         <div className="space-y-3" data-testid="doc-numbering-view">
           <ScreenHeader
             code="ORV-114"
             lang={ctx.lang}
             actions={
-              <button type="button" onClick={() => setSDocPrefixes({})} disabled={!canEditDocNum} className={`${btnSecondary} min-h-[42px] px-3 text-xs`}>
-                استعادة الافتراضي
-              </button>
+              canEditDocNum ? (
+                <button type="button" onClick={() => setSDocPrefixes({})} className={`${btnSecondary} min-h-[42px] px-3 text-xs`}>
+                  استعادة الافتراضي
+                </button>
+              ) : undefined
             }
           />
+          {!isOwner && (
+            <div className={`${cardCls} px-3.5 py-2.5 text-xs font-medium text-[var(--warn)]`}>
+              تعديل بادئات ترقيم المستندات متاح لمالك المنشأة فقط. العرض الحالي للقراءة فقط.
+            </div>
+          )}
           <div className={`${cardCls} p-3.5 space-y-3`}>
             <div>
               <h2 className="font-bold text-sm text-[var(--text)]">بادئات ترقيم المستندات والسجلات</h2>
@@ -4253,38 +6157,64 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 اضبط بادئة الترقيم التسلسلي لكل مستند داخل المنشأة (أحرف إنجليزية أو أرقام حتى 8 خانات).
               </p>
             </div>
+            <div className="relative">
+              <Search className="w-4 h-4 text-[var(--text-muted)] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                className={`${inputCls} pr-9 pl-9`}
+                value={prefixSearch}
+                onChange={(e) => setPrefixSearch(e.target.value)}
+                placeholder="بحث باسم المستند أو البادئة..."
+              />
+              {prefixSearch && (
+                <button
+                  type="button"
+                  aria-label="مسح البحث"
+                  onClick={() => setPrefixSearch('')}
+                  className="absolute left-2 top-1/2 -translate-y-1/2 p-1.5 rounded-[var(--r-xs)] text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
             <div className="space-y-2">
-              {DOC_PREFIX_CONFIG.map((cfg) => {
-                const prefixVal = sDocPrefixes[cfg.kind] ?? cfg.defaultPrefix;
-                return (
-                  <div key={cfg.kind} className="flex items-center justify-between gap-2 p-2.5 rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/40">
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[var(--text)]">{cfg.labelAr}</div>
-                      <div className="text-[11px] font-mono-num text-[var(--text-muted)]" dir="ltr">
-                        مثال: {prefixVal || cfg.defaultPrefix}-0001
+              {filteredDocPrefixes.length === 0 ? (
+                <div className="py-5 text-center text-xs text-[var(--text-muted)]">لا توجد بادئات مطابقة لعبارة البحث.</div>
+              ) : (
+                filteredDocPrefixes.map((cfg) => {
+                  const prefixVal = sDocPrefixes[cfg.kind] ?? cfg.defaultPrefix;
+                  return (
+                    <div key={cfg.kind} className="flex items-center justify-between gap-2 p-2.5 rounded-[var(--r-tile)] border border-[var(--border)] bg-[var(--surface-2)]/40">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[var(--text)]">{cfg.labelAr}</div>
+                        <div className="text-[11px] font-mono-num text-[var(--text-muted)]" dir="ltr">
+                          مثال: {prefixVal || cfg.defaultPrefix}-0001
+                        </div>
                       </div>
+                      <input
+                        className={`${inputCls} w-24 text-center tabular-nums uppercase py-1.5 min-h-[44px]`}
+                        maxLength={8}
+                        dir="ltr"
+                        disabled={!canEditDocNum}
+                        value={prefixVal}
+                        onChange={(e) =>
+                          setSDocPrefixes((prev) => ({
+                            ...prev,
+                            [cfg.kind]: e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 8),
+                          }))
+                        }
+                      />
                     </div>
-                    <input
-                      className={`${inputCls} w-24 text-center tabular-nums uppercase py-1.5 min-h-[44px]`}
-                      maxLength={8}
-                      dir="ltr"
-                      disabled={!canEditDocNum}
-                      value={prefixVal}
-                      onChange={(e) =>
-                        setSDocPrefixes((prev) => ({
-                          ...prev,
-                          [cfg.kind]: e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 8),
-                        }))
-                      }
-                    />
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
             {canEditDocNum && (
               <button
                 type="button"
+                disabled={docNumSaving}
                 onClick={async () => {
+                  if (docNumSaving) return;
+                  setDocNumSaving(true);
                   try {
                     await apiFetch('/api/settings', {
                       method: 'PUT',
@@ -4294,11 +6224,13 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     ctx.notify('تم حفظ إعدادات ترقيم المستندات بنجاح', 'ok');
                   } catch (err) {
                     ctx.notify(err instanceof Error ? err.message : 'تعذر حفظ إعدادات الترقيم', 'err');
+                  } finally {
+                    setDocNumSaving(false);
                   }
                 }}
-                className={`${btnPrimary} w-full`}
+                className={`${btnPrimary} w-full disabled:opacity-50`}
               >
-                حفظ ترقيم المستندات
+                {docNumSaving ? 'جارٍ الحفظ...' : 'حفظ ترقيم المستندات'}
               </button>
             )}
           </div>
@@ -4307,19 +6239,26 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     }
 
     if (sc === 'ORV-115') {
+      const isOwner = ctx.user.roleKey === 'owner';
+      const canEditPrintTpl = isOwner && ctx.can('ORV-115', 'edit');
       const paperOptions: Array<{ id: '58' | '80' | 'a4'; title: string; badge: string; desc: string }> = [
         { id: '58', title: 'حراري 58mm', badge: '58 مم', desc: 'طابعات البلوتوث الجيبية المدمجة للمندوبين والفواتير المتنقلة' },
         { id: '80', title: 'حراري 80mm', badge: '80 مم', desc: 'طابعات الإيصالات الحرارية القياسية في نقاط البيع' },
         { id: 'a4', title: 'ورق A4', badge: 'A4', desc: 'الفواتير الرسمية وعروض الأسعار وكشوف الحساب الكاملة' },
       ];
       return (
-        <div className="space-y-3">
+        <div className="space-y-3" data-testid="print-templates-view">
           <ScreenHeader
             code="ORV-115"
             lang={ctx.lang}
             title="قوالب الطباعة وحجم الورق"
             subtitle="اختيار المقاس الافتراضي للفواتير الحرارية (58mm / 80mm) أو ورق A4 وتذييل الطباعة"
           />
+          {!isOwner && (
+            <div className={`${cardCls} px-3.5 py-2.5 text-xs font-medium text-[var(--warn)]`}>
+              تعديل قوالب الطباعة وتذييل الفواتير متاح لمالك المنشأة فقط. العرض الحالي للقراءة فقط.
+            </div>
+          )}
           <div className="space-y-3">
             <div className={`${cardCls} p-3.5 space-y-3`}>
               <div className="flex items-center gap-2 font-bold text-sm text-[var(--text)]">
@@ -4333,9 +6272,10 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     <button
                       key={opt.id}
                       type="button"
+                      disabled={!canEditPrintTpl}
                       data-testid={`paper-option-${opt.id}`}
                       onClick={() => setSPaper(opt.id)}
-                      className={`w-full p-3 rounded-[var(--r-tile)] border text-start cursor-pointer transition-all space-y-1 ${
+                      className={`w-full p-3 rounded-[var(--r-tile)] border text-start cursor-pointer transition-all space-y-1 disabled:opacity-70 ${
                         active
                           ? 'border-[var(--brand)] bg-[var(--brand-soft)] shadow-[var(--shadow-sm)]'
                           : 'border-[var(--border)] bg-[var(--surface-2)] active:border-[var(--brand)]/50'
@@ -4360,70 +6300,77 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
               <div className="grid grid-cols-1 gap-2.5 pt-2 border-t border-[var(--border)]">
                 <div>
                   <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">الرقم الضريبي الظاهر في الفاتورة</label>
-                  <input className={`${inputCls} font-mono-num`} value={sTaxNo} onChange={(e) => setSTaxNo(e.target.value)} />
+                  <input className={`${inputCls} font-mono-num`} disabled={!canEditPrintTpl} value={sTaxNo} onChange={(e) => setSTaxNo(e.target.value)} />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">تذييل الفاتورة ورسالة الشكر</label>
-                  <input className={inputCls} value={sFooter} onChange={(e) => setSFooter(e.target.value)} placeholder="شكراً لتعاملكم معنا" />
+                  <input className={inputCls} disabled={!canEditPrintTpl} value={sFooter} onChange={(e) => setSFooter(e.target.value)} placeholder="شكراً لتعاملكم معنا" />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">تذييل سندات القبض والصرف وكشوف الحساب</label>
-                  <input className={inputCls} value={sVoucherFooter} onChange={(e) => setSVoucherFooter(e.target.value)} placeholder="يعتمد هذا السند كإثبات استلام رسمي" />
+                  <input className={inputCls} disabled={!canEditPrintTpl} value={sVoucherFooter} onChange={(e) => setSVoucherFooter(e.target.value)} placeholder="يعتمد هذا السند كإثبات استلام رسمي" />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">ملاحظات وشروط أسفل الفاتورة</label>
-                  <input className={inputCls} value={sPrintNotes} onChange={(e) => setSPrintNotes(e.target.value)} placeholder="البضاعة المباعة ترد وتستبدل خلال 7 أيام..." />
+                  <input className={inputCls} disabled={!canEditPrintTpl} value={sPrintNotes} onChange={(e) => setSPrintNotes(e.target.value)} placeholder="البضاعة المباعة ترد وتستبدل خلال 7 أيام..." />
                 </div>
                 <div className="grid grid-cols-1 gap-2 pt-1 text-xs">
                   <div className="flex items-center justify-between gap-2 p-2 rounded-[var(--r-sm)] bg-[var(--surface-2)]/40 border border-[var(--bd)] text-[var(--text)]">
                     <span>إظهار الرقم الضريبي</span>
-                    <ToggleSwitch checked={sPrintShowTaxNo} onChange={setSPrintShowTaxNo} ariaLabel="إظهار الرقم الضريبي" />
+                    <ToggleSwitch disabled={!canEditPrintTpl} checked={sPrintShowTaxNo} onChange={setSPrintShowTaxNo} ariaLabel="إظهار الرقم الضريبي" />
                   </div>
                   <div className="flex items-center justify-between gap-2 p-2 rounded-[var(--r-sm)] bg-[var(--surface-2)]/40 border border-[var(--bd)] text-[var(--text)]">
                     <span>إظهار عمود الخصم</span>
-                    <ToggleSwitch checked={sPrintShowDiscount} onChange={setSPrintShowDiscount} ariaLabel="إظهار عمود الخصم" />
+                    <ToggleSwitch disabled={!canEditPrintTpl} checked={sPrintShowDiscount} onChange={setSPrintShowDiscount} ariaLabel="إظهار عمود الخصم" />
                   </div>
                   <div className="flex items-center justify-between gap-2 p-2 rounded-[var(--r-sm)] bg-[var(--surface-2)]/40 border border-[var(--bd)] text-[var(--text)]">
                     <span>إظهار الباركود</span>
-                    <ToggleSwitch checked={sPrintShowBarcode} onChange={setSPrintShowBarcode} ariaLabel="إظهار الباركود" />
+                    <ToggleSwitch disabled={!canEditPrintTpl} checked={sPrintShowBarcode} onChange={setSPrintShowBarcode} ariaLabel="إظهار الباركود" />
                   </div>
                   <div className="flex items-center justify-between gap-2 p-2 rounded-[var(--r-sm)] bg-[var(--surface-2)]/40 border border-[var(--bd)] text-[var(--text)]">
                     <span>إظهار رمز QR</span>
-                    <ToggleSwitch checked={sPrintShowQr} onChange={setSPrintShowQr} ariaLabel="إظهار رمز QR" />
+                    <ToggleSwitch disabled={!canEditPrintTpl} checked={sPrintShowQr} onChange={setSPrintShowQr} ariaLabel="إظهار رمز QR" />
                   </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <button
-                  type="button"
-                  data-testid="save-print-template-btn"
-                  onClick={async () => {
-                    try {
-                      await apiFetch('/api/settings', {
-                        method: 'PUT',
-                        body: JSON.stringify({
-                          paper: sPaper,
-                          footer: sFooter,
-                          voucherFooter: sVoucherFooter,
-                          printNotes: sPrintNotes,
-                          printShowTaxNo: sPrintShowTaxNo,
-                          printShowDiscount: sPrintShowDiscount,
-                          printShowBarcode: sPrintShowBarcode,
-                          printShowQr: sPrintShowQr,
-                          taxNo: sTaxNo,
-                        }),
-                      });
-                      await ctx.refreshAll();
-                      ctx.notify(`تم حفظ قالب الطباعة (${sPaper === 'a4' ? 'A4' : `${sPaper}mm`}) بنجاح`, 'ok');
-                    } catch (err) {
-                      ctx.notify(err instanceof Error ? err.message : 'تعذر حفظ القالب', 'err');
-                    }
-                  }}
-                  className={`${btnPrimary} w-full text-xs`}
-                >
-                  حفظ القالب
-                </button>
+              <div className={`grid ${canEditPrintTpl ? 'grid-cols-2' : 'grid-cols-1'} gap-2 pt-1`}>
+                {canEditPrintTpl && (
+                  <button
+                    type="button"
+                    disabled={printTemplateSaving}
+                    data-testid="save-print-template-btn"
+                    onClick={async () => {
+                      if (printTemplateSaving) return;
+                      setPrintTemplateSaving(true);
+                      try {
+                        await apiFetch('/api/settings', {
+                          method: 'PUT',
+                          body: JSON.stringify({
+                            paper: sPaper,
+                            footer: sFooter.trim(),
+                            voucherFooter: sVoucherFooter.trim(),
+                            printNotes: sPrintNotes.trim(),
+                            printShowTaxNo: sPrintShowTaxNo,
+                            printShowDiscount: sPrintShowDiscount,
+                            printShowBarcode: sPrintShowBarcode,
+                            printShowQr: sPrintShowQr,
+                            taxNo: sTaxNo.trim(),
+                          }),
+                        });
+                        await ctx.refreshAll();
+                        ctx.notify(`تم حفظ قالب الطباعة (${sPaper === 'a4' ? 'A4' : `${sPaper}mm`}) بنجاح`, 'ok');
+                      } catch (err) {
+                        ctx.notify(err instanceof Error ? err.message : 'تعذر حفظ القالب', 'err');
+                      } finally {
+                        setPrintTemplateSaving(false);
+                      }
+                    }}
+                    className={`${btnPrimary} w-full text-xs disabled:opacity-50`}
+                  >
+                    {printTemplateSaving ? 'جارٍ الحفظ...' : 'حفظ القالب'}
+                  </button>
+                )}
                 <PrintButton label="اختبار الطباعة" />
               </div>
             </div>
@@ -4438,7 +6385,14 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 }`}
               >
                 <div className="flex items-center gap-2 pb-2.5 border-b border-[var(--border)]">
-                  <OrvexLogo size={sPaper === '58' ? 24 : 30} logoDataUrl={sLogoDataUrl} />
+                  {Boolean(sLogoDataUrl && sLogoDataUrl.startsWith('data:image/')) && (
+                    <img
+                      src={sLogoDataUrl}
+                      alt="شعار المنشأة"
+                      style={{ width: sPaper === '58' ? 24 : 30, height: sPaper === '58' ? 24 : 30 }}
+                      className="rounded-[var(--r-tile)] object-cover border border-[var(--bd)] bg-[var(--card)] shrink-0 shadow-[var(--shadow-sm)]"
+                    />
+                  )}
                   <div className="min-w-0">
                     <div className="font-bold text-[var(--text)]">{sCommercialName || sName || ctx.settings.name}</div>
                     {sPrintShowTaxNo && (
@@ -4492,9 +6446,15 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             setPlatformBusyId(null);
           }
         };
+        const ptq = platformSearch.trim().toLowerCase();
+        const filteredTenants = platformTenants.filter((t) => {
+          if (platformStatusFilter !== 'all' && t.subscription.status !== platformStatusFilter) return false;
+          if (!ptq) return true;
+          return `${t.name} ${t.id} ${t.kind} ${t.currency || ''}`.toLowerCase().includes(ptq);
+        });
 
         return (
-          <div className="space-y-3">
+          <div className="space-y-3" data-testid="platform-subscriptions-view">
             <ScreenHeader
               code="ORV-116"
               lang={ctx.lang}
@@ -4507,8 +6467,51 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 </button>
               }
             />
+            <div className={`${cardCls} p-2.5 space-y-2`}>
+              <div className="relative">
+                <Search className="w-4 h-4 text-[var(--text-muted)] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  className={`${inputCls} pr-9 pl-9`}
+                  value={platformSearch}
+                  onChange={(e) => setPlatformSearch(e.target.value)}
+                  placeholder="بحث باسم المنشأة أو المعرف..."
+                />
+                {platformSearch && (
+                  <button
+                    type="button"
+                    aria-label="مسح البحث"
+                    onClick={() => setPlatformSearch('')}
+                    className="absolute left-2 top-1/2 -translate-y-1/2 p-1.5 rounded-[var(--r-xs)] text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {(
+                  [
+                    { id: 'all', label: `الكل (${platformTenants.length})` },
+                    { id: 'active', label: `مفعّل (${platformTenants.filter((t) => t.subscription.status === 'active').length})` },
+                    { id: 'expired', label: `موقوف (${platformTenants.filter((t) => t.subscription.status === 'expired').length})` },
+                  ] as const
+                ).map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setPlatformStatusFilter(chip.id)}
+                    className={`min-h-[36px] px-3 rounded-[var(--r-xs)] text-xs font-bold border transition-all ${
+                      platformStatusFilter === chip.id
+                        ? 'bg-[var(--primary-solid)] text-[var(--on-primary)] border-[var(--primary-solid)]'
+                        : 'bg-[var(--surface-2)] text-[var(--text-muted)] border-[var(--border)]'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className={listGroupCls}>
-              {platformTenants.map((t) => {
+              {filteredTenants.map((t) => {
                 const busy = platformBusyId === t.id;
                 const isPlatformSelf = t.id === ctx.user.tenantId;
                 return (
@@ -4516,7 +6519,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="font-extrabold text-[15px] text-[var(--text)]">{t.name}</div>
-                        <div className="font-mono-num text-[12.5px] font-medium text-[var(--text-muted)]">{t.id} · {t.kind} · {t.currency}</div>
+                        <div className="font-mono-num text-[12.5px] font-medium text-[var(--text-muted)]">{t.id} · {t.kind} · {t.currency || 'SAR'}</div>
                       </div>
                       <span className={`px-2.5 py-0.5 rounded-[var(--r-tile)] text-[12.5px] font-bold shrink-0 ${t.subscription.status === 'active' ? 'bg-[var(--income-soft)] text-[var(--income)]' : 'bg-[var(--expense-soft)] text-[var(--expense)]'}`}>
                         {t.subscription.status === 'active' ? 'مفعّل' : 'موقوف'}
@@ -4544,7 +6547,11 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                           type="button"
                           disabled={busy}
                           data-testid={`toggle-tenant-${t.id}`}
-                          onClick={() => updateSub(t.id, { status: t.subscription.status === 'active' ? 'expired' : 'active' })}
+                          onClick={() =>
+                            t.subscription.status === 'active'
+                              ? setPendingToggleTenant({ id: t.id, name: t.name, nextStatus: 'expired' })
+                              : void updateSub(t.id, { status: 'active' })
+                          }
                           className={`${t.subscription.status === 'active' ? btnDanger : btnEmerald} min-h-[44px] px-3.5 text-[13px] shrink-0`}
                         >
                           {t.subscription.status === 'active' ? 'إيقاف' : 'تفعيل'}
@@ -4554,10 +6561,27 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                   </div>
                 );
               })}
-              {platformTenants.length === 0 && (
-                <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد منشآت مسجلة حالياً.</div>
+              {filteredTenants.length === 0 && (
+                <div className="p-6 text-center text-[13.5px] font-medium text-[var(--text-muted)]">
+                  {ptq || platformStatusFilter !== 'all' ? 'لا توجد منشآت مطابقة للتصفية.' : 'لا توجد منشآت مسجلة حالياً.'}
+                </div>
               )}
             </div>
+            <ConfirmSheet
+              open={Boolean(pendingToggleTenant)}
+              title="تأكيد إيقاف المنشأة"
+              message={`هل أنت متأكد من إيقاف اشتراك المنشأة (${pendingToggleTenant?.name || ''})؟ سيتم منع العمليات الجديدة حتى إعادة التفعيل.`}
+              confirmLabel="إيقاف الاشتراك"
+              cancelLabel="تراجع"
+              tone="danger"
+              busy={Boolean(platformBusyId)}
+              onCancel={() => { if (!platformBusyId) setPendingToggleTenant(null); }}
+              onConfirm={async () => {
+                if (!pendingToggleTenant) return;
+                await updateSub(pendingToggleTenant.id, { status: pendingToggleTenant.nextStatus });
+                setPendingToggleTenant(null);
+              }}
+            />
           </div>
         );
       }
@@ -4566,14 +6590,14 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
       const postedCount = ctx.dashboard?.postedCount || 0;
       const limitLabel = sub.plan === 'trial' ? `${postedCount} / ${sub.limit}` : `${postedCount} (مفتوح)`;
       return (
-        <div className="space-y-3">
+        <div className="space-y-3" data-testid="subscription-view">
           <ScreenHeader code="ORV-116" lang={ctx.lang} />
           <div className={`${cardCls} p-4 space-y-3`}>
             <div className="flex items-center justify-between gap-2">
               <div className="font-bold text-base text-[var(--text)]">
                 الخطة الحالية:{' '}
                 {sub.plan === 'trial'
-                  ? 'التجربة المجانية (40 عملية)'
+                  ? `التجربة المجانية (${sub.limit} عملية)`
                   : sub.plan === 'monthly'
                     ? 'الباقة الشهرية المفتوحة'
                     : 'الباقة السنوية المفتوحة'}
@@ -4600,12 +6624,23 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     }
 
     if (sc === 'ORV-117' || sc === 'ORV-118') {
+      const isOwner = ctx.user.roleKey === 'owner';
+      const sq = snapSearch.trim().toLowerCase();
+      const filteredSnapshots = snapshots.filter((snap) => {
+        if (!sq) return true;
+        return `${snap.label} ${snap.versionTag} ${snap.notes || ''} ${snap.createdBy || ''}`.toLowerCase().includes(sq);
+      });
       return (
-        <div className="space-y-3">
+        <div className="space-y-3" data-testid="backup-import-view">
           <ScreenHeader code={sc} lang={ctx.lang} />
+          {!isOwner && ctx.user.roleKey !== 'platform' && (
+            <div className={`${cardCls} px-3.5 py-2.5 text-xs font-medium text-[var(--warn)]`}>
+              النسخ الاحتياطي والاستعادة والاستيراد الجماعي متاحة لمالك المنشأة فقط.
+            </div>
+          )}
 
           {/* Stable Version Snapshots Archive & Atomic Restore */}
-          {ctx.user.roleKey !== 'platform' && (
+          {ctx.user.roleKey !== 'platform' && isOwner && (
             <div className={`${cardCls} p-3.5 space-y-3`}>
               <div>
                 <h2 className="font-bold text-sm flex items-center gap-2 text-[var(--text)]">
@@ -4643,6 +6678,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     data-testid="create-snapshot-btn"
                     disabled={snapBusy}
                     onClick={async () => {
+                      if (snapBusy) return;
                       if (!snapLabel.trim()) {
                         ctx.notify('يرجى إدخال اسم النسخة المستقرة', 'warn');
                         return;
@@ -4662,16 +6698,38 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                         setSnapBusy(false);
                       }
                     }}
-                    className={`${btnPrimary} w-full`}
+                    className={`${btnPrimary} w-full disabled:opacity-50`}
                   >
                     <Plus className="w-4 h-4" />
-                    <span>أرشفة لقطة مستقرة</span>
+                    <span>{snapBusy ? 'جارٍ الأرشفة...' : 'أرشفة لقطة مستقرة'}</span>
                   </button>
                 </div>
               )}
 
+              {snapshots.length > 0 && (
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[var(--text-muted)] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    className={`${inputCls} pr-9 pl-9`}
+                    value={snapSearch}
+                    onChange={(e) => setSnapSearch(e.target.value)}
+                    placeholder="بحث باسم اللقطة أو الملاحظات..."
+                  />
+                  {snapSearch && (
+                    <button
+                      type="button"
+                      aria-label="مسح البحث"
+                      onClick={() => setSnapSearch('')}
+                      className="absolute left-2 top-1/2 -translate-y-1/2 p-1.5 rounded-[var(--r-xs)] text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div className="divide-y divide-[var(--border)] border border-[var(--border)] rounded-[var(--r-tile)]">
-                {snapshots.map((snap) => (
+                {filteredSnapshots.map((snap) => (
                   <div key={snap.id} data-testid={`snapshot-row-${snap.id}`} className="p-3 space-y-2.5">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -4705,7 +6763,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                               ctx.notify(err instanceof Error ? err.message : 'تعذر تنزيل اللقطة', 'err');
                             }
                           }}
-                          className={`${btnSecondary} min-h-[48px] px-2.5 text-xs`}
+                          className={`${btnSecondary} min-h-[44px] px-2.5 text-xs`}
                         >
                           <Download className="w-3.5 h-3.5" />
                           <span>تنزيل</span>
@@ -4717,7 +6775,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                           data-testid={`restore-snapshot-btn-${snap.id}`}
                           disabled={snapBusy}
                           onClick={() => setPendingSnapshotAction({ mode: 'restore', snap })}
-                          className={`${btnEmerald} min-h-[48px] px-2.5 text-xs flex-1`}
+                          className={`${btnEmerald} min-h-[44px] px-2.5 text-xs flex-1`}
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
                           <span>استعادة</span>
@@ -4728,7 +6786,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                           type="button"
                           disabled={snapBusy}
                           onClick={() => setPendingSnapshotAction({ mode: 'delete', snap })}
-                          className={`${btnDanger} min-h-[48px] px-2.5`}
+                          className={`${btnDanger} min-h-[44px] px-2.5`}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -4736,9 +6794,9 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     </div>
                   </div>
                 ))}
-                {snapshots.length === 0 && (
+                {filteredSnapshots.length === 0 && (
                   <div className="p-6 text-center text-xs text-[var(--text-muted)]">
-                    لا توجد لقطات مؤرشفة بعد. أنشئ أول نسخة مستقرة لحماية بياناتك قبل التحديثات.
+                    {sq ? 'لا توجد لقطات مطابقة لعبارة البحث.' : 'لا توجد لقطات مؤرشفة بعد. أنشئ أول نسخة مستقرة لحماية بياناتك قبل التحديثات.'}
                   </div>
                 )}
               </div>
@@ -4756,9 +6814,9 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             confirmLabel={pendingSnapshotAction?.mode === 'restore' ? 'استعادة الآن' : 'حذف اللقطة'}
             tone={pendingSnapshotAction?.mode === 'restore' ? 'warning' : 'danger'}
             busy={snapBusy}
-            onCancel={() => setPendingSnapshotAction(null)}
+            onCancel={() => { if (!snapBusy) setPendingSnapshotAction(null); }}
             onConfirm={async () => {
-              if (!pendingSnapshotAction) return;
+              if (!pendingSnapshotAction || snapBusy) return;
               const { mode, snap } = pendingSnapshotAction;
               setSnapBusy(true);
               try {
@@ -4782,56 +6840,81 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
 
           <EncryptedBackupPanel ctx={ctx} onRestored={() => void loadSnapshots()} />
 
-          <div className={`${cardCls} p-3.5 space-y-3`}>
-            <div className="space-y-2.5">
-              <div className="font-bold text-sm text-[var(--text)]">استيراد جماعي سريع (CSV: الاسم,السعر,التكلفة)</div>
-              <select className={inputCls} value={csvImportEntity} onChange={(e) => setCsvImportEntity(e.target.value as 'items' | 'customers')}>
-                <option value="items">أصناف</option>
-                <option value="customers">عملاء</option>
-              </select>
-              <textarea rows={4} className={`${inputCls} font-mono-num text-xs`} value={csvText} onChange={(e) => setCsvText(e.target.value)} />
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
+          {isOwner && (
+            <div className={`${cardCls} p-3.5 space-y-3`}>
+              <div className="space-y-2.5">
+                <div className="font-bold text-sm text-[var(--text)]">
+                  {csvImportEntity === 'items'
+                    ? 'استيراد جماعي سريع (CSV: الاسم,السعر,التكلفة)'
+                    : 'استيراد جماعي سريع (CSV: الاسم,الهاتف,المدينة)'}
+                </div>
+                <select className={inputCls} value={csvImportEntity} onChange={(e) => setCsvImportEntity(e.target.value as 'items' | 'customers')}>
+                  <option value="items">أصناف</option>
+                  <option value="customers">عملاء</option>
+                </select>
+                <textarea rows={4} className={`${inputCls} font-mono-num text-xs`} value={csvText} onChange={(e) => setCsvText(e.target.value)} />
+                <button
+                  type="button"
+                  disabled={csvImportBusy}
+                  onClick={async () => {
+                    if (csvImportBusy) return;
                     const rows = csvText
                       .split('\n')
                       .map((l) => l.split(',').map((s) => s.trim()))
                       .filter((a) => a[0])
                       .map((a) => (csvImportEntity === 'items' ? { name: a[0], price: Number(a[1] || 0), cost: Number(a[2] || 0) } : { name: a[0], phone: a[1] || '', city: a[2] || '' }));
-                    const res = await apiFetch<{ imported: number }>('/api/import/bulk', { method: 'POST', body: JSON.stringify({ entity: csvImportEntity, rows }) });
-                    await ctx.refreshAll();
-                    ctx.notify(`تم استيراد ${res.imported} سجل بنجاح`, 'ok');
-                  } catch (err) {
-                    ctx.notify(err instanceof Error ? err.message : 'تعذر الاستيراد الجماعي', 'err');
-                  }
-                }}
-                className={`${btnEmerald} w-full`}
-              >
-                تنفيذ الاستيراد الجماعي
-              </button>
+                    if (rows.length === 0) {
+                      ctx.notify('يرجى إدخال سطر واحد على الأقل للاستيراد.', 'warn');
+                      return;
+                    }
+                    setCsvImportBusy(true);
+                    try {
+                      const res = await apiFetch<{ imported: number; skippedDuplicates?: number }>('/api/import/bulk', {
+                        method: 'POST',
+                        body: JSON.stringify({ entity: csvImportEntity, rows }),
+                      });
+                      await ctx.refreshAll();
+                      const skipNote = res.skippedDuplicates ? ` (تم تخطي ${res.skippedDuplicates} مكرر)` : '';
+                      ctx.notify(`تم استيراد ${res.imported} سجل بنجاح${skipNote}`, 'ok');
+                    } catch (err) {
+                      ctx.notify(err instanceof Error ? err.message : 'تعذر الاستيراد الجماعي', 'err');
+                    } finally {
+                      setCsvImportBusy(false);
+                    }
+                  }}
+                  className={`${btnEmerald} w-full disabled:opacity-50`}
+                >
+                  {csvImportBusy ? 'جارٍ الاستيراد...' : 'تنفيذ الاستيراد الجماعي'}
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       );
     }
 
     if (sc === 'ORV-119') {
+      const oq = outboxSearch.trim().toLowerCase();
+      const matchOutbox = (o: OutboxItem) =>
+        !oq || `${o.label || ''} ${o.endpoint || ''} ${o.lastError || ''}`.toLowerCase().includes(oq);
       const allPendingChronological = [...ctx.outbox.filter((o) => o.status === 'pending')].sort((a, b) =>
         String(a.createdAt || '').localeCompare(String(b.createdAt || '')),
       );
-      const needsReviewItems = allPendingChronological.filter((o) => !o.userId || !o.tenantId);
-      const pendingItems = allPendingChronological.filter((o) => Boolean(o.userId) && Boolean(o.tenantId));
-      const conflictItems = ctx.outbox.filter((o) => o.status === 'conflict');
+      const needsReviewItems = allPendingChronological.filter((o) => (!o.userId || !o.tenantId) && matchOutbox(o));
+      const pendingItems = allPendingChronological.filter((o) => Boolean(o.userId) && Boolean(o.tenantId) && matchOutbox(o));
+      const conflictItems = ctx.outbox.filter((o) => o.status === 'conflict' && matchOutbox(o));
+      const totalReview = allPendingChronological.filter((o) => !o.userId || !o.tenantId).length;
+      const totalPending = allPendingChronological.filter((o) => Boolean(o.userId) && Boolean(o.tenantId)).length;
+      const totalConflict = ctx.outbox.filter((o) => o.status === 'conflict').length;
       const blockedRefs = new Set<string>();
-      for (const c of conflictItems) {
+      for (const c of ctx.outbox.filter((o) => o.status === 'conflict')) {
         extractOutboxCreatedRefs(c).forEach((r) => blockedRefs.add(r));
       }
-      for (const r of needsReviewItems) {
+      for (const r of allPendingChronological.filter((o) => !o.userId || !o.tenantId)) {
         extractOutboxCreatedRefs(r).forEach((ref) => blockedRefs.add(ref));
       }
       const blockedPendingIds = new Set<string>();
-      for (const p of pendingItems) {
+      for (const p of allPendingChronological.filter((o) => Boolean(o.userId) && Boolean(o.tenantId))) {
         if (extractOutboxDepRefs(p).some((d) => blockedRefs.has(d))) {
           blockedPendingIds.add(p.id);
           extractOutboxCreatedRefs(p).forEach((r) => blockedRefs.add(r));
@@ -4839,24 +6922,29 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
       }
 
       return (
-        <div className="space-y-3">
+        <div className="space-y-3" data-testid="sync-queue-view">
           <ScreenHeader
             code="ORV-119"
             lang={ctx.lang}
             actions={
               <button
                 type="button"
+                disabled={syncingNow}
                 onClick={async () => {
+                  if (syncingNow) return;
+                  setSyncingNow(true);
                   try {
                     await ctx.runSync();
                   } catch (err) {
                     ctx.notify(err instanceof Error ? err.message : 'تعذر المزامنة', 'err');
+                  } finally {
+                    setSyncingNow(false);
                   }
                 }}
-                className={btnPrimary}
+                className={`${btnPrimary} disabled:opacity-50`}
               >
-                <RefreshCw className="w-4 h-4" />
-                <span>مزامنة الآن</span>
+                <RefreshCw className={`w-4 h-4 ${syncingNow ? 'animate-spin' : ''}`} />
+                <span>{syncingNow ? 'جارٍ المزامنة...' : 'مزامنة الآن'}</span>
               </button>
             }
           />
@@ -4866,19 +6954,41 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 الاتصال: <strong className={ctx.online ? 'text-[var(--income)]' : 'text-[var(--warning)]'}>{ctx.online ? 'متصل بالخادم' : 'دون اتصال'}</strong>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {needsReviewItems.length > 0 && (
-                  <span className="px-2 py-0.5 rounded-full bg-[var(--warning-soft)] text-[var(--wa)] font-bold font-mono-num">
-                    للمراجعة: {needsReviewItems.length}
+                {totalReview > 0 && (
+                  <span className="px-2 py-0.5 rounded-[var(--r-xs)] bg-[var(--warning-soft)] text-[var(--wa)] font-bold font-mono-num">
+                    للمراجعة: {totalReview}
                   </span>
                 )}
-                <span className="px-2 py-0.5 rounded-full bg-[var(--warning-soft)] text-[var(--wa)] font-bold font-mono-num">
-                  معلقة: {pendingItems.length}
+                <span className="px-2 py-0.5 rounded-[var(--r-xs)] bg-[var(--warning-soft)] text-[var(--wa)] font-bold font-mono-num">
+                  معلقة: {totalPending}
                 </span>
-                <span className="px-2 py-0.5 rounded-full bg-[var(--error-soft)] text-[var(--expense)] font-bold font-mono-num">
-                  متعارضة: {conflictItems.length}
+                <span className="px-2 py-0.5 rounded-[var(--r-xs)] bg-[var(--error-soft)] text-[var(--expense)] font-bold font-mono-num">
+                  متعارضة: {totalConflict}
                 </span>
               </div>
             </div>
+
+            {ctx.outbox.length > 0 && (
+              <div className="relative">
+                <Search className="w-4 h-4 text-[var(--text-muted)] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  className={`${inputCls} pr-9 pl-9`}
+                  value={outboxSearch}
+                  onChange={(e) => setOutboxSearch(e.target.value)}
+                  placeholder="بحث في العمليات المعلقة أو المتعارضة..."
+                />
+                {outboxSearch && (
+                  <button
+                    type="button"
+                    aria-label="مسح البحث"
+                    onClick={() => setOutboxSearch('')}
+                    className="absolute left-2 top-1/2 -translate-y-1/2 p-1.5 rounded-[var(--r-xs)] text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            )}
 
             {needsReviewItems.length > 0 && (() => {
               const isOwnerUser = ctx.user.roleKey === 'owner';
@@ -5009,15 +7119,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                       )}
                       <button
                         type="button"
-                        onClick={async () => {
-                          try {
-                            await removeOutboxItem(o.id);
-                            await ctx.refreshAll();
-                            ctx.notify('تم حذف العملية المتعارضة من الطابور', 'ok');
-                          } catch (err) {
-                            ctx.notify(err instanceof Error ? err.message : 'تعذر إزالة العملية', 'err');
-                          }
-                        }}
+                        onClick={() => setPendingDeleteOutbox(o)}
                         className={`${btnDanger} min-h-[44px] px-3 text-xs`}
                       >
                         إلغاء وحذف
@@ -5064,29 +7166,26 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                         {!isBlocked && (
                           <button
                             type="button"
+                            disabled={syncingNow}
                             onClick={async () => {
+                              if (syncingNow) return;
+                              setSyncingNow(true);
                               try {
                                 await ctx.runSync();
                               } catch (err) {
                                 ctx.notify(err instanceof Error ? err.message : 'تعذر إرسال العملية', 'err');
+                              } finally {
+                                setSyncingNow(false);
                               }
                             }}
-                            className={`${btnPrimary} min-h-[44px] px-3 text-xs`}
+                            className={`${btnPrimary} min-h-[44px] px-3 text-xs disabled:opacity-50`}
                           >
                             إرسال الآن
                           </button>
                         )}
                         <button
                           type="button"
-                          onClick={async () => {
-                            try {
-                              await removeOutboxItem(o.id);
-                              await ctx.refreshAll();
-                              ctx.notify('تمت إزالة العملية من الطابور', 'ok');
-                            } catch (err) {
-                              ctx.notify(err instanceof Error ? err.message : 'تعذر إزالة العملية', 'err');
-                            }
-                          }}
+                          onClick={() => setPendingDeleteOutbox(o)}
                           className={`${btnDanger} min-h-[44px] px-3 text-xs`}
                         >
                           حذف
@@ -5103,7 +7202,36 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 طابور المزامنة فارغ — جميع العمليات مرحّلة ومتزامنة بالكامل.
               </div>
             )}
+            {ctx.outbox.length > 0 && needsReviewItems.length === 0 && conflictItems.length === 0 && pendingItems.length === 0 && (
+              <div className="text-xs text-[var(--text-muted)] py-6 text-center">
+                لا توجد عمليات مطابقة لعبارة البحث.
+              </div>
+            )}
           </div>
+          <ConfirmSheet
+            open={Boolean(pendingDeleteOutbox)}
+            title="تأكيد إزالة العملية من الطابور"
+            message={`هل أنت متأكد من حذف العملية (${pendingDeleteOutbox?.label || ''}) من طابور المزامنة؟ لن تُرسل للخادم بعد الحذف.`}
+            confirmLabel={outboxDeleteBusy ? 'جارٍ الحذف...' : 'حذف من الطابور'}
+            cancelLabel="تراجع"
+            tone="danger"
+            busy={outboxDeleteBusy}
+            onCancel={() => { if (!outboxDeleteBusy) setPendingDeleteOutbox(null); }}
+            onConfirm={async () => {
+              if (!pendingDeleteOutbox || outboxDeleteBusy) return;
+              setOutboxDeleteBusy(true);
+              try {
+                await removeOutboxItem(pendingDeleteOutbox.id);
+                setPendingDeleteOutbox(null);
+                await ctx.refreshAll();
+                ctx.notify('تمت إزالة العملية من الطابور', 'ok');
+              } catch (err) {
+                ctx.notify(err instanceof Error ? err.message : 'تعذر إزالة العملية', 'err');
+              } finally {
+                setOutboxDeleteBusy(false);
+              }
+            }}
+          />
           <ConfirmSheet
             open={Boolean(legacyDeleteTarget)}
             title="تأكيد حذف عملية قديمة"
@@ -5142,8 +7270,11 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
     }
 
     if (sc === 'ORV-120') {
-      const canEditAppPrefs = ctx.can('ORV-110', 'edit') && ctx.user.roleKey !== 'platform';
+      const isOwner = ctx.user.roleKey === 'owner';
+      const canEditAppPrefs = isOwner && ctx.can('ORV-110', 'edit');
       const saveAppPin = async () => {
+        if (pinBusy) return;
+        setPinBusy(true);
         try {
           const saved = await saveLocalPin(ctx.user.id, appPinEnabled, appPinInput);
           setAppPinConfigured(Boolean(saved));
@@ -5151,11 +7282,13 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
           ctx.notify(appPinEnabled ? 'تم تشفير وحفظ رمز قفل الجهاز بنجاح' : 'تم إيقاف قفل التطبيق السريع', 'ok');
         } catch (err) {
           ctx.notify(err instanceof Error ? err.message : 'تعذر حفظ إعدادات القفل محلياً', 'err');
+        } finally {
+          setPinBusy(false);
         }
       };
 
       return (
-        <div className="space-y-3">
+        <div className="space-y-3" data-testid="account-prefs-view">
           <ScreenHeader code="ORV-120" lang={ctx.lang} />
 
           <div className={`${cardCls} p-4 space-y-4`}>
@@ -5199,7 +7332,10 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             {ctx.user.roleKey !== 'platform' && (
               <div className="pt-3 border-t border-[var(--border)] space-y-2.5">
                 <div className="font-bold text-sm text-[var(--text)]">تنسيق التاريخ والوقت والأرقام</div>
-                <div className="grid grid-cols-3 gap-2">
+                {!isOwner && (
+                  <div className="text-[11.5px] font-medium text-[var(--warn)]">تعديل تنسيق المنشأة متاح للمالك فقط.</div>
+                )}
+                <div className="space-y-2.5">
                   <div>
                     <label className="block text-[11px] text-[var(--text-muted)] mb-1">صيغة التاريخ</label>
                     <select
@@ -5242,7 +7378,10 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 {canEditAppPrefs && (
                   <button
                     type="button"
+                    disabled={prefsBusy}
                     onClick={async () => {
+                      if (prefsBusy) return;
+                      setPrefsBusy(true);
                       try {
                         await apiFetch('/api/settings', {
                           method: 'PUT',
@@ -5257,11 +7396,13 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                         ctx.notify('تم حفظ تفضيلات التنسيق والوقت', 'ok');
                       } catch (err) {
                         ctx.notify(err instanceof Error ? err.message : 'تعذر الحفظ', 'err');
+                      } finally {
+                        setPrefsBusy(false);
                       }
                     }}
-                    className={`${btnPrimary} w-full text-xs`}
+                    className={`${btnPrimary} w-full text-xs disabled:opacity-50`}
                   >
-                    حفظ تنسيق العرض
+                    {prefsBusy ? 'جارٍ الحفظ...' : 'حفظ تنسيق العرض'}
                   </button>
                 )}
               </div>
@@ -5277,7 +7418,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 <span>تفعيل قفل الشاشة برمز مرور سريع لهذا الجهاز</span>
                 <ToggleSwitch checked={appPinEnabled} onChange={setAppPinEnabled} ariaLabel="تفعيل قفل الشاشة برمز مرور سريع لهذا الجهاز" />
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2">
                 <input
                   type="password"
                   inputMode="numeric"
@@ -5300,8 +7441,8 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 </select>
               </div>
               <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={saveAppPin} className={`${btnPrimary} w-full text-xs`}>
-                  حفظ القفل السريع
+                <button type="button" disabled={pinBusy} onClick={saveAppPin} className={`${btnPrimary} w-full text-xs disabled:opacity-50`}>
+                  {pinBusy ? 'جارٍ الحفظ...' : 'حفظ القفل السريع'}
                 </button>
                 <button type="button" onClick={() => ctx.lockApp()} className={`${btnSecondary} w-full text-xs`}>
                   قفل التطبيق الآن
@@ -5312,10 +7453,21 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             <div className="pt-3 border-t border-[var(--border)] space-y-2.5">
               <div className="font-bold text-sm text-[var(--text)]">تغيير كلمة المرور</div>
               <input type="password" className={inputCls} value={oldPass} onChange={(e) => setOldPass(e.target.value)} placeholder="كلمة المرور الحالية" />
-              <input type="password" className={inputCls} value={newPass} onChange={(e) => setNewPass(e.target.value)} placeholder="كلمة المرور الجديدة" />
+              <input type="password" className={inputCls} value={newPass} onChange={(e) => setNewPass(e.target.value)} placeholder="كلمة المرور الجديدة (6 أحرف فأكثر)" />
               <button
                 type="button"
+                disabled={passBusy}
                 onClick={async () => {
+                  if (passBusy) return;
+                  if (!oldPass || !newPass) {
+                    ctx.notify('يرجى إدخال كلمة المرور الحالية والجديدة.', 'warn');
+                    return;
+                  }
+                  if (newPass.length < 6) {
+                    ctx.notify('كلمة المرور الجديدة يجب أن لا تقل عن 6 أحرف.', 'warn');
+                    return;
+                  }
+                  setPassBusy(true);
                   try {
                     await apiFetch('/api/auth/change-password', { method: 'POST', body: JSON.stringify({ oldPassword: oldPass, newPassword: newPass }) });
                     setOldPass('');
@@ -5323,11 +7475,13 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                     ctx.notify('تم تحديث كلمة المرور', 'ok');
                   } catch (err) {
                     ctx.notify(err instanceof Error ? err.message : 'تعذر التغيير', 'err');
+                  } finally {
+                    setPassBusy(false);
                   }
                 }}
-                className={`${btnPrimary} w-full`}
+                className={`${btnPrimary} w-full disabled:opacity-50`}
               >
-                تحديث كلمة المرور
+                {passBusy ? 'جارٍ التحديث...' : 'تحديث كلمة المرور'}
               </button>
             </div>
 
@@ -5356,8 +7510,9 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             confirmLabel="نعم، إعادة الضبط الآن"
             tone="danger"
             busy={resetDemoBusy}
-            onCancel={() => setResetDemoConfirmOpen(false)}
+            onCancel={() => { if (!resetDemoBusy) setResetDemoConfirmOpen(false); }}
             onConfirm={async () => {
+              if (resetDemoBusy) return;
               setResetDemoBusy(true);
               try {
                 await ctx.resetDemo();
@@ -6829,7 +8984,17 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                 إدارة مفاتيح الربط البرمجي مقتصرة على مالك المنشأة.
               </div>
             ) : !ctx.ops ? (
-              <div className="py-5 text-center text-[13.5px] font-medium text-[var(--text-muted)]">جاري تحميل مفاتيح الربط...</div>
+              ctx.opsError ? (
+                <div className="py-4 text-center space-y-2">
+                  <div className="text-[13px] font-semibold text-[var(--expense)]">{ctx.opsError}</div>
+                  <button type="button" onClick={() => void ctx.refreshAll()} className={btnSecondary}>
+                    <RefreshCw className="w-4 h-4" />
+                    <span>إعادة المحاولة</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="py-5 text-center text-[13.5px] font-medium text-[var(--text-muted)]">جاري تحميل مفاتيح الربط...</div>
+              )
             ) : (
               <>
                 {ctx.can('ORV-133', 'add') && (
@@ -7012,25 +9177,36 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
                           {ctx.can('ORV-133', 'edit') && (
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={async () => {
-                                setApiKeyBusyId(k.id);
-                                try {
-                                  await apiFetch(`/api/integrations/apikeys/${k.id}/toggle`, { method: 'PUT' });
-                                  await ctx.refreshAll();
-                                  ctx.notify(k.active ? 'تم تعطيل مفتاح الربط' : 'تم تفعيل مفتاح الربط', 'ok');
-                                } catch (err) {
-                                  ctx.notify(err instanceof Error ? err.message : 'تعذر تحديث حالة المفتاح', 'err');
-                                } finally {
-                                  setApiKeyBusyId(null);
-                                }
-                              }}
-                              className={`${btnSecondary} min-h-[40px] px-3 text-[13px]`}
-                            >
-                              {isBusy ? 'جارٍ...' : k.active ? 'تعطيل' : 'تفعيل'}
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                aria-label={`تعديل اسم مفتاح ${k.name}`}
+                                onClick={() => setEditingApiKey({ id: k.id, name: k.name || '' })}
+                                className={`${btnSecondary} min-h-[40px] px-2.5`}
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={async () => {
+                                  setApiKeyBusyId(k.id);
+                                  try {
+                                    await apiFetch(`/api/integrations/apikeys/${k.id}/toggle`, { method: 'PUT' });
+                                    await ctx.refreshAll();
+                                    ctx.notify(k.active ? 'تم تعطيل مفتاح الربط' : 'تم تفعيل مفتاح الربط', 'ok');
+                                  } catch (err) {
+                                    ctx.notify(err instanceof Error ? err.message : 'تعذر تحديث حالة المفتاح', 'err');
+                                  } finally {
+                                    setApiKeyBusyId(null);
+                                  }
+                                }}
+                                className={`${btnSecondary} min-h-[40px] px-3 text-[13px]`}
+                              >
+                                {isBusy ? 'جارٍ...' : k.active ? 'تعطيل' : 'تفعيل'}
+                              </button>
+                            </>
                           )}
                           {ctx.can('ORV-133', 'delete') && (
                             <button
@@ -7058,7 +9234,7 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
             )}
           </div>
 
-          {ctx.user.roleKey !== 'platform' && (
+          {ctx.user.roleKey !== 'platform' && (ctx.can('ORV-134', 'view') || ctx.can('ORV-135', 'view') || ctx.can('ORV-134', 'add')) && (
           <div className={`${cardCls} p-3.5 space-y-2.5`}>
             <h2 className="font-extrabold text-[15px] text-[var(--text)]">مشاركة واتساب والبريد المباشرة</h2>
             <input className={`${inputCls} font-mono-num`} value={waPhone} onChange={(e) => setWaPhone(e.target.value)} placeholder="9665xxxxxxxx" />
@@ -7076,39 +9252,346 @@ export function AdminOperationsViews({ ctx }: { ctx: AppCtx }) {
           )}
         </div>
 
-        {ctx.user.roleKey !== 'platform' && (
-        <div className={`${cardCls} p-3.5 space-y-2.5`}>
-          <h2 className="font-extrabold text-[15px] text-[var(--text)]">قواعد التنبيهات الذكية والقنوات</h2>
-          <div className="grid grid-cols-2 gap-2">
-            <select className={inputCls} value={ruleKind} onChange={(e) => setRuleKind(e.target.value)}>
-              <option value="low_stock">انخفاض مخزون</option>
-              <option value="overdue_debt">تجاوز أجل مديونية</option>
-              <option value="approval_pending">اعتماد عهدة معلق</option>
-            </select>
-            <select className={inputCls} value={ruleChannel} onChange={(e) => setRuleChannel(e.target.value)}>
-              <option value="inapp">داخل التطبيق</option>
-              <option value="whatsapp">واتساب</option>
-              <option value="email">بريد إلكتروني</option>
-            </select>
-            <input type="number" className={`${inputCls} font-mono-num`} value={ruleThreshold} onChange={(e) => setRuleThreshold(Number(e.target.value))} />
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  await apiFetch('/api/rules', { method: 'POST', body: JSON.stringify({ kind: ruleKind, channel: ruleChannel, threshold: ruleThreshold }) });
-                  await ctx.refreshAll();
-                  ctx.notify('تم حفظ قاعدة التنبيه', 'ok');
-                } catch (err) {
-                  ctx.notify(err instanceof Error ? err.message : 'تعذر حفظ القاعدة', 'err');
-                }
-              }}
-              className={btnPrimary}
-            >
-              إضافة قاعدة
-            </button>
-          </div>
-        </div>
-        )}
+        {ctx.user.roleKey !== 'platform' && (ctx.can('ORV-136', 'view') || ctx.can('ORV-137', 'view') || ctx.can('ORV-136', 'add')) && (() => {
+          const allRules = ctx.ops?.rules || [];
+          const kindLabels: Record<string, string> = {
+            low_stock: 'انخفاض مخزون',
+            overdue_debt: 'تجاوز أجل مديونية',
+            approval_pending: 'اعتماد عهدة معلق',
+          };
+          const channelLabels: Record<string, string> = {
+            inapp: 'داخل التطبيق',
+            whatsapp: 'واتساب',
+            email: 'بريد إلكتروني',
+          };
+          const filteredRules = allRules.filter((r) => {
+            if (ruleFilter === 'enabled' && !r.enabled) return false;
+            if (ruleFilter === 'disabled' && r.enabled) return false;
+            const q = ruleSearch.trim().toLowerCase();
+            if (!q) return true;
+            const text = `${kindLabels[r.kind] || r.kind} ${channelLabels[r.channel] || r.channel} ${r.threshold}`.toLowerCase();
+            return text.includes(q);
+          });
+          const channelStats = [
+            { id: 'inapp', label: 'داخل التطبيق', count: allRules.filter((r) => r.channel === 'inapp' && r.enabled).length, status: 'نشط تلقائياً' },
+            { id: 'whatsapp', label: 'واتساب', count: allRules.filter((r) => r.channel === 'whatsapp' && r.enabled).length, status: 'مشاركة يدوية بالرابط' },
+            { id: 'email', label: 'بريد إلكتروني', count: allRules.filter((r) => r.channel === 'email' && r.enabled).length, status: 'مشاركة يدوية بالبريد' },
+          ];
+          return (
+            <div data-testid="alert-rules-view" className="space-y-3">
+              {/* ORV-137 Channels Summary */}
+              <div data-testid="notification-channels-view" className={`${cardCls} p-3.5 space-y-2.5`}>
+                <h2 className="font-extrabold text-[15px] text-[var(--text)]">مركز قنوات التنبيه</h2>
+                <div className="divide-y divide-[var(--border)]">
+                  {channelStats.map((ch) => (
+                    <div key={ch.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <div className="font-bold text-[var(--text)]">{ch.label}</div>
+                        <div className="text-[11px] text-[var(--text-muted)]">{ch.status}</div>
+                      </div>
+                      <span className="font-mono-num font-bold text-[var(--brand)] shrink-0">
+                        {ch.count} قاعدة مفعّلة
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* ORV-136 Alert Rules CRUD */}
+              <div className={`${cardCls} p-3.5 space-y-3`}>
+                <h2 className="font-extrabold text-[15px] text-[var(--text)]">قواعد التنبيهات الذكية</h2>
+                {!isOwner ? (
+                  <div className="p-3 rounded-[var(--r-tile)] bg-[var(--surface-2)] text-xs text-[var(--text-muted)]">
+                    إضافة أو تعديل أو حذف قواعد التنبيه مقتصرة على مالك المنشأة.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      <select className={inputCls} value={ruleKind} onChange={(e) => setRuleKind(e.target.value)} aria-label="نوع التنبيه">
+                        <option value="low_stock">انخفاض مخزون</option>
+                        <option value="overdue_debt">تجاوز أجل مديونية</option>
+                        <option value="approval_pending">اعتماد عهدة معلق</option>
+                      </select>
+                      <select className={inputCls} value={ruleChannel} onChange={(e) => setRuleChannel(e.target.value)} aria-label="قناة التنبيه">
+                        <option value="inapp">داخل التطبيق</option>
+                        <option value="whatsapp">واتساب</option>
+                        <option value="email">بريد إلكتروني</option>
+                      </select>
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="number"
+                        min={0}
+                        className={`${inputCls} flex-1 font-mono-num`}
+                        value={ruleThreshold}
+                        onChange={(e) => setRuleThreshold(Number(e.target.value))}
+                        placeholder="الحد"
+                        aria-label="حد التنبيه"
+                      />
+                      <button
+                        type="button"
+                        disabled={ruleBusyId === 'new'}
+                        onClick={async () => {
+                          if (!Number.isFinite(ruleThreshold) || ruleThreshold < 0) {
+                            ctx.notify('الحد يجب أن يكون رقماً غير سالب.', 'warn');
+                            return;
+                          }
+                          setRuleBusyId('new');
+                          try {
+                            await apiFetch('/api/rules', {
+                              method: 'POST',
+                              body: JSON.stringify({ kind: ruleKind, channel: ruleChannel, threshold: ruleThreshold }),
+                            });
+                            await ctx.refreshAll();
+                            ctx.notify('تم حفظ قاعدة التنبيه', 'ok');
+                          } catch (err) {
+                            ctx.notify(err instanceof Error ? err.message : 'تعذر حفظ القاعدة', 'err');
+                          } finally {
+                            setRuleBusyId(null);
+                          }
+                        }}
+                        className={`${btnPrimary} shrink-0`}
+                      >
+                        {ruleBusyId === 'new' ? 'جارٍ...' : 'إضافة قاعدة'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {allRules.length > 0 && (
+                  <div className="flex items-center gap-2 pt-2 border-t border-[var(--border)]">
+                    <div className="relative flex-1 min-w-0">
+                      <Search className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        className={`${inputCls} ps-9 ${ruleSearch ? 'pe-10' : ''}`}
+                        value={ruleSearch}
+                        onChange={(e) => setRuleSearch(e.target.value)}
+                        placeholder="بحث في القواعد..."
+                      />
+                      {ruleSearch && (
+                        <button
+                          type="button"
+                          aria-label="مسح بحث القواعد"
+                          onClick={() => setRuleSearch('')}
+                          className="absolute end-1.5 top-1/2 -translate-y-1/2 w-8 h-8 inline-flex items-center justify-center text-[var(--text-muted)] cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                    <select
+                      className={`${inputCls} w-28 shrink-0`}
+                      value={ruleFilter}
+                      onChange={(e) => setRuleFilter(e.target.value as 'all' | 'enabled' | 'disabled')}
+                      aria-label="تصفية بحالة القاعدة"
+                    >
+                      <option value="all">الكل</option>
+                      <option value="enabled">مفعّلة</option>
+                      <option value="disabled">معطّلة</option>
+                    </select>
+                  </div>
+                )}
+
+                <div className="divide-y divide-[var(--border)]">
+                  {filteredRules.map((r) => {
+                    const label = `${kindLabels[r.kind] || r.kind} · ${channelLabels[r.channel] || r.channel}`;
+                    const busy = ruleBusyId === r.id;
+                    return (
+                      <div key={r.id} className="py-2.5 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[13.5px] font-bold text-[var(--text)] truncate">{kindLabels[r.kind] || r.kind}</div>
+                          <div className="text-[12px] text-[var(--text-muted)] font-mono-num">
+                            {channelLabels[r.channel] || r.channel} · الحد: {r.threshold} ·{' '}
+                            <span className={r.enabled ? 'text-[var(--income)] font-bold' : 'text-[var(--expense)] font-bold'}>
+                              {r.enabled ? 'مفعّلة' : 'معطّلة'}
+                            </span>
+                          </div>
+                        </div>
+                        {isOwner && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              aria-label={`تعديل قاعدة ${label}`}
+                              onClick={() => setEditingRule({ id: r.id, kind: r.kind, channel: r.channel, threshold: r.threshold })}
+                              className={`${btnSecondary} min-h-[40px] px-2.5`}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                setRuleBusyId(r.id);
+                                try {
+                                  await apiFetch(`/api/rules/${r.id}`, {
+                                    method: 'PUT',
+                                    body: JSON.stringify({ enabled: !r.enabled }),
+                                  });
+                                  await ctx.refreshAll();
+                                  ctx.notify(r.enabled ? 'تم تعطيل قاعدة التنبيه' : 'تم تفعيل قاعدة التنبيه', 'ok');
+                                } catch (err) {
+                                  ctx.notify(err instanceof Error ? err.message : 'تعذر تحديث القاعدة', 'err');
+                                } finally {
+                                  setRuleBusyId(null);
+                                }
+                              }}
+                              className={`${btnSecondary} min-h-[40px] px-2.5 text-[12px]`}
+                            >
+                              {busy ? '...' : r.enabled ? 'تعطيل' : 'تفعيل'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              aria-label={`حذف قاعدة ${label}`}
+                              onClick={() => setPendingDeleteRule({ id: r.id, label })}
+                              className={`${btnDanger} min-h-[40px] px-2.5`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {filteredRules.length === 0 && (
+                    <div className="py-4 text-center text-[13px] text-[var(--text-muted)]">
+                      {allRules.length === 0 ? 'لا توجد قواعد تنبيه مضافة بعد.' : 'لا توجد قواعد مطابقة للبحث أو التصفية.'}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+        <BottomSheet
+          open={Boolean(editingRule)}
+          onClose={() => !editingRuleBusy && setEditingRule(null)}
+          title="تعديل قاعدة التنبيه"
+        >
+          {editingRule && (
+            <div className="space-y-3">
+              <select className={inputCls} value={editingRule.kind} onChange={(e) => setEditingRule({ ...editingRule, kind: e.target.value })}>
+                <option value="low_stock">انخفاض مخزون</option>
+                <option value="overdue_debt">تجاوز أجل مديونية</option>
+                <option value="approval_pending">اعتماد عهدة معلق</option>
+              </select>
+              <select className={inputCls} value={editingRule.channel} onChange={(e) => setEditingRule({ ...editingRule, channel: e.target.value })}>
+                <option value="inapp">داخل التطبيق</option>
+                <option value="whatsapp">واتساب</option>
+                <option value="email">بريد إلكتروني</option>
+              </select>
+              <input
+                type="number"
+                min={0}
+                className={`${inputCls} font-mono-num`}
+                value={editingRule.threshold}
+                onChange={(e) => setEditingRule({ ...editingRule, threshold: Number(e.target.value) })}
+                placeholder="الحد"
+              />
+              <button
+                type="button"
+                disabled={editingRuleBusy}
+                onClick={async () => {
+                  if (!Number.isFinite(editingRule.threshold) || editingRule.threshold < 0) {
+                    ctx.notify('الحد يجب أن يكون رقماً غير سالب.', 'warn');
+                    return;
+                  }
+                  setEditingRuleBusy(true);
+                  try {
+                    await apiFetch(`/api/rules/${editingRule.id}`, {
+                      method: 'PUT',
+                      body: JSON.stringify({
+                        kind: editingRule.kind,
+                        channel: editingRule.channel,
+                        threshold: editingRule.threshold,
+                      }),
+                    });
+                    setEditingRule(null);
+                    await ctx.refreshAll();
+                    ctx.notify('تم تحديث قاعدة التنبيه', 'ok');
+                  } catch (err) {
+                    ctx.notify(err instanceof Error ? err.message : 'تعذر تحديث القاعدة', 'err');
+                  } finally {
+                    setEditingRuleBusy(false);
+                  }
+                }}
+                className={`${btnPrimary} w-full disabled:opacity-50`}
+              >
+                {editingRuleBusy ? 'جاري الحفظ...' : 'حفظ التعديلات'}
+              </button>
+            </div>
+          )}
+        </BottomSheet>
+        <ConfirmSheet
+          open={Boolean(pendingDeleteRule)}
+          title="تأكيد حذف قاعدة التنبيه"
+          message={`هل تريد حذف قاعدة التنبيه (${pendingDeleteRule?.label || ''})؟`}
+          confirmLabel={ruleDeleteBusy ? 'جارٍ الحذف...' : 'حذف القاعدة'}
+          cancelLabel="تراجع"
+          tone="danger"
+          busy={ruleDeleteBusy}
+          onCancel={() => !ruleDeleteBusy && setPendingDeleteRule(null)}
+          onConfirm={async () => {
+            if (!pendingDeleteRule) return;
+            setRuleDeleteBusy(true);
+            try {
+              await apiFetch(`/api/rules/${pendingDeleteRule.id}`, { method: 'DELETE' });
+              setPendingDeleteRule(null);
+              await ctx.refreshAll();
+              ctx.notify('تم حذف قاعدة التنبيه بنجاح', 'ok');
+            } catch (err) {
+              ctx.notify(err instanceof Error ? err.message : 'تعذر حذف القاعدة', 'err');
+            } finally {
+              setRuleDeleteBusy(false);
+            }
+          }}
+        />
+        <BottomSheet
+          open={Boolean(editingApiKey)}
+          onClose={() => !editingApiKeyBusy && setEditingApiKey(null)}
+          title="تعديل اسم مفتاح الربط"
+        >
+          {editingApiKey && (
+            <div className="space-y-3">
+              <input
+                className={inputCls}
+                value={editingApiKey.name}
+                onChange={(e) => setEditingApiKey({ ...editingApiKey, name: e.target.value })}
+                placeholder="اسم مفتاح الربط"
+                maxLength={120}
+              />
+              <button
+                type="button"
+                disabled={editingApiKeyBusy}
+                onClick={async () => {
+                  const clean = editingApiKey.name.trim();
+                  if (!clean) {
+                    ctx.notify('اسم مفتاح الربط مطلوب', 'warn');
+                    return;
+                  }
+                  setEditingApiKeyBusy(true);
+                  try {
+                    await apiFetch(`/api/integrations/apikeys/${editingApiKey.id}`, {
+                      method: 'PUT',
+                      body: JSON.stringify({ name: clean }),
+                    });
+                    setEditingApiKey(null);
+                    await ctx.refreshAll();
+                    ctx.notify('تم تحديث اسم مفتاح الربط', 'ok');
+                  } catch (err) {
+                    ctx.notify(err instanceof Error ? err.message : 'تعذر تحديث اسم المفتاح', 'err');
+                  } finally {
+                    setEditingApiKeyBusy(false);
+                  }
+                }}
+                className={`${btnPrimary} w-full disabled:opacity-50`}
+              >
+                {editingApiKeyBusy ? 'جاري الحفظ...' : 'حفظ الاسم'}
+              </button>
+            </div>
+          )}
+        </BottomSheet>
         <ConfirmSheet
           open={Boolean(pendingDeleteApiKey)}
           title="تأكيد حذف مفتاح الربط"

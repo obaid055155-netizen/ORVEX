@@ -331,16 +331,18 @@ export function evaluateTargetRecord(
   };
 }
 
-export function getTenantTargetsBundle(tenantId: string, scopeRepId?: string | null) {
+export function getTenantTargetsBundle(tenantId: string, scopeRepId?: string | null, scopeBranchId?: string | null) {
   const settings = getTenantSettings(tenantId);
   const tiers = getCommissionTiers(tenantId);
+  const targetWhere = scopeRepId
+    ? "tenant_id = ? AND status = 'active' AND rep_id = ?"
+    : scopeBranchId
+      ? "tenant_id = ? AND status = 'active' AND branch_id = ?"
+      : "tenant_id = ? AND status = 'active'";
+  const targetParams = scopeRepId ? [tenantId, scopeRepId] : scopeBranchId ? [tenantId, scopeBranchId] : [tenantId];
   const rows = db
-    .prepare(
-      scopeRepId
-        ? "SELECT * FROM sales_targets WHERE tenant_id = ? AND status = 'active' AND rep_id = ? ORDER BY created_at DESC"
-        : "SELECT * FROM sales_targets WHERE tenant_id = ? AND status = 'active' ORDER BY created_at DESC",
-    )
-    .all(...(scopeRepId ? [tenantId, scopeRepId] : [tenantId])) as Array<{
+    .prepare(`SELECT * FROM sales_targets WHERE ${targetWhere} ORDER BY created_at DESC`)
+    .all(...targetParams) as Array<{
     id: string;
     scope_type: TargetScope;
     rep_id: string | null;
@@ -378,13 +380,14 @@ export function getTenantTargetsBundle(tenantId: string, scopeRepId?: string | n
   }
 
   const baseCurrency = settings.currency || getTenantCurrency(tenantId);
+  const revisionsSql = scopeRepId
+    ? 'SELECT tr.*, st.metric_type FROM target_revisions tr INNER JOIN sales_targets st ON tr.target_id = st.id WHERE tr.tenant_id = ? AND st.rep_id = ? ORDER BY tr.changed_at DESC LIMIT 100'
+    : scopeBranchId
+      ? 'SELECT tr.*, st.metric_type FROM target_revisions tr INNER JOIN sales_targets st ON tr.target_id = st.id WHERE tr.tenant_id = ? AND st.branch_id = ? ORDER BY tr.changed_at DESC LIMIT 100'
+      : 'SELECT tr.*, st.metric_type FROM target_revisions tr LEFT JOIN sales_targets st ON tr.target_id = st.id WHERE tr.tenant_id = ? ORDER BY tr.changed_at DESC LIMIT 100';
   const revisionsRaw = db
-    .prepare(
-      scopeRepId
-        ? 'SELECT tr.*, st.metric_type FROM target_revisions tr INNER JOIN sales_targets st ON tr.target_id = st.id WHERE tr.tenant_id = ? AND st.rep_id = ? ORDER BY tr.changed_at DESC LIMIT 100'
-        : 'SELECT tr.*, st.metric_type FROM target_revisions tr LEFT JOIN sales_targets st ON tr.target_id = st.id WHERE tr.tenant_id = ? ORDER BY tr.changed_at DESC LIMIT 100',
-    )
-    .all(...(scopeRepId ? [tenantId, scopeRepId] : [tenantId])) as Array<{
+    .prepare(revisionsSql)
+    .all(...(scopeRepId ? [tenantId, scopeRepId] : scopeBranchId ? [tenantId, scopeBranchId] : [tenantId])) as Array<{
     id: string;
     target_id: string;
     old_value: number;
@@ -412,13 +415,14 @@ export function getTenantTargetsBundle(tenantId: string, scopeRepId?: string | n
     };
   });
 
+  const leavesSql = scopeRepId
+    ? 'SELECT l.*, e.name as emp_name FROM leaves l LEFT JOIN employees e ON l.employee_id = e.id WHERE l.tenant_id = ? AND l.employee_id = ? ORDER BY l.start_date DESC'
+    : scopeBranchId
+      ? 'SELECT l.*, e.name as emp_name FROM leaves l INNER JOIN employees e ON l.employee_id = e.id WHERE l.tenant_id = ? AND e.branch_id = ? ORDER BY l.start_date DESC'
+      : 'SELECT l.*, e.name as emp_name FROM leaves l LEFT JOIN employees e ON l.employee_id = e.id WHERE l.tenant_id = ? ORDER BY l.start_date DESC';
   const leavesRaw = db
-    .prepare(
-      scopeRepId
-        ? 'SELECT l.*, e.name as emp_name FROM leaves l LEFT JOIN employees e ON l.employee_id = e.id WHERE l.tenant_id = ? AND l.employee_id = ? ORDER BY l.start_date DESC'
-        : 'SELECT l.*, e.name as emp_name FROM leaves l LEFT JOIN employees e ON l.employee_id = e.id WHERE l.tenant_id = ? ORDER BY l.start_date DESC',
-    )
-    .all(...(scopeRepId ? [tenantId, scopeRepId] : [tenantId])) as Array<{
+    .prepare(leavesSql)
+    .all(...(scopeRepId ? [tenantId, scopeRepId] : scopeBranchId ? [tenantId, scopeBranchId] : [tenantId])) as Array<{
     id: string;
     employee_id: string;
     emp_name: string | null;

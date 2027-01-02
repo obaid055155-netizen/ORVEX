@@ -131,6 +131,24 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
       ctx.notify('يرجى إدخال اسم المتجر أولاً', 'warn');
       return;
     }
+    const cleanEmail = sEmail.trim();
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setSaveError('صيغة البريد الإلكتروني غير صحيحة.');
+      ctx.notify('يرجى إدخال بريد إلكتروني صحيح', 'warn');
+      return;
+    }
+    const cleanExpiryMonths = Math.round(Number(sExpiryAlertMonths));
+    if (!Number.isFinite(cleanExpiryMonths) || cleanExpiryMonths < 1 || cleanExpiryMonths > 36) {
+      setSaveError('عدد شهور تنبيه الانتهاء يجب أن يكون بين 1 و 36 شهراً.');
+      ctx.notify('عدد شهور تنبيه الانتهاء يجب أن يكون بين 1 و 36', 'warn');
+      return;
+    }
+    const cleanMinAlertQty = Number(sMinStockAlertQty);
+    if (!Number.isFinite(cleanMinAlertQty) || cleanMinAlertQty < 0) {
+      setSaveError('حد تنبيه نقص المخزون يجب أن يكون صفراً أو أكبر.');
+      ctx.notify('حد تنبيه نقص المخزون لا يمكن أن يكون سالباً', 'warn');
+      return;
+    }
     setSaving(true);
     setSaveError('');
     try {
@@ -141,7 +159,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
         country: sCountry,
         address: sAddress.trim(),
         phone: sPhone.trim(),
-        email: sEmail.trim(),
+        email: cleanEmail,
         crNo: sCrNo.trim(),
         bankName: sBankName.trim(),
         bankAccountName: sBankAccountName.trim(),
@@ -155,8 +173,8 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
         allowDuplicateLines: sAllowDuplicateLines,
         allowAdvanceCredit: sAllowAdvanceCredit,
         hidePriceOnSale: sHidePriceOnSale,
-        expiryAlertMonths: sExpiryAlertMonths,
-        minStockAlertQty: sMinStockAlertQty,
+        expiryAlertMonths: cleanExpiryMonths,
+        minStockAlertQty: cleanMinAlertQty,
         muteSounds: sMuteSounds,
         lockPriceOnSale: sLockPriceOnSale,
         showCostOnSale: sShowCostOnSale,
@@ -246,7 +264,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
         </div>
       )}
 
-      {/* Clean 2-Tab Bar (ORVEX tokens) */}
+      {/* Clean 2-Tab Bar: عام & المبيعات */}
       <div className="grid grid-cols-2 gap-1.5 p-1 rounded-[var(--r-control)] bg-[var(--surface-2)] border border-[var(--bd)]">
         <button
           type="button"
@@ -257,7 +275,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
               : 'text-[var(--mu)] active:text-[var(--tx)]'
           }`}
         >
-          كل الإعدادات
+          عام
         </button>
         <button
           type="button"
@@ -268,11 +286,11 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
               : 'text-[var(--mu)] active:text-[var(--tx)]'
           }`}
         >
-          قواعد المبيعات
+          المبيعات
         </button>
       </div>
 
-      {/* ==================== TAB 1: كل الإعدادات (Screenshots 1, 4, 2) ==================== */}
+      {/* ==================== TAB 1: عام ==================== */}
       {activeTab === 'all' && (
         <div className="space-y-3">
           {/* Horizontal 2-Column Settings Sections Grid */}
@@ -332,9 +350,8 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
 
             {(openSection === 'identity' || openSection === null) && (
             <div className="px-4 pb-4 pt-3 border-t border-[var(--border)]">
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <label className="space-y-1 text-xs col-span-2">
+            <div className="space-y-2.5">
+              <label className="block space-y-1 text-xs">
                 <span className="text-[var(--text-muted)]">الدولة</span>
                 <select
                   disabled={!canEditSettings}
@@ -350,7 +367,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 </select>
               </label>
 
-              <label className="space-y-1 text-xs col-span-2">
+              <label className="block space-y-1 text-xs">
                 <span className="text-[var(--text-muted)]">اسم المتجر</span>
                 <input
                   disabled={!canEditSettings}
@@ -365,7 +382,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </label>
 
-              <label className="space-y-1 text-xs col-span-2">
+              <label className="block space-y-1 text-xs">
                 <span className="text-[var(--text-muted)]">العنوان</span>
                 <input
                   disabled={!canEditSettings}
@@ -377,7 +394,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </label>
 
-              <label className="space-y-1 text-xs">
+              <label className="block space-y-1 text-xs">
                 <span className="text-[var(--text-muted)]">رقم الهاتف</span>
                 <input
                   disabled={!canEditSettings}
@@ -390,7 +407,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </label>
 
-              <label className="space-y-1 text-xs">
+              <label className="block space-y-1 text-xs">
                 <span className="text-[var(--text-muted)]">رقم السجل التجاري</span>
                 <input
                   disabled={!canEditSettings}
@@ -403,7 +420,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </label>
 
-              <label className="space-y-1 text-xs col-span-2">
+              <label className="block space-y-1 text-xs">
                 <span className="text-[var(--text-muted)]">البريد الإلكتروني الرسمي للمنشأة</span>
                 <input
                   disabled={!canEditSettings}
@@ -434,9 +451,8 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
 
             {openSection === 'bank' && (
             <div className="px-4 pb-4 pt-3 border-t border-[var(--border)]">
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <label className="space-y-1 text-xs">
+            <div className="space-y-2.5">
+              <label className="block space-y-1 text-xs">
                 <span className="text-[var(--text-muted)]">اسم البنك</span>
                 <input
                   disabled={!canEditSettings}
@@ -448,7 +464,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </label>
 
-              <label className="space-y-1 text-xs">
+              <label className="block space-y-1 text-xs">
                 <span className="text-[var(--text-muted)]">اسم صاحب الحساب / المستفيد</span>
                 <input
                   disabled={!canEditSettings}
@@ -460,7 +476,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </label>
 
-              <label className="space-y-1 text-xs col-span-2">
+              <label className="block space-y-1 text-xs">
                 <span className="text-[var(--text-muted)]">رقم الحساب البنكي</span>
                 <input
                   disabled={!canEditSettings}
@@ -473,7 +489,7 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                 />
               </label>
 
-              <label className="space-y-1 text-xs col-span-2">
+              <label className="block space-y-1 text-xs">
                 <span className="text-[var(--text-muted)]">رقم الآيبان (IBAN)</span>
                 <input
                   disabled={!canEditSettings}
@@ -698,44 +714,41 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
               </div>
             </div>
 
-            <div className="px-4 py-3 border-t border-[var(--border)] space-y-3 text-[13.5px]">
+            <div className="px-4 py-3 border-t border-[var(--border)] space-y-2.5 text-[13.5px]">
+              <label className="flex items-center justify-between gap-3">
+                <span className="font-semibold text-[var(--text-muted)]">التنبيه قبل الانتهاء بـ</span>
+                <div className="relative w-36 shrink-0">
+                  <input
+                    disabled={!canEditSettings}
+                    type="number"
+                    min={1}
+                    max={36}
+                    dir="ltr"
+                    value={sExpiryAlertMonths}
+                    onChange={(e) => setSExpiryAlertMonths(Math.max(1, Number(e.target.value || 1)))}
+                    className={`${inputCls} pe-14 font-mono-num`}
+                    placeholder="اكتب عدد الشهور"
+                  />
+                  <span className="absolute end-3 top-1/2 -translate-y-1/2 text-[12.5px] font-semibold text-[var(--text-muted)] pointer-events-none">شهور</span>
+                </div>
+              </label>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <label className="space-y-1">
-                  <span className="font-semibold text-[var(--text-muted)]">التنبيه قبل الانتهاء بـ</span>
-                  <div className="relative">
-                    <input
-                      disabled={!canEditSettings}
-                      type="number"
-                      min={1}
-                      max={36}
-                      dir="ltr"
-                      value={sExpiryAlertMonths}
-                      onChange={(e) => setSExpiryAlertMonths(Math.max(1, Number(e.target.value || 1)))}
-                      className={`${inputCls} pe-14 font-mono-num`}
-                      placeholder="اكتب عدد الشهور"
-                    />
-                    <span className="absolute end-3 top-1/2 -translate-y-1/2 text-[12.5px] font-semibold text-[var(--text-muted)] pointer-events-none">شهور</span>
-                  </div>
-                </label>
-
-                <label className="space-y-1">
-                  <span className="font-semibold text-[var(--text-muted)]">التنبيه عند وصول المنتج الى</span>
-                  <div className="relative">
-                    <input
-                      disabled={!canEditSettings}
-                      type="number"
-                      min={0}
-                      dir="ltr"
-                      value={sMinStockAlertQty}
-                      onChange={(e) => setSMinStockAlertQty(Math.max(0, Number(e.target.value || 0)))}
-                      className={`${inputCls} pe-14 font-mono-num`}
-                      placeholder="اكتب العدد"
-                    />
-                    <span className="absolute end-3 top-1/2 -translate-y-1/2 text-[12.5px] font-semibold text-[var(--text-muted)] pointer-events-none">وحدة</span>
-                  </div>
-                </label>
-              </div>
+              <label className="flex items-center justify-between gap-3">
+                <span className="font-semibold text-[var(--text-muted)]">التنبيه عند وصول المنتج الى</span>
+                <div className="relative w-36 shrink-0">
+                  <input
+                    disabled={!canEditSettings}
+                    type="number"
+                    min={0}
+                    dir="ltr"
+                    value={sMinStockAlertQty}
+                    onChange={(e) => setSMinStockAlertQty(Math.max(0, Number(e.target.value || 0)))}
+                    className={`${inputCls} pe-14 font-mono-num`}
+                    placeholder="اكتب العدد"
+                  />
+                  <span className="absolute end-3 top-1/2 -translate-y-1/2 text-[12.5px] font-semibold text-[var(--text-muted)] pointer-events-none">وحدة</span>
+                </div>
+              </label>
             </div>
             </div>
             )}
@@ -778,15 +791,17 @@ export function SettingsCenterView({ ctx }: { ctx: AppCtx }) {
                     إعادة احتساب حركة المخزون وفحص توازن ميزان المراجعة وكشف أي انحراف
                   </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={maintenanceBusy}
-                  onClick={handleRunMaintenance}
-                  className={`${btnPrimary} min-h-[44px] px-3.5 text-[13.5px] shrink-0`}
-                >
-                  <RefreshCw className={`w-4 h-4 ${maintenanceBusy ? 'animate-spin' : ''}`} />
-                  <span>{maintenanceBusy ? 'جاري الفحص...' : 'معالجة'}</span>
-                </button>
+                {canEditSettings && (
+                  <button
+                    type="button"
+                    disabled={maintenanceBusy}
+                    onClick={handleRunMaintenance}
+                    className={`${btnPrimary} min-h-[44px] px-3.5 text-[13.5px] shrink-0 disabled:opacity-50`}
+                  >
+                    <RefreshCw className={`w-4 h-4 ${maintenanceBusy ? 'animate-spin' : ''}`} />
+                    <span>{maintenanceBusy ? 'جاري الفحص...' : 'معالجة'}</span>
+                  </button>
+                )}
               </div>
 
               {maintenanceStats && (

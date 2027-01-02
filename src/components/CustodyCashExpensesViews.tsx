@@ -200,7 +200,12 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
   const [repStmtError, setRepStmtError] = useState('');
   const [settlementsList, setSettlementsList] = useState<CustodyStatementData['settlements']>([]);
   const [dailyClosesList, setDailyClosesList] = useState<DailyCloseRow[]>([]);
+  const [custodyDetailsError, setCustodyDetailsError] = useState('');
+  const [expItemsError, setExpItemsError] = useState('');
+  const [expItemsRetryTick, setExpItemsRetryTick] = useState(0);
   const [bankReconciliations, setBankReconciliations] = useState<BankReconciliationRow[]>([]);
+  const [reconcileLoading, setReconcileLoading] = useState(false);
+  const [reconcileError, setReconcileError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   // Approvals reject reason & mobile disclosure states
@@ -306,19 +311,25 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
 
   useEffect(() => {
     if (sc === 'ORV-060' || sc === 'ORV-068' || sc === 'ORV-069') {
+      setExpItemsError('');
       apiFetch<{ value: string[] | null }>('/api/kv/expItems')
         .then((d) => {
           if (Array.isArray(d.value) && d.value.length > 0) setExpItemsList(d.value);
         })
-        .catch(() => undefined);
+        .catch((err) => {
+          if (sc === 'ORV-069') {
+            setExpItemsError(err instanceof Error ? err.message : 'تعذر تحميل بنود المصروفات');
+          }
+        });
     }
-  }, [sc]);
+  }, [sc, expItemsRetryTick]);
 
   const activeCustody = ctx.custodyList.find((c) => c.repId === selectedRep) || ctx.custodyList[0];
   const effectiveRepId = activeCustody?.repId || selectedRep;
 
   const loadCustodyDetails = useCallback(async () => {
     if (!['ORV-058', 'ORV-064', 'ORV-065', 'ORV-066'].includes(sc)) return;
+    setCustodyDetailsError('');
     if (effectiveRepId) {
       setRepStmtLoading(true);
       setRepStmtError('');
@@ -332,11 +343,15 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
     }
     apiFetch<{ settlements: CustodyStatementData['settlements'] }>('/api/custody/settlements')
       .then((d) => setSettlementsList(d.settlements || []))
-      .catch(() => undefined);
+      .catch((err) => {
+        setCustodyDetailsError(err instanceof Error ? err.message : 'تعذر تحميل سجل التسويات.');
+      });
     if (sc === 'ORV-066') {
       apiFetch<{ dailyCloses: DailyCloseRow[] }>('/api/shifts/daily-closes')
         .then((d) => setDailyClosesList(d.dailyCloses || []))
-        .catch(() => undefined);
+        .catch((err) => {
+          setCustodyDetailsError((prev) => prev || (err instanceof Error ? err.message : 'تعذر تحميل الإغلاقات اليومية.'));
+        });
     }
   }, [sc, effectiveRepId]);
 
@@ -354,9 +369,14 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
 
   const loadBankReconciliations = useCallback(async () => {
     if (sc !== 'ORV-076') return;
+    setReconcileLoading(true);
+    setReconcileError('');
     apiFetch<{ reconciliations: BankReconciliationRow[] }>('/api/accounting/bank-reconciliations')
       .then((d) => setBankReconciliations(d.reconciliations || []))
-      .catch(() => undefined);
+      .catch((err) => {
+        setReconcileError(err instanceof Error ? err.message : 'تعذر تحميل سجل التسويات البنكية.');
+      })
+      .finally(() => setReconcileLoading(false));
   }, [sc]);
 
   useEffect(() => {
@@ -534,13 +554,23 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
           {/* Search & Status Filters */}
           <div className={`${cardCls} p-3 space-y-2.5`}>
             <div className="relative">
-              <Search className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 value={approvalSearch}
                 onChange={(e) => setApprovalSearch(e.target.value)}
                 placeholder="بحث في طلبات الاعتماد بالموضوع أو مقدم الطلب..."
-                className={`${inputCls} ps-9`}
+                className={`${inputCls} ps-9 ${approvalSearch ? 'pe-9' : ''}`}
               />
+              {approvalSearch && (
+                <button
+                  type="button"
+                  aria-label="مسح البحث"
+                  onClick={() => setApprovalSearch('')}
+                  className="w-8 h-8 inline-flex items-center justify-center text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               {[
@@ -856,15 +886,17 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-[11px] font-semibold text-[var(--text-muted)]">بند المصروف</label>
-                  <button
-                    type="button"
-                    onClick={() => setShowCustomExpItem((v) => !v)}
-                    className="text-[11px] font-semibold text-[var(--brand)] hover:underline"
-                  >
-                    {showCustomExpItem ? 'اختيار من القائمة' : '+ بند مخصص'}
-                  </button>
+                  {ctx.can('ORV-069', 'add') && (
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomExpItem((v) => !v)}
+                      className="text-[11px] font-semibold text-[var(--brand)] hover:underline cursor-pointer"
+                    >
+                      {showCustomExpItem ? 'اختيار من القائمة' : '+ بند مخصص'}
+                    </button>
+                  )}
                 </div>
-                {showCustomExpItem ? (
+                {showCustomExpItem && ctx.can('ORV-069', 'add') ? (
                   <input
                     className={inputCls}
                     value={newExpItem}
@@ -897,6 +929,15 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                   </div>
                 )}
               </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">تاريخ المصروف</label>
+                <input
+                  type="date"
+                  className={`${inputCls} font-mono-num`}
+                  value={expDate}
+                  onChange={(e) => setExpDate(e.target.value)}
+                />
+              </div>
             </div>
             <div>
               <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">ملاحظات / البيان</label>
@@ -915,7 +956,8 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                     ctx.notify('يرجى إدخال مبلغ صحيح أكبر من الصفر', 'warn');
                     return;
                   }
-                  const resolvedItem = (showCustomExpItem ? newExpItem.trim() : expItem) || 'مصروف عام';
+                  const customClean = newExpItem.trim();
+                  const resolvedItem = (showCustomExpItem && customClean ? customClean : expItem) || 'مصروف عام';
                   setSubmitting(true);
                   try {
                     const res = await ctx.postDoc({
@@ -924,16 +966,22 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                       source: expSource,
                       expenseItem: resolvedItem,
                       amount,
+                      date: expDate || getLocalToday(),
                       memo: expMemo,
                     });
+                    if ((res as { error?: string } | null)?.error) {
+                      ctx.notify(String((res as { error?: string }).error), 'warn');
+                      return;
+                    }
+                    if (showCustomExpItem && customClean && ctx.can('ORV-069', 'add') && !expItemsList.includes(customClean)) {
+                      const nextExpItems = [...expItemsList, customClean];
+                      setExpItemsList(nextExpItems);
+                      void apiFetch('/api/kv/expItems', { method: 'POST', body: JSON.stringify({ value: nextExpItems }) }).catch(() => undefined);
+                    }
                     setAmount(0);
                     setExpMemo('');
-                    if (showCustomExpItem && newExpItem.trim() && !expItemsList.includes(newExpItem.trim())) {
-                      setExpItemsList((prev) => [...prev, newExpItem.trim()]);
-                      setNewExpItem('');
-                      setShowCustomExpItem(false);
-                    }
-                    ctx.notify('تم حفظ وترحيل المصروف بنجاح', 'ok');
+                    setNewExpItem('');
+                    setShowCustomExpItem(false);
                     ctx.go('ORV-058');
                     const saved = (res as { doc?: DocRow } | null)?.doc;
                     if (saved) openDocShare(saved, null);
@@ -1044,24 +1092,36 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                     ))}
                   </select>
                 )}
-                <button
-                  type="button"
-                  onClick={() =>
-                    exportRowsCSV(
-                      `orvex-custody-${effectiveRepId || 'statement'}.csv`,
-                      ['الرمز', 'التاريخ', 'النوع', 'المصدر', 'الإجمالي', 'المدفوع', 'المتبقي', 'البيان'],
-                      allCashDocs.map((d) => [d.code, d.date, labelKind(d.kind, ctx.lang), d.source || '', d.total, d.paid, d.remaining, d.memo || '']),
-                    )
-                  }
-                  className={btnSecondary}
-                >
-                  <FileSpreadsheet className="w-4 h-4" />
-                  <span>تصدير CSV</span>
-                </button>
+                {ctx.can(sc, 'export') && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportRowsCSV(
+                        `orvex-custody-${effectiveRepId || 'statement'}.csv`,
+                        ['الرمز', 'التاريخ', 'النوع', 'المصدر', 'الإجمالي', 'المدفوع', 'المتبقي', 'البيان'],
+                        filteredCashDocs.map((d) => [d.code, d.date, labelKind(d.kind, ctx.lang), d.source || '', d.total, d.paid, d.remaining, d.memo || '']),
+                      )
+                    }
+                    className={btnSecondary}
+                  >
+                    <FileSpreadsheet className="w-4 h-4" />
+                    <span>تصدير CSV</span>
+                  </button>
+                )}
                 <PrintButton />
               </div>
             }
           />
+
+          {(repStmtError || custodyDetailsError) && (
+            <div className={`${cardCls} p-3 flex items-center justify-between gap-2 border border-[var(--expense)]/40 no-print`}>
+              <span className="text-[12.5px] font-semibold text-[var(--expense)]">{repStmtError || custodyDetailsError}</span>
+              <button type="button" onClick={() => void loadCustodyDetails()} className={`${btnSecondary} min-h-[34px] px-2.5 text-xs shrink-0`}>
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>إعادة المحاولة</span>
+              </button>
+            </div>
+          )}
 
           {/* Quick Rep Overview Card */}
           {activeCustody && (
@@ -1174,7 +1234,7 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                     />
                   </div>
 
-                  {(ctx.can('ORV-064', 'approve') || ctx.can('ORV-064', 'add') || ctx.can('ORV-066', 'approve') || ctx.can('ORV-058', 'view')) && (
+                  {(ctx.can('ORV-064', 'approve') || ctx.can('ORV-064', 'add') || ctx.can('ORV-064', 'edit') || ctx.can('ORV-066', 'approve') || ctx.can('ORV-058', 'edit') || ctx.can('ORV-058', 'approve')) && (
                     <button
                       type="button"
                       disabled={submitting || !effectiveRepId}
@@ -1324,13 +1384,23 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                 </div>
 
                 <div className="relative">
-                  <Search className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2" />
+                  <Search className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     value={settlementSearch}
                     onChange={(e) => setSettlementSearch(e.target.value)}
                     placeholder="بحث في التسويات بالمندوب أو الملاحظات..."
-                    className={`${inputCls} ps-9 text-xs`}
+                    className={`${inputCls} ps-9 ${settlementSearch ? 'pe-9' : ''} text-xs`}
                   />
+                  {settlementSearch && (
+                    <button
+                      type="button"
+                      aria-label="مسح البحث"
+                      onClick={() => setSettlementSearch('')}
+                      className="w-8 h-8 inline-flex items-center justify-center text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
 
                 <div className="divide-y divide-[var(--border)]">
@@ -1391,13 +1461,23 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                   </div>
 
                   <div className="relative">
-                    <Search className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2" />
+                    <Search className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       value={dailyCloseSearch}
                       onChange={(e) => setDailyCloseSearch(e.target.value)}
                       placeholder="بحث في الإغلاقات بالتاريخ أو الملاحظات..."
-                      className={`${inputCls} ps-9 text-xs`}
+                      className={`${inputCls} ps-9 ${dailyCloseSearch ? 'pe-9' : ''} text-xs`}
                     />
+                    {dailyCloseSearch && (
+                      <button
+                        type="button"
+                        aria-label="مسح البحث"
+                        onClick={() => setDailyCloseSearch('')}
+                        className="w-8 h-8 inline-flex items-center justify-center text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
 
                   <div className="divide-y divide-[var(--border)]">
@@ -1508,14 +1588,27 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
             )}
 
             <div className="relative">
-              <Search className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 value={cashDocsSearch}
                 onChange={(e) => setCashDocsSearch(e.target.value)}
                 placeholder="بحث في الحركات بالرمز أو البيان أو المصدر..."
-                className={`${inputCls} ps-9 text-xs`}
+                className={`${inputCls} ps-9 ${cashDocsSearch ? 'pe-9' : ''} text-xs`}
               />
+              {cashDocsSearch && (
+                <button
+                  type="button"
+                  aria-label="مسح البحث"
+                  onClick={() => setCashDocsSearch('')}
+                  className="w-8 h-8 inline-flex items-center justify-center text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
+            {repStmtLoading && (
+              <div className="py-2 text-center text-xs font-medium text-[var(--text-muted)]">جاري تحميل كشف حركات العهدة...</div>
+            )}
 
             <div className="divide-y divide-[var(--border)]">
               {filteredCashDocs.map((d) => (
@@ -2216,6 +2309,15 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
             }
           />
           <div className={`${cardCls} p-4 space-y-3`}>
+            {expItemsError && (
+              <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--expense)]/40 flex items-center justify-between gap-2">
+                <span className="text-[12.5px] font-semibold text-[var(--expense)]">{expItemsError}</span>
+                <button type="button" onClick={() => setExpItemsRetryTick((t) => t + 1)} className={`${btnSecondary} min-h-[34px] px-2.5 text-xs shrink-0`}>
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>إعادة</span>
+                </button>
+              </div>
+            )}
             {canAddExpItem && (
               <div className="flex gap-2">
                 <input
@@ -3175,7 +3277,7 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
 
                     setVoucherSubmitting(true);
                     const chosenAccObj = cashAccounts.find((a) => a.id === chosenFrom);
-                    const payMethod = chosenAccObj?.code === '1010' ? 'bank' : 'cash';
+                    const payMethod = chosenAccObj?.code?.startsWith('101') ? 'bank' : 'cash';
                     const chosenPartyId = !isTransfer && voucherCounterMode === 'party' ? voucherPartyId || null : null;
 
                     const res = await ctx.postDoc({
@@ -3193,19 +3295,15 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                       date: voucherDate || getLocalToday(),
                       branchId: ctx.user.branchId || null,
                     });
+                    if ((res as { error?: string } | null)?.error) {
+                      ctx.notify(String((res as { error?: string }).error), 'warn');
+                      return;
+                    }
 
                     setAmount(0);
                     setExpMemo('');
                     setVoucherPartyId('');
                     setVoucherPartySearch('');
-                    ctx.notify(
-                      isTransfer
-                        ? 'تم اعتماد وترحيل التحويل بين الحسابات بنجاح'
-                        : isPay
-                          ? 'تم اعتماد وترحيل سند الصرف بنجاح'
-                          : 'تم اعتماد وترحيل سند القبض بنجاح',
-                      'ok',
-                    );
                     ctx.go('ORV-071');
 
                     const saved = (res as { doc?: DocRow } | null)?.doc;
@@ -3428,6 +3526,19 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                 </div>
               </div>
 
+              {reconcileError && (
+                <div className="p-2.5 rounded-[var(--r-tile)] bg-[var(--surface-2)] border border-[var(--expense)]/40 flex items-center justify-between gap-2">
+                  <span className="text-[12.5px] font-semibold text-[var(--expense)]">{reconcileError}</span>
+                  <button type="button" onClick={() => void loadBankReconciliations()} className={`${btnSecondary} min-h-[34px] px-2.5 text-xs shrink-0`}>
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>إعادة</span>
+                  </button>
+                </div>
+              )}
+              {reconcileLoading && !reconcileError && (
+                <div className="py-2 text-center text-xs font-medium text-[var(--text-muted)]">جاري تحميل محاضر التسوية...</div>
+              )}
+
               {bankReconciliations.length > 5 && (
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-2.5 pointer-events-none" />
@@ -3436,8 +3547,18 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                     value={reconcileSearch}
                     onChange={(e) => setReconcileSearch(e.target.value)}
                     placeholder="بحث في الملاحظات أو التواريخ..."
-                    className={`${inputCls} py-1.5 ps-8 text-xs`}
+                    className={`${inputCls} py-1.5 ps-8 ${reconcileSearch ? 'pe-9' : ''} text-xs`}
                   />
+                  {reconcileSearch && (
+                    <button
+                      type="button"
+                      aria-label="مسح البحث"
+                      onClick={() => setReconcileSearch('')}
+                      className="w-7 h-7 inline-flex items-center justify-center text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -3568,20 +3689,22 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                   <ChevronRight className="w-4 h-4 rtl:rotate-0 rotate-180" />
                   <span>الصندوق والبنوك</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    exportRowsCSV(
-                      `orvex-statement-${targetCode}.csv`,
-                      ['التاريخ', 'المستند', 'النوع', 'البيان', 'وارد (مدين)', 'صادر (دائن)', 'الرصيد المتراكم'],
-                      statementDisplay.map((r) => [r.date, r.code, labelKind(r.kind, ctx.lang), r.memo, r.debit, r.credit, r.balance]),
-                    )
-                  }
-                  className={btnSecondary}
-                >
-                  <FileSpreadsheet className="w-4 h-4" />
-                  <span>تصدير CSV</span>
-                </button>
+                {ctx.can('ORV-075', 'export') && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportRowsCSV(
+                        `orvex-statement-${targetCode}.csv`,
+                        ['التاريخ', 'المستند', 'النوع', 'البيان', 'وارد (مدين)', 'صادر (دائن)', 'الرصيد المتراكم'],
+                        statementDisplay.map((r) => [r.date, r.code, labelKind(r.kind, ctx.lang), r.memo, r.debit, r.credit, r.balance]),
+                      )
+                    }
+                    className={btnSecondary}
+                  >
+                    <FileSpreadsheet className="w-4 h-4" />
+                    <span>تصدير CSV</span>
+                  </button>
+                )}
                 <PrintButton />
               </div>
             }
@@ -3623,6 +3746,11 @@ export function CustodyCashExpensesViews({ ctx }: { ctx: AppCtx }) {
                 />
               </div>
             </div>
+            {stmtFromDate && stmtToDate && stmtFromDate > stmtToDate && (
+              <div className="text-[12px] font-bold text-[var(--expense)]">
+                تاريخ البداية يجب أن يسبق أو يساوي تاريخ النهاية.
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border)]">
               {/* Presets */}

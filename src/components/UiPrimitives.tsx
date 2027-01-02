@@ -208,8 +208,8 @@ export function QuickAction({
 
 /**
  * Official ORVEX Brand Logo SVG:
- * Full disc intersected by an X gap with the bottom sector highlighted in official brand orange,
- * paired cleanly with the light, wide-tracked ORVEX wordmark when requested.
+ * Rounded vertical O with top-right folded paper corner.
+ * Palette: turquoise #00A88F, dark fold #008773, dark #1F1F1F (light mode), light #E8EAED (dark mode).
  */
 export function OrvexLogo({
   size = 36,
@@ -222,47 +222,30 @@ export function OrvexLogo({
   logoDataUrl?: string;
   variant?: 'hero' | 'app' | 'plain';
 }) {
-  const rawUid = useId().replace(/:/g, '');
-  const gradId = `orv_g_${rawUid}`;
-  const sqId = `orv_s_${rawUid}`;
   const hasCustom = Boolean(logoDataUrl && logoDataUrl.startsWith('data:image/'));
+  const onDarkTile = variant === 'app';
 
   const svgNode = (
     <svg
       width={size}
       height={size}
-      viewBox="0 0 64 64"
+      viewBox="0 0 100 100"
       className="shrink-0"
       aria-label="شعار أورفكس"
     >
-      <defs>
-        <linearGradient id={gradId} x1="0.15" y1="0.2" x2="0.85" y2="0.85">
-          <stop offset="0%" stopColor="#1DB0A9" />
-          <stop offset="55%" stopColor="#0E8884" />
-          <stop offset="100%" stopColor="#086464" />
-        </linearGradient>
-        <linearGradient id={sqId} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#26C2BA" />
-          <stop offset="100%" stopColor="#129691" />
-        </linearGradient>
-      </defs>
       <path
-        d="M11 33.5 L25.5 48 L53 16"
-        fill="none"
-        stroke={`url(#${gradId})`}
-        strokeWidth="12.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
+        fillRule="evenodd"
+        className={onDarkTile ? 'fill-[#E8EAED]' : 'fill-[#1F1F1F] dark:fill-[#E8EAED]'}
+        d="M40,12 L52,12 L80,40 L80,68 A20,20 0 0,1 60,88 L40,88 A20,20 0 0,1 20,68 L20,32 A20,20 0 0,1 40,12 Z M44,28 L56,28 A8,8 0 0,1 64,36 L64,64 A8,8 0 0,1 56,72 L44,72 A8,8 0 0,1 36,64 L36,36 A8,8 0 0,1 44,28 Z"
       />
       <path
-        d="M11 33.5 L25.5 48 L35.5 36.5"
-        fill="none"
-        stroke={`url(#${sqId})`}
-        strokeWidth="12.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        opacity="0.94"
+        fill="#000000"
+        fillOpacity={onDarkTile ? 0.14 : 0.1}
+        d="M43,28 L52,12 L52,28 Z"
       />
+      <path fill="#008773" d="M64,40 L80,40 L80,43.5 L64,43.5 Z" />
+      <path fill="#00A88F" d="M52,12 L80,40 L60,40 Q52,40 52,32 Z" />
+      <path fill="#008773" d="M52,12 L80,40 L76.6,40 L52,15.4 Z" />
     </svg>
   );
 
@@ -273,12 +256,28 @@ export function OrvexLogo({
       style={{ width: size, height: size }}
       className="rounded-[var(--r-tile)] object-cover border border-[var(--bd)] bg-[var(--card)] shrink-0 shadow-[var(--shadow-sm)]"
     />
-  ) : variant === 'app' ? (
+  ) : onDarkTile ? (
     <span
       style={{ width: size, height: size }}
-      className="rounded-[var(--r-tile)] border border-[var(--bd)] bg-[var(--card)] inline-flex items-center justify-center shrink-0 shadow-[var(--shadow-sm)] p-1"
+      className="rounded-[var(--r-tile)] bg-[#1F1F1F] inline-flex items-center justify-center shrink-0 shadow-[var(--shadow-sm)] p-1"
     >
-      {svgNode}
+      <svg
+        width={Math.round(size * 0.8)}
+        height={Math.round(size * 0.8)}
+        viewBox="0 0 100 100"
+        className="shrink-0"
+        aria-label="شعار أورفكس"
+      >
+        <path
+          fill="#E8EAED"
+          fillRule="evenodd"
+          d="M40,12 L52,12 L80,40 L80,68 A20,20 0 0,1 60,88 L40,88 A20,20 0 0,1 20,68 L20,32 A20,20 0 0,1 40,12 Z M44,28 L56,28 A8,8 0 0,1 64,36 L64,64 A8,8 0 0,1 56,72 L44,72 A8,8 0 0,1 36,64 L36,36 A8,8 0 0,1 44,28 Z"
+        />
+        <path fill="#000000" fillOpacity={0.14} d="M43,28 L52,12 L52,28 Z" />
+        <path fill="#008773" d="M64,40 L80,40 L80,43.5 L64,43.5 Z" />
+        <path fill="#00A88F" d="M52,12 L80,40 L60,40 Q52,40 52,32 Z" />
+        <path fill="#008773" d="M52,12 L80,40 L76.6,40 L52,15.4 Z" />
+      </svg>
     </span>
   ) : (
     <span
@@ -294,11 +293,40 @@ export function OrvexLogo({
       {badgeNode}
       {showWordmark && (
         <div className="min-w-0 leading-tight">
-          <div className="font-semibold text-[15px] text-[var(--tx)] tracking-tight">
-            ORVEX <span className="opacity-45 font-normal">|</span> أورفكس
+          <div className="font-semibold text-[15px] text-[#1F1F1F] dark:text-[#E8EAED] tracking-tight">
+            <span className="text-[#00A88F]">O</span>RVE<span className="text-[#00A88F]">X</span>{' '}
+            <span className="opacity-45 font-normal">|</span> أورفكس
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Stacked official ORVEX brand lockup:
+ * Folded-corner O symbol on top, "أورفكس" below it, and "ORVEX" underneath.
+ * Uses dark #1F1F1F in light mode and #E8EAED in dark mode.
+ */
+export function OrvexBrandLockup({
+  size = 64,
+  className = '',
+}: {
+  size?: number;
+  className?: string;
+}) {
+  return (
+    <div className={`inline-flex flex-col items-center text-center select-none ${className}`}>
+      <OrvexLogo size={size} variant="plain" />
+      <div className="mt-1.5 text-[26px] font-extrabold leading-tight tracking-tight text-[#1F1F1F] dark:text-[#E8EAED]">
+        أورفكس
+      </div>
+      <div
+        dir="ltr"
+        className="mt-0.5 text-[16px] font-extrabold leading-none tracking-[0.26em] text-[#1F1F1F] dark:text-[#E8EAED]"
+      >
+        <span className="text-[#00A88F]">O</span>RVE<span className="text-[#00A88F]">X</span>
+      </div>
     </div>
   );
 }

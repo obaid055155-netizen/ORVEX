@@ -1,14 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   ChevronLeft,
   Download,
   FileSpreadsheet,
   FileText,
   Landmark,
+  Loader2,
   MessageCircle,
   Package,
   Receipt,
+  RefreshCw,
   ScanBarcode,
   Search,
   ShoppingBag,
@@ -25,12 +28,18 @@ import { exportReportTablePDF, exportRowsXLSX } from '../lib/exportPdfExcel';
 import { formatDateAr, formatMoney, formatNum, getLocalDateOffset, getLocalToday, labelKind } from '../lib/i18n';
 import {
   computeCashAndBankBalance,
+  computeCustomerAging,
   computeDocCashAmount,
   computeDocDiscountAmount,
   computePartyDocDelta,
   computePartyOpeningAsOf,
   isCashMovementIncluded,
+  isDocVoided,
+  isReversedDateRange,
+  isSaleKind,
+  labelInquiryDocStatusAr,
   labelPayMethodAr,
+  type CustomerAgingBucketRow,
 } from '../lib/inquiriesCalc';
 import { resolveFiscalYearRange } from '../shared/catalog';
 import { BarcodeScannerSheet } from './BarcodeScannerSheet';
@@ -162,6 +171,9 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
   const [selectedItemId, setSelectedItemId] = useState<string>('');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('');
   const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>('');
+  const [partySearch, setPartySearch] = useState('');
+  const [itemSearch, setItemSearch] = useState('');
+  const [missingBarcodeWarning, setMissingBarcodeWarning] = useState<string | null>(null);
 
   // Inline Options (matching the screenshot pattern)
   const [custDetailed, setCustDetailed] = useState(false);
@@ -178,13 +190,20 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
   const [cashShowOut, setCashShowOut] = useState(true);
 
   // RBAC permissions
+  const canViewInquiries = ctx.can('ORV-148', 'view');
+  const canExport = ctx.can('ORV-148', 'export');
+  const canOpenDoc = ctx.can('ORV-016', 'view');
   const canSales = ctx.can('ORV-012', 'view') || ctx.can('ORV-099', 'view');
   const canCustomers = ctx.can('ORV-022', 'view') || ctx.can('ORV-025', 'view');
-  const canAging = ctx.can('ORV-100', 'view') || canCustomers;
+  const canAging =
+    ctx.can('ORV-098', 'view') ||
+    ctx.can('ORV-100', 'view') ||
+    ctx.can('ORV-022', 'view') ||
+    ctx.can('ORV-027', 'view');
   const canPurchases = ctx.can('ORV-036', 'view') || ctx.can('ORV-099', 'view');
   const canSuppliers = ctx.can('ORV-030', 'view') || ctx.can('ORV-033', 'view');
   const canItems = ctx.can('ORV-042', 'view') || ctx.can('ORV-142', 'view');
-  const canCost = ctx.can('ORV-040', 'view') || ctx.can('ORV-042', 'edit');
+  const canCost = ctx.canViewCost ?? (ctx.can('ORV-040', 'view') || ctx.can('ORV-042', 'edit'));
   const canCash = ctx.can('ORV-071', 'view') || ctx.can('ORV-087', 'view');
   const canAccounting = ctx.can('ORV-087', 'view') || ctx.can('ORV-093', 'view') || ctx.can('ORV-094', 'view');
   const canExpenses = ctx.can('ORV-067', 'view');
@@ -192,9 +211,13 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
   const canTargets = ctx.can('ORV-109', 'view') || ctx.can('ORV-086', 'view');
   const canVisits = ctx.can('ORV-106', 'view') || ctx.can('ORV-108', 'view');
   const canEmployees = ctx.can('ORV-079', 'view') || ctx.can('ORV-083', 'view');
+  const canViewPayroll = ctx.user?.roleKey === 'owner' || ctx.can('ORV-084', 'view');
   const canActivity = ctx.can('ORV-077', 'view') || ctx.can('ORV-104', 'view');
 
+  const isDateRangeReversed = isReversedDateRange(dateFrom, dateTo);
+
   const inRange = (dateStr?: string | null) => {
+    if (isDateRangeReversed) return false;
     const d = String(dateStr || '').slice(0, 10);
     if (!d) return false;
     return (!dateFrom || d >= dateFrom) && (!dateTo || d <= dateTo);
@@ -204,6 +227,8 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
   const suppliers = useMemo(() => ctx.parties.filter((p) => p.type === 'supplier'), [ctx.parties]);
 
   const openInquiry = (id: InquiryId) => {
+    setPartySearch('');
+    setItemSearch('');
     if (id === 'cust_statement' || id === 'cust_invoices') {
       if (!selectedPartyId || !customers.some((c) => c.id === selectedPartyId)) {
         setSelectedPartyId(customers[0]?.id || '');
@@ -226,38 +251,184 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
     setActiveInquiry(id);
   };
 
-  const [periodServerDocs, setPeriodServerDocs] = useState<DocRow[] | null>(null);
+  const MAX_INQUIRY_PAGES = 25;
+  const INQUIRY_PAGE_SIZE = 200;
 
+  const [retryTick, setRetryTick] = useState(0);
+  const [serverDocsUpToTo, setServerDocsUpToTo] = useState<DocRow[] | null>(null);
+  const [docsLoading, setDocsLoading] = useState(false);
+  const [docsError, setDocsError] = useState<string | null>(null);
+  const [docsTruncated, setDocsTruncated] = useState(false);
+  const [docsTotalCount, setDocsTotalCount] = useState(0);
+
+  const [partyServerDocs, setPartyServerDocs] = useState<DocRow[] | null>(null);
+  const [partyDocsLoading, setPartyDocsLoading] = useState(false);
+  const [partyDocsError, setPartyDocsError] = useState<string | null>(null);
+  const [partyDocsTruncated, setPartyDocsTruncated] = useState(false);
+
+  const [agingData, setAgingData] = useState<{
+    parties: CustomerAgingBucketRow[];
+    buckets: { current: number; d31_60: number; d61_90: number; d90_plus: number; total: number };
+  } | null>(null);
+  const [agingLoading, setAgingLoading] = useState(false);
+  const [agingError, setAgingError] = useState<string | null>(null);
+
+  // Fetch all docs up to dateTo (NO from filter) so opening balances include ALL prior-period movements
   useEffect(() => {
-    if (!ctx.online) {
-      setPeriodServerDocs(null);
+    if (!canViewInquiries || !ctx.online) {
+      setServerDocsUpToTo(null);
+      setDocsLoading(false);
+      setDocsError(null);
+      setDocsTruncated(false);
+      setDocsTotalCount(0);
+      return;
+    }
+    if (isDateRangeReversed) {
+      setServerDocsUpToTo([]);
+      setDocsLoading(false);
+      setDocsError(null);
+      setDocsTruncated(false);
+      setDocsTotalCount(0);
       return;
     }
     let cancelled = false;
-    const loadAllPeriodDocs = async () => {
+    setDocsLoading(true);
+    setDocsError(null);
+    const loadDocs = async () => {
       const collected: DocRow[] = [];
       let page = 1;
-      while (page <= 25) {
-        const qs = new URLSearchParams({ paginated: '1', page: String(page), pageSize: '200' });
-        if (dateFrom) qs.set('from', dateFrom);
+      let hitCap = false;
+      let total = 0;
+      while (page <= MAX_INQUIRY_PAGES) {
+        const qs = new URLSearchParams({
+          paginated: '1',
+          page: String(page),
+          pageSize: String(INQUIRY_PAGE_SIZE),
+        });
         if (dateTo) qs.set('to', dateTo);
-        const res = await apiFetch<PaginatedDocsResponse>(`/api/docs?${qs.toString()}`);
+        const res = await apiFetch<PaginatedDocsResponse>(`/api/inquiries/docs?${qs.toString()}`);
         if (cancelled) return;
         collected.push(...(res.docs || []));
-        if (!res.pagination?.hasMore) break;
+        total = Number(res.pagination?.total || collected.length);
+        if (!res.pagination?.hasMore) {
+          hitCap = false;
+          break;
+        }
+        if (page === MAX_INQUIRY_PAGES) {
+          hitCap = true;
+          break;
+        }
         page += 1;
       }
-      if (!cancelled) setPeriodServerDocs(collected);
+      if (!cancelled) {
+        setServerDocsUpToTo(collected);
+        setDocsTruncated(hitCap);
+        setDocsTotalCount(total);
+        setDocsLoading(false);
+      }
     };
-    loadAllPeriodDocs().catch(() => {
-      if (!cancelled) setPeriodServerDocs(null);
+    loadDocs().catch((err) => {
+      if (!cancelled) {
+        setServerDocsUpToTo(null);
+        setDocsTruncated(false);
+        setDocsTotalCount(0);
+        setDocsError(err instanceof Error ? err.message : 'تعذر تحميل بيانات الاستعلامات من الخادم.');
+        setDocsLoading(false);
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [dateFrom, dateTo, ctx.online, ctx.docs.length]);
+  }, [canViewInquiries, dateTo, isDateRangeReversed, ctx.online, ctx.docs.length, retryTick]);
 
-  const effectiveDocs = periodServerDocs ?? ctx.docs;
+  // Fetch full historical aging report from the server (includes all open invoices prior to period)
+  useEffect(() => {
+    if (!canViewInquiries || !ctx.online || !canAging || activeInquiry !== 'cust_aging') {
+      return;
+    }
+    let cancelled = false;
+    setAgingLoading(true);
+    setAgingError(null);
+    apiFetch<{
+      parties: CustomerAgingBucketRow[];
+      buckets: { current: number; d31_60: number; d61_90: number; d90_plus: number; total: number };
+    }>('/api/reports/aging?type=receivable')
+      .then((res) => {
+        if (!cancelled) {
+          setAgingData(res);
+          setAgingLoading(false);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setAgingData(null);
+          setAgingError(err instanceof Error ? err.message : 'تعذر تحميل تقرير أعمار الديون من الخادم.');
+          setAgingLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canViewInquiries, canAging, ctx.online, activeInquiry, ctx.docs.length, retryTick]);
+
+  // When global docs hit the cap, fetch complete history for the selected party statement
+  useEffect(() => {
+    const isStatement = activeInquiry === 'cust_statement' || activeInquiry === 'sup_statement';
+    if (!canViewInquiries || !ctx.online || !isStatement || !selectedPartyId || !docsTruncated || isDateRangeReversed) {
+      setPartyServerDocs(null);
+      setPartyDocsLoading(false);
+      setPartyDocsError(null);
+      setPartyDocsTruncated(false);
+      return;
+    }
+    let cancelled = false;
+    setPartyDocsLoading(true);
+    setPartyDocsError(null);
+    const loadPartyDocs = async () => {
+      const collected: DocRow[] = [];
+      let page = 1;
+      let hitCap = false;
+      while (page <= MAX_INQUIRY_PAGES) {
+        const qs = new URLSearchParams({
+          paginated: '1',
+          partyId: selectedPartyId,
+          page: String(page),
+          pageSize: String(INQUIRY_PAGE_SIZE),
+        });
+        if (dateTo) qs.set('to', dateTo);
+        const res = await apiFetch<PaginatedDocsResponse>(`/api/inquiries/docs?${qs.toString()}`);
+        if (cancelled) return;
+        collected.push(...(res.docs || []));
+        if (!res.pagination?.hasMore) {
+          hitCap = false;
+          break;
+        }
+        if (page === MAX_INQUIRY_PAGES) {
+          hitCap = true;
+          break;
+        }
+        page += 1;
+      }
+      if (!cancelled) {
+        setPartyServerDocs(collected);
+        setPartyDocsTruncated(hitCap);
+        setPartyDocsLoading(false);
+      }
+    };
+    loadPartyDocs().catch((err) => {
+      if (!cancelled) {
+        setPartyServerDocs(null);
+        setPartyDocsTruncated(false);
+        setPartyDocsError(err instanceof Error ? err.message : 'تعذر تحميل كامل حركات الطرف من الخادم.');
+        setPartyDocsLoading(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [canViewInquiries, ctx.online, activeInquiry, selectedPartyId, docsTruncated, dateTo, isDateRangeReversed, retryTick]);
+
+  const effectiveDocs = serverDocsUpToTo ?? ctx.docs;
 
   // Compute live report for the active inquiry
   const report = useMemo<ComputedReport | null>(() => {
@@ -296,7 +467,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
             labelKind(d.kind, ctx.lang),
             d.party_name || 'نقدي',
             formatDateAr(d.date, ctx.lang),
-            d.status === 'posted' ? 'مرحل' : d.status === 'voided' ? 'ملغى' : 'مسودة',
+            labelInquiryDocStatusAr(d.status),
             formatMoney(d.total, d.currency || curr, ctx.lang),
           ]),
           rowDocIds: list.map((d) => d.id),
@@ -309,7 +480,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
 
       case 'profit_summary':
       case 'sales_profit': {
-        const sales = docsInPeriod.filter((d) => (d.kind === 'sale' || d.kind === 'pos') && d.status === 'posted');
+        const sales = docsInPeriod.filter((d) => isSaleKind(d.kind) && d.status === 'posted');
         const returns = docsInPeriod.filter((d) => d.kind === 'sale_return' && d.status === 'posted');
         const expenses = docsInPeriod.filter((d) => d.kind === 'expense' && d.status === 'posted' && d.source !== 'personal');
         const grossSales = sales.reduce((s, d) => s + Number(d.sub_total || d.total || 0), 0);
@@ -342,7 +513,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
 
       case 'sales_summary':
       case 'sales_invoices': {
-        const list = docsInPeriod.filter((d) => d.kind === 'sale' && d.status === 'posted');
+        const list = docsInPeriod.filter((d) => isSaleKind(d.kind) && d.status === 'posted');
         const total = list.reduce((s, d) => s + Number(d.total || 0), 0);
         const paid = list.reduce((s, d) => s + Number(d.paid || 0), 0);
         const rem = list.reduce((s, d) => s + Number(d.remaining || 0), 0);
@@ -374,7 +545,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
         const docIds: Array<string | undefined> = [];
         let totalDisc = 0;
         docsInPeriod
-          .filter((d) => (d.kind === 'sale' || d.kind === 'pos') && d.status === 'posted')
+          .filter((d) => isSaleKind(d.kind) && d.status === 'posted')
           .forEach((d) => {
             const disc = computeDocDiscountAmount(d);
             if (disc > 0) {
@@ -398,7 +569,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
       }
 
       case 'sales_credit': {
-        const list = docsInPeriod.filter((d) => d.kind === 'sale' && d.status === 'posted' && Number(d.remaining || 0) > 0);
+        const list = docsInPeriod.filter((d) => isSaleKind(d.kind) && d.status === 'posted' && Number(d.remaining || 0) > 0);
         const rem = list.reduce((s, d) => s + Number(d.remaining || 0), 0);
         return {
           id: activeInquiry,
@@ -448,7 +619,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
       case 'sales_voided':
       case 'pur_voided': {
         const isPur = activeInquiry === 'pur_voided';
-        const list = docsInPeriod.filter((d) => d.kind === (isPur ? 'purchase' : 'sale') && d.status === 'voided');
+        const list = docsInPeriod.filter((d) => (isPur ? d.kind === 'purchase' : isSaleKind(d.kind)) && isDocVoided(d.status));
         const tot = list.reduce((s, d) => s + Number(d.total || 0), 0);
         return {
           id: activeInquiry,
@@ -484,7 +655,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
             d.code,
             d.party_name || '—',
             formatDateAr(d.date, ctx.lang),
-            d.status === 'posted' ? 'مرحل' : 'مسودة',
+            labelInquiryDocStatusAr(d.status),
             formatMoney(d.total, curr, ctx.lang),
           ]),
           rowDocIds: list.map((d) => d.id),
@@ -498,7 +669,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
       case 'sales_tax_by_customer': {
         const map = new Map<string, { name: string; count: number; sub: number; tax: number; total: number }>();
         docsInPeriod
-          .filter((d) => d.kind === 'sale' && d.status === 'posted')
+          .filter((d) => isSaleKind(d.kind) && d.status === 'posted')
           .forEach((d) => {
             const key = d.party_id || 'cash';
             const prev = map.get(key) || { name: d.party_name || 'عملاء نقديين', count: 0, sub: 0, tax: 0, total: 0 };
@@ -560,18 +731,19 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
         const party = (isSup ? suppliers : customers).find((p) => p.id === selectedPartyId) || (isSup ? suppliers[0] : customers[0]);
         const hideCash = isSup ? supHideCash : custHideCash;
         const detailed = isSup ? supDetailed : custDetailed;
-        const docs = effectiveDocs
+        const statementDocs = partyServerDocs ?? effectiveDocs;
+        const docs = statementDocs
           .filter((d) => {
             if (!party || d.party_id !== party.id || d.status !== 'posted') return false;
             if (!inRange(d.date)) return false;
-            if (hideCash && d.pay_method === 'cash' && (d.kind === 'sale' || d.kind === 'purchase')) return false;
+            if (hideCash && d.pay_method === 'cash' && (isSaleKind(d.kind) || d.kind === 'purchase')) return false;
             if (!isSup && !custIncludeReturns && d.kind === 'sale_return') return false;
             return true;
           })
           .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
         const periodOpening = party
-          ? computePartyOpeningAsOf(Number(party.opening || 0), party.id, effectiveDocs, dateFrom, isSup)
+          ? computePartyOpeningAsOf(Number(party.opening || 0), party.id, statementDocs, dateFrom, isSup)
           : 0;
         let running = periodOpening;
         const rows: Array<Array<string | number>> = [];
@@ -644,7 +816,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
       case 'sup_invoices': {
         const isSup = activeInquiry === 'sup_invoices';
         const party = (isSup ? suppliers : customers).find((p) => p.id === selectedPartyId) || (isSup ? suppliers[0] : customers[0]);
-        const list = docsInPeriod.filter((d) => d.party_id === party?.id && d.kind === (isSup ? 'purchase' : 'sale'));
+        const list = docsInPeriod.filter((d) => d.party_id === party?.id && (isSup ? d.kind === 'purchase' : isSaleKind(d.kind)));
         const tot = list.filter((d) => d.status === 'posted').reduce((s, d) => s + Number(d.total || 0), 0);
         return {
           id: activeInquiry,
@@ -654,7 +826,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
           rows: list.map((d) => [
             d.code,
             formatDateAr(d.date, ctx.lang),
-            d.status === 'posted' ? 'مرحلة' : 'مسودة',
+            labelInquiryDocStatusAr(d.status),
             formatMoney(d.total, curr, ctx.lang),
             formatMoney(d.remaining, curr, ctx.lang),
           ]),
@@ -693,41 +865,29 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
       }
 
       case 'cust_aging': {
-        const nowMs = Date.now();
-        const openInvoices = effectiveDocs.filter(
-          (d) => d.status === 'posted' && (d.kind === 'sale' || d.kind === 'pos') && Number(d.remaining || 0) > 0.01,
-        );
-        const byParty = new Map<string, { name: string; b0: number; b30: number; b60: number; b90: number; total: number }>();
-        openInvoices.forEach((d) => {
-          const key = d.party_id || d.party_name || 'cash';
-          const rec = byParty.get(key) || { name: d.party_name || 'عميل', b0: 0, b30: 0, b60: 0, b90: 0, total: 0 };
-          const days = Math.max(0, Math.floor((nowMs - new Date(d.date).getTime()) / 86400000));
-          const rem = Number(d.remaining || 0);
-          if (days <= 30) rec.b0 += rem;
-          else if (days <= 60) rec.b30 += rem;
-          else if (days <= 90) rec.b60 += rem;
-          else rec.b90 += rem;
-          rec.total += rem;
-          byParty.set(key, rec);
-        });
-        const list = Array.from(byParty.values()).sort((a, b) => b.total - a.total);
-        const grand = list.reduce((s, x) => s + x.total, 0);
-        const overdue60 = list.reduce((s, x) => s + x.b60 + x.b90, 0);
+        const computed = agingData
+          ? {
+              parties: agingData.parties,
+              total: agingData.buckets.total,
+              overdue60: agingData.buckets.d61_90 + agingData.buckets.d90_plus,
+            }
+          : computeCustomerAging(effectiveDocs);
         return {
           id: activeInquiry,
           title: 'أعمار ديون العملاء',
-          subtitle: 'تصنيف الذمم حسب أيام التأخر',
-          headers: ['العميل', '0-30 يوم', '31-60 يوم', '+60 يوم', 'الإجمالي'],
-          rows: list.map((x) => [
-            x.name,
-            formatMoney(x.b0, curr, ctx.lang),
-            formatMoney(x.b30, curr, ctx.lang),
-            formatMoney(x.b60 + x.b90, curr, ctx.lang),
+          subtitle: 'كافة الفواتير المفتوحة (بما فيها السابقة للفترة)',
+          headers: ['العميل', '0-30 يوم', '31-60 يوم', '61-90 يوم', '+90 يوم', 'الإجمالي'],
+          rows: computed.parties.map((x) => [
+            x.partyName,
+            formatMoney(x.current, curr, ctx.lang),
+            formatMoney(x.d31_60, curr, ctx.lang),
+            formatMoney(x.d61_90, curr, ctx.lang),
+            formatMoney(x.d90_plus, curr, ctx.lang),
             formatMoney(x.total, curr, ctx.lang),
           ]),
           summaryPairs: [
-            { label: 'إجمالي الذمم', value: formatMoney(grand, curr, ctx.lang) },
-            { label: 'متأخرة +60 يوم', value: formatMoney(overdue60, curr, ctx.lang) },
+            { label: 'إجمالي الذمم', value: formatMoney(computed.total, curr, ctx.lang) },
+            { label: 'متأخرة +60 يوم', value: formatMoney(computed.overdue60, curr, ctx.lang) },
           ],
         };
       }
@@ -885,7 +1045,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
           title: 'التحويلات والتسويات المخزنية',
           subtitle: periodSub,
           headers: ['المستند', 'النوع', 'البيان', 'التاريخ', 'الحالة'],
-          rows: list.map((d) => [d.code, labelKind(d.kind, ctx.lang), d.memo || d.reason || d.party_name || '—', formatDateAr(d.date, ctx.lang), d.status === 'posted' ? 'مرحل' : 'مسودة']),
+          rows: list.map((d) => [d.code, labelKind(d.kind, ctx.lang), d.memo || d.reason || d.party_name || '—', formatDateAr(d.date, ctx.lang), labelInquiryDocStatusAr(d.status)]),
           rowDocIds: list.map((d) => d.id),
           summaryPairs: [{ label: 'عدد العمليات', value: String(list.length) }],
         };
@@ -950,7 +1110,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
 
       case 'vat_return':
       case 'vat_return_net': {
-        const salesTax = docsInPeriod.filter((d) => d.kind === 'sale' && d.status === 'posted').reduce((s, d) => s + Number(d.tax_amount || 0), 0);
+        const salesTax = docsInPeriod.filter((d) => isSaleKind(d.kind) && d.status === 'posted').reduce((s, d) => s + Number(d.tax_amount || 0), 0);
         const saleRetTax = docsInPeriod.filter((d) => d.kind === 'sale_return' && d.status === 'posted').reduce((s, d) => s + Number(d.tax_amount || 0), 0);
         const purTax = docsInPeriod.filter((d) => d.kind === 'purchase' && d.status === 'posted').reduce((s, d) => s + Number(d.tax_amount || 0), 0);
         const purRetTax = docsInPeriod.filter((d) => d.kind === 'purchase_return' && d.status === 'posted').reduce((s, d) => s + Number(d.tax_amount || 0), 0);
@@ -1114,10 +1274,15 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
           id: activeInquiry,
           title: 'الموظفون وسجل الحضور',
           subtitle: periodSub,
-          headers: ['الموظف', 'المسمى', 'أيام الحضور', 'الراتب الأساسي'],
+          headers: ['الموظف', 'المسمى', 'أيام الحضور', ...(canViewPayroll ? ['الراتب الأساسي'] : [])],
           rows: emps.map((e) => {
             const empAtt = att.filter((a) => a.employee_id === e.id).length;
-            return [e.name, e.job || '—', `${empAtt} يوم`, formatMoney(e.salary, curr, ctx.lang)];
+            return [
+              e.name,
+              e.job || '—',
+              `${empAtt} يوم`,
+              ...(canViewPayroll ? [formatMoney(e.salary, curr, ctx.lang)] : []),
+            ];
           }),
           summaryPairs: [
             { label: 'عدد الموظفين', value: String(emps.length) },
@@ -1132,6 +1297,8 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
   }, [
     activeInquiry,
     effectiveDocs,
+    partyServerDocs,
+    agingData,
     ctx.items,
     ctx.warehouses,
     ctx.custodyList,
@@ -1145,10 +1312,12 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
     suppliers,
     dateFrom,
     dateTo,
+    isDateRangeReversed,
     curr,
     taxMul,
     taxPct,
     canCost,
+    canViewPayroll,
     selectedPartyId,
     selectedItemId,
     selectedCategoryId,
@@ -1397,6 +1566,20 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
     })
     .filter((cat) => cat.items.length > 0);
 
+  const verifyServerExport = async (format: 'pdf' | 'xlsx' | 'whatsapp') => {
+    if (!report) return false;
+    if (!canExport) {
+      ctx.notify('لا تملك صلاحية تصدير تقارير الاستعلامات.', 'err');
+      return false;
+    }
+    if (!ctx.online) return true;
+    await apiFetch('/api/inquiries/export', {
+      method: 'POST',
+      body: JSON.stringify({ inquiryId: report.id, format, from: dateFrom, to: dateTo }),
+    });
+    return true;
+  };
+
   const handleExportPdf = async () => {
     if (!report) return;
     if (report.rows.length === 0) {
@@ -1404,6 +1587,8 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
       return;
     }
     try {
+      const ok = await verifyServerExport('pdf');
+      if (!ok) return;
       await exportReportTablePDF({
         filename: `orvex-${report.id}-${dateTo}`,
         title: report.title,
@@ -1421,13 +1606,15 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
     }
   };
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     if (!report) return;
     if (report.rows.length === 0) {
       ctx.notify('لا توجد بيانات لتصديرها في هذه الفترة.', 'warn');
       return;
     }
     try {
+      const ok = await verifyServerExport('xlsx');
+      if (!ok) return;
       exportRowsXLSX(
         `orvex-${report.id}-${dateTo}`,
         report.title.slice(0, 28),
@@ -1442,11 +1629,64 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
   };
 
   const buildWhatsAppShareUrl = () => {
-    if (!report) return '#';
+    if (!report || !canExport) return '#';
     const summaryText = report.summaryPairs.map((p) => `• ${p.label}: ${p.value}`).join('\n');
     const msg = `${ctx.settings.name || 'ORVEX'}\n${report.title}\n${report.subtitle}\n${summaryText}`;
     return `https://wa.me/?text=${encodeURIComponent(msg)}`;
   };
+
+  const filteredCustomerOptions = useMemo(() => {
+    const pq = partySearch.trim().toLowerCase();
+    if (!pq) return customers;
+    return customers.filter(
+      (c) =>
+        c.name.toLowerCase().includes(pq) ||
+        String(c.phone || '').toLowerCase().includes(pq) ||
+        String(c.shop_name || '').toLowerCase().includes(pq),
+    );
+  }, [customers, partySearch]);
+
+  const filteredSupplierOptions = useMemo(() => {
+    const pq = partySearch.trim().toLowerCase();
+    if (!pq) return suppliers;
+    return suppliers.filter(
+      (s) =>
+        s.name.toLowerCase().includes(pq) ||
+        String(s.phone || '').toLowerCase().includes(pq) ||
+        String(s.shop_name || '').toLowerCase().includes(pq),
+    );
+  }, [suppliers, partySearch]);
+
+  const filteredItemOptions = useMemo(() => {
+    const iq = itemSearch.trim().toLowerCase();
+    if (!iq) return ctx.items;
+    return ctx.items.filter(
+      (it) =>
+        it.name.toLowerCase().includes(iq) ||
+        String(it.barcode || '').toLowerCase().includes(iq) ||
+        String(it.sku || '').toLowerCase().includes(iq),
+    );
+  }, [ctx.items, itemSearch]);
+
+  if (!canViewInquiries) {
+    return (
+      <div className="space-y-3" data-testid="inquiries-module-view">
+        <ScreenHeader
+          code="ORV-148"
+          lang={ctx.lang}
+          title="الاستعلامات"
+          subtitle="استعلام وتقارير شاملة حسب الفترة مع تصدير فوري"
+        />
+        <EmptyState text="غير مصرح لك بعرض قسم الاستعلامات." />
+      </div>
+    );
+  }
+
+  const isAnyLoading = docsLoading || (activeInquiry === 'cust_aging' && agingLoading) || partyDocsLoading;
+  const activeError =
+    (activeInquiry === 'cust_aging' ? agingError : null) ||
+    partyDocsError ||
+    docsError;
 
   return (
     <div className="space-y-3" data-testid="inquiries-module-view">
@@ -1550,6 +1790,91 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
             </button>
           )}
         </div>
+
+        {/* Status & Validation Alerts */}
+        {isDateRangeReversed && (
+          <div
+            data-testid="inquiries-date-warning"
+            className="flex items-center justify-between gap-2 rounded-xl border border-[var(--wa)]/50 bg-[var(--wa)]/10 px-3 py-2 text-[12px] font-bold text-[var(--wa)]"
+          >
+            <span className="flex items-center gap-1.5 min-w-0">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>تاريخ البداية بعد تاريخ النهاية — يرجى تصحيح الفترة.</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setDateFrom(dateTo);
+                setDateTo(dateFrom);
+              }}
+              className="shrink-0 underline cursor-pointer"
+            >
+              تبديل
+            </button>
+          </div>
+        )}
+
+        {docsLoading && (
+          <div
+            data-testid="inquiries-loading"
+            className="flex items-center gap-2 rounded-xl border border-[var(--pri)]/30 bg-[var(--pri)]/5 px-3 py-2 text-[12px] font-bold text-[var(--pri)]"
+          >
+            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            <span>جاري تحميل بيانات الاستعلامات من الخادم...</span>
+          </div>
+        )}
+
+        {docsError && (
+          <div
+            data-testid="inquiries-error"
+            className="flex items-center justify-between gap-2 rounded-xl border border-[var(--er)]/40 bg-[var(--er)]/10 px-3 py-2 text-[12px] font-bold text-[var(--er)]"
+          >
+            <span className="flex items-center gap-1.5 min-w-0">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span className="truncate">{docsError}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setRetryTick((t) => t + 1)}
+              className="inline-flex items-center gap-1 shrink-0 underline cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>إعادة</span>
+            </button>
+          </div>
+        )}
+
+        {docsTruncated && !isDateRangeReversed && (
+          <div
+            data-testid="inquiries-cap-warning"
+            className="flex items-center gap-1.5 rounded-xl border border-[var(--wa)]/50 bg-[var(--wa)]/10 px-3 py-2 text-[11.5px] font-bold text-[var(--wa)]"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              تم الوصول إلى سقف التحميل ({formatNum(serverDocsUpToTo?.length || 0, 0)} من {formatNum(docsTotalCount, 0)} مستند) — ضيّق الفترة لدقة أعلى.
+            </span>
+          </div>
+        )}
+
+        {missingBarcodeWarning && (
+          <div
+            data-testid="inquiries-barcode-warning"
+            className="flex items-center justify-between gap-2 rounded-xl border border-[var(--wa)]/50 bg-[var(--wa)]/10 px-3 py-2 text-[12px] font-bold text-[var(--wa)]"
+          >
+            <span className="flex items-center gap-1.5 min-w-0">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>الباركود غير موجود: {missingBarcodeWarning}</span>
+            </span>
+            <button
+              type="button"
+              aria-label="إغلاق تنبيه الباركود"
+              onClick={() => setMissingBarcodeWarning(null)}
+              className="w-6 h-6 inline-flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Categorized Inquiry List (Matching Screenshot Architecture) */}
@@ -1609,13 +1934,13 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
         subtitle={report?.subtitle || ''}
         wide
         footer={
-          report ? (
+          report && canExport ? (
             <div className="w-full flex items-center gap-2">
-              <button type="button" onClick={handleExportPdf} className={`${btnPrimary} flex-1`}>
+              <button type="button" data-testid="inquiry-export-pdf" onClick={() => void handleExportPdf()} className={`${btnPrimary} flex-1`}>
                 <Download className="w-4 h-4" />
                 <span>PDF</span>
               </button>
-              <button type="button" onClick={handleExportExcel} className={`${btnSecondary} flex-1`}>
+              <button type="button" data-testid="inquiry-export-excel" onClick={() => void handleExportExcel()} className={`${btnSecondary} flex-1`}>
                 <FileSpreadsheet className="w-4 h-4" />
                 <span>Excel</span>
               </button>
@@ -1623,6 +1948,7 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
                 href={buildWhatsAppShareUrl()}
                 target="_blank"
                 rel="noopener noreferrer"
+                data-testid="inquiry-export-whatsapp"
                 className={`${btnSecondary} px-3 text-[var(--ok)]`}
                 aria-label="مشاركة عبر واتساب"
               >
@@ -1634,54 +1960,163 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
       >
         {report && (
           <div className="space-y-3" data-testid="inquiry-result-sheet">
-            {/* Contextual Target Selector inside Result Sheet */}
+            {isDateRangeReversed && (
+              <div className="flex items-center gap-1.5 rounded-xl border border-[var(--wa)]/50 bg-[var(--wa)]/10 px-3 py-2 text-[12px] font-bold text-[var(--wa)]">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>تاريخ البداية بعد تاريخ النهاية — يرجى تصحيح الفترة.</span>
+              </div>
+            )}
+            {isAnyLoading && (
+              <div className="flex items-center gap-2 rounded-xl border border-[var(--pri)]/30 bg-[var(--pri)]/5 px-3 py-2 text-[12px] font-bold text-[var(--pri)]">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>جاري تحديث بيانات التقرير...</span>
+              </div>
+            )}
+            {activeError && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--er)]/40 bg-[var(--er)]/10 px-3 py-2 text-[12px] font-bold text-[var(--er)]">
+                <span className="truncate">{activeError}</span>
+                <button
+                  type="button"
+                  onClick={() => setRetryTick((t) => t + 1)}
+                  className="shrink-0 underline cursor-pointer"
+                >
+                  إعادة
+                </button>
+              </div>
+            )}
+            {(partyDocsTruncated || (docsTruncated && activeInquiry !== 'cust_aging' && !partyServerDocs)) && !isDateRangeReversed && (
+              <div className="flex items-center gap-1.5 rounded-xl border border-[var(--wa)]/50 bg-[var(--wa)]/10 px-3 py-2 text-[11.5px] font-bold text-[var(--wa)]">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>النتائج وصلت لسقف التحميل — قد تكون هناك حركات أقدم غير محملة.</span>
+              </div>
+            )}
+
+            {/* Contextual Searchable Target Selector inside Result Sheet */}
             {(activeInquiry === 'cust_statement' || activeInquiry === 'cust_invoices') && customers.length > 0 && (
-              <div>
-                <label className="block text-[11.5px] font-bold text-[var(--mu)] mb-1">اختر العميل</label>
+              <div className="space-y-1.5">
+                <label className="block text-[11.5px] font-bold text-[var(--mu)]">اختر العميل</label>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[var(--mu)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                  <input
+                    type="text"
+                    data-testid="inquiry-customer-search"
+                    value={partySearch}
+                    onChange={(e) => setPartySearch(e.target.value)}
+                    placeholder="ابحث بالاسم أو الجوال..."
+                    className={`${inputCls} min-h-[36px] py-1 ps-9 pe-8 text-[12.5px]`}
+                  />
+                  {partySearch && (
+                    <button
+                      type="button"
+                      onClick={() => setPartySearch('')}
+                      aria-label="مسح بحث العميل"
+                      className="w-7 h-7 inline-flex items-center justify-center text-[var(--mu)] absolute top-1/2 -translate-y-1/2 end-1 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
                 <select
+                  data-testid="inquiry-customer-select"
                   className={inputCls}
-                  value={selectedPartyId}
+                  value={filteredCustomerOptions.some((c) => c.id === selectedPartyId) ? selectedPartyId : (filteredCustomerOptions[0]?.id || selectedPartyId)}
                   onChange={(e) => setSelectedPartyId(e.target.value)}
                 >
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({formatMoney(c.balance, curr, ctx.lang)})
-                    </option>
-                  ))}
+                  {filteredCustomerOptions.length === 0 ? (
+                    <option value="">لا يوجد عملاء مطابقون</option>
+                  ) : (
+                    filteredCustomerOptions.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({formatMoney(c.balance, curr, ctx.lang)})
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
             )}
 
             {(activeInquiry === 'sup_statement' || activeInquiry === 'sup_invoices') && suppliers.length > 0 && (
-              <div>
-                <label className="block text-[11.5px] font-bold text-[var(--mu)] mb-1">اختر المورد</label>
+              <div className="space-y-1.5">
+                <label className="block text-[11.5px] font-bold text-[var(--mu)]">اختر المورد</label>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[var(--mu)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                  <input
+                    type="text"
+                    data-testid="inquiry-supplier-search"
+                    value={partySearch}
+                    onChange={(e) => setPartySearch(e.target.value)}
+                    placeholder="ابحث بالاسم أو الجوال..."
+                    className={`${inputCls} min-h-[36px] py-1 ps-9 pe-8 text-[12.5px]`}
+                  />
+                  {partySearch && (
+                    <button
+                      type="button"
+                      onClick={() => setPartySearch('')}
+                      aria-label="مسح بحث المورد"
+                      className="w-7 h-7 inline-flex items-center justify-center text-[var(--mu)] absolute top-1/2 -translate-y-1/2 end-1 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
                 <select
+                  data-testid="inquiry-supplier-select"
                   className={inputCls}
-                  value={selectedPartyId}
+                  value={filteredSupplierOptions.some((s) => s.id === selectedPartyId) ? selectedPartyId : (filteredSupplierOptions[0]?.id || selectedPartyId)}
                   onChange={(e) => setSelectedPartyId(e.target.value)}
                 >
-                  {suppliers.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({formatMoney(s.balance, curr, ctx.lang)})
-                    </option>
-                  ))}
+                  {filteredSupplierOptions.length === 0 ? (
+                    <option value="">لا يوجد موردون مطابقون</option>
+                  ) : (
+                    filteredSupplierOptions.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({formatMoney(s.balance, curr, ctx.lang)})
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
             )}
 
             {activeInquiry === 'inv_item_movement' && ctx.items.length > 0 && (
-              <div>
-                <label className="block text-[11.5px] font-bold text-[var(--mu)] mb-1">اختر الصنف</label>
+              <div className="space-y-1.5">
+                <label className="block text-[11.5px] font-bold text-[var(--mu)]">اختر الصنف</label>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[var(--mu)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                  <input
+                    type="text"
+                    data-testid="inquiry-item-search"
+                    value={itemSearch}
+                    onChange={(e) => setItemSearch(e.target.value)}
+                    placeholder="ابحث بالاسم أو الباركود أو الرمز..."
+                    className={`${inputCls} min-h-[36px] py-1 ps-9 pe-8 text-[12.5px]`}
+                  />
+                  {itemSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setItemSearch('')}
+                      aria-label="مسح بحث الصنف"
+                      className="w-7 h-7 inline-flex items-center justify-center text-[var(--mu)] absolute top-1/2 -translate-y-1/2 end-1 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
                 <select
+                  data-testid="inquiry-item-select"
                   className={inputCls}
-                  value={selectedItemId}
+                  value={filteredItemOptions.some((it) => it.id === selectedItemId) ? selectedItemId : (filteredItemOptions[0]?.id || selectedItemId)}
                   onChange={(e) => setSelectedItemId(e.target.value)}
                 >
-                  {ctx.items.map((it) => (
-                    <option key={it.id} value={it.id}>
-                      {it.name} ({formatNum(it.stockQty)} {it.unit_name || ''})
-                    </option>
-                  ))}
+                  {filteredItemOptions.length === 0 ? (
+                    <option value="">لا توجد أصناف مطابقة</option>
+                  ) : (
+                    filteredItemOptions.map((it) => (
+                      <option key={it.id} value={it.id}>
+                        {it.name} ({formatNum(it.stockQty)} {it.unit_name || ''})
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
             )}
@@ -1742,18 +2177,19 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
               <div className="space-y-2">
                 {report.rows.map((row, idx) => {
                   const docId = report.rowDocIds?.[idx];
+                  const canClickDoc = Boolean(docId && canOpenDoc);
                   const isSimplePair = report.headers.length === 2;
                   return (
                     <div
                       key={idx}
                       onClick={() => {
-                        if (docId) {
+                        if (canClickDoc && docId) {
                           setActiveInquiry(null);
                           ctx.go('ORV-016', { docId });
                         }
                       }}
                       className={`p-3 rounded-xl border border-[var(--bd)] bg-[var(--card)] ${
-                        docId ? 'cursor-pointer hover:border-[var(--pri)]/50 active:scale-[0.99] transition-all' : ''
+                        canClickDoc ? 'cursor-pointer hover:border-[var(--pri)]/50 active:scale-[0.99] transition-all' : ''
                       }`}
                     >
                       {isSimplePair ? (
@@ -1798,12 +2234,20 @@ export function InquiriesView({ ctx }: { ctx: AppCtx }) {
         open={scannerOpen}
         muteSound={ctx.settings.muteSounds}
         onDetected={(code) => {
-          const found = ctx.items.find((it) => it.barcode === code || it.sku === code);
+          const trimmed = String(code || '').trim();
+          const lowered = trimmed.toLowerCase();
+          const found = ctx.items.find(
+            (it) =>
+              String(it.barcode || '').trim() === trimmed ||
+              String(it.sku || '').trim().toLowerCase() === lowered,
+          );
           if (found) {
+            setMissingBarcodeWarning(null);
             setSelectedItemId(found.id);
             setActiveInquiry('inv_item_movement');
           } else {
-            setActiveInquiry('inv_price_lookup');
+            setMissingBarcodeWarning(trimmed || '—');
+            ctx.notify(`الباركود "${trimmed}" غير موجود في الأصناف.`, 'warn');
           }
         }}
         onClose={() => setScannerOpen(false)}

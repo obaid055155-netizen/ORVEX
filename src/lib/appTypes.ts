@@ -161,7 +161,24 @@ export interface OperationsBundle {
   notifications: Array<{ id: string; kind: string; text: string; screen: string; read: number; at: string }>;
   employees?: Array<{ id: string; name: string; job: string; salary: number; allowance: number; phone: string; branch_id?: string | null; user_id?: string | null; active: number }>;
   attendance?: Array<{ id: string; employee_id: string; date: string; check_in: string; check_out: string | null; status: string }>;
-  visits?: Array<{ id: string; party_id: string; party_name: string; rep_id: string | null; date: string; time: string; status: string; result: string; notes: string; sort_order: number; lat: number | null; lng: number | null }>;
+  visits?: Array<{
+    id: string;
+    party_id: string;
+    party_name: string;
+    party_shop_name?: string | null;
+    party_phone?: string | null;
+    party_address?: string | null;
+    party_city?: string | null;
+    rep_id: string | null;
+    date: string;
+    time: string;
+    status: string;
+    result: string;
+    notes: string;
+    sort_order: number;
+    lat: number | null;
+    lng: number | null;
+  }>;
   tasks?: Array<{ id: string; title: string; date: string; done: number; rep_id: string | null }>;
   assets?: Array<{ id: string; name: string; category: string; cost: number; life_years: number; method: string; accum: number; status: string; created_at: string }>;
   shifts?: Array<{ id: string; code: string; opening: number; expected: number; actual: number; diff: number; status: string; opened_at: string; closed_at: string | null }>;
@@ -315,6 +332,8 @@ export interface AppCtx {
   approvals: Array<{ id: string; kind: string; summary: string; amount: number; requested_by_name: string; status: string; reviewed_by: string | null; review_reason: string | null; created_at: string }>;
   accounting: AccountingOverview | null;
   ops: OperationsBundle | null;
+  opsError?: string;
+  canViewCost?: boolean;
   targetsBundle: TargetsBundle | null;
   setLang: (l: Lang) => void;
   setDark: (d: boolean) => void;

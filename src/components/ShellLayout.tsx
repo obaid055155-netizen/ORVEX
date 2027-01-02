@@ -478,10 +478,11 @@ export function ShellLayout({
           }}
           className="flex items-center gap-2.5 min-w-0 min-h-[48px] text-start cursor-pointer"
         >
-          <OrvexLogo size={36} variant="plain" logoDataUrl={ctx.settings.logoDataUrl} />
+          <OrvexLogo size={36} variant="plain" />
           <div className="min-w-0">
-            <div className="font-bold text-[15.5px] text-[var(--tx)] leading-[1.35]">
-              ORVEX <span className="opacity-40 font-medium">|</span> أورفكس
+            <div className="font-bold text-[15.5px] text-[#1F1F1F] dark:text-[#E8EAED] leading-[1.35]">
+              أورفكس <span className="opacity-40 font-medium">|</span>{' '}
+              <span dir="ltr"><span className="text-[#00A88F]">O</span>RVE<span className="text-[#00A88F]">X</span></span>
             </div>
             <div className="text-[12.5px] font-medium text-[var(--mu)] leading-[1.4] truncate">{ctx.settings.name}</div>
           </div>

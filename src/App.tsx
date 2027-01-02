@@ -14,7 +14,7 @@ import { SalesPurchasesViews } from './components/SalesPurchasesViews';
 import { SettingsCenterView } from './components/SettingsCenterView';
 import { ShellLayout } from './components/ShellLayout';
 import { TargetsPerformanceViews } from './components/TargetsPerformanceViews';
-import { OrvexLogo, btnDanger, btnPrimary, btnSecondary, cardCls, inputCls } from './components/UiPrimitives';
+import { OrvexBrandLockup, OrvexLogo, btnDanger, btnPrimary, btnSecondary, cardCls, inputCls } from './components/UiPrimitives';
 import {
   apiFetch,
   clearAssistantHistoryStorage,
@@ -131,6 +131,8 @@ export default function App() {
   const [approvals, setApprovals] = useState<AppCtx['approvals']>([]);
   const [accounting, setAccounting] = useState<AccountingOverview | null>(null);
   const [ops, setOps] = useState<OperationsBundle | null>(null);
+  const [opsError, setOpsError] = useState<string>('');
+  const [canViewCost, setCanViewCost] = useState<boolean>(true);
   const [targetsBundle, setTargetsBundle] = useState<TargetsBundle | null>(null);
   const [toast, setToast] = useState<{ msg: string; tone: 'ok' | 'err' | 'warn' } | null>(null);
   const [appLocked, setAppLocked] = useState(false);
@@ -555,7 +557,13 @@ export default function App() {
       setDashboard(dashRes.value);
       setSettings(dashRes.value.settings);
     }
-    if (opsRes.status === 'fulfilled') setOps(opsRes.value);
+    if (opsRes.status === 'fulfilled') {
+      setOps(opsRes.value);
+      setOpsError('');
+    } else {
+      const reason = opsRes.reason;
+      setOpsError(reason instanceof Error ? reason.message : 'تعذر تحميل بيانات التشغيل والموظفين.');
+    }
 
     // Platform Admin is blocked from tenant financial endpoints
     if (user.roleKey === 'platform') {
@@ -581,7 +589,10 @@ export default function App() {
       can('ORV-098', 'view') ||
       can('ORV-099', 'view') ||
       can('ORV-100', 'view') ||
+      can('ORV-105', 'view') ||
       can('ORV-106', 'view') ||
+      can('ORV-107', 'view') ||
+      can('ORV-108', 'view') ||
       can('ORV-147', 'view') ||
       can('ORV-147', 'add');
     const canItems =
@@ -594,6 +605,7 @@ export default function App() {
       can('ORV-098', 'view') ||
       can('ORV-099', 'view') ||
       can('ORV-102', 'view') ||
+      can('ORV-105', 'view') ||
       can('ORV-147', 'view') ||
       can('ORV-147', 'add');
     const canDocs =
@@ -604,6 +616,7 @@ export default function App() {
       can('ORV-070', 'view') ||
       can('ORV-027', 'view') ||
       can('ORV-071', 'view') ||
+      can('ORV-084', 'view') ||
       can('ORV-087', 'view') ||
       can('ORV-088', 'view') ||
       can('ORV-090', 'view') ||
@@ -613,6 +626,7 @@ export default function App() {
       can('ORV-101', 'view') ||
       can('ORV-102', 'view') ||
       can('ORV-104', 'view') ||
+      can('ORV-105', 'view') ||
       can('ORV-126', 'view') ||
       can('ORV-127', 'view') ||
       can('ORV-128', 'view') ||
@@ -645,6 +659,7 @@ export default function App() {
       can('ORV-066', 'view') ||
       can('ORV-066', 'add') ||
       can('ORV-101', 'view') ||
+      can('ORV-105', 'view') ||
       can('ORV-007', 'view');
     const canApprovals =
       can('ORV-063', 'view') ||
@@ -653,18 +668,19 @@ export default function App() {
       can('ORV-064', 'view') ||
       can('ORV-066', 'view') ||
       can('ORV-007', 'view');
-    const canTargets = can('ORV-109', 'view') || can('ORV-085', 'view') || can('ORV-086', 'view') || can('ORV-103', 'view');
+    const canTargets = can('ORV-109', 'view') || can('ORV-085', 'view') || can('ORV-086', 'view') || can('ORV-103', 'view') || can('ORV-105', 'view');
 
     const [partiesRes, itemsRes, docsRes, custRes, appRes, accRes, tgtRes] = await Promise.allSettled([
       canParties ? apiFetch<{ parties: PartyRow[] }>('/api/parties', { cacheKey: `parties:${tId}:${uId}` }) : Promise.resolve(null),
       canItems
-        ? apiFetch<{ items: ItemRow[]; categories: typeof categories; units: typeof units; warehouses: typeof warehouses }>('/api/inventory/items', {
+        ? apiFetch<{ items: ItemRow[]; categories: typeof categories; units: typeof units; warehouses: typeof warehouses; canViewCost?: boolean }>('/api/inventory/items', {
             cacheKey: `items:${tId}:${uId}`,
           })
         : Promise.resolve(null),
       canDocs ? apiFetch<{ docs: DocRow[] }>('/api/docs', { cacheKey: `docs:${tId}:${uId}` }) : Promise.resolve(null),
       canCustody ? apiFetch<{ custody: CustodySummaryRow[] }>('/api/custody/summary', { cacheKey: `cust:${tId}:${uId}` }) : Promise.resolve(null),
       canApprovals ? apiFetch<{ approvals: AppCtx['approvals'] }>('/api/approvals', { cacheKey: `appr:${tId}:${uId}` }) : Promise.resolve(null),
+      can('ORV-084', 'view') ||
       can('ORV-087', 'view') ||
       can('ORV-088', 'view') ||
       can('ORV-089', 'view') ||
@@ -678,6 +694,7 @@ export default function App() {
       can('ORV-096', 'view') ||
       can('ORV-097', 'view') ||
       can('ORV-104', 'view') ||
+      can('ORV-105', 'view') ||
       can('ORV-126', 'view') ||
       can('ORV-127', 'view') ||
       can('ORV-128', 'view') ||
@@ -712,17 +729,20 @@ export default function App() {
         setCategories(itemsRes.value.categories || []);
         setUnits(itemsRes.value.units || []);
         setWarehouses(itemsRes.value.warehouses || []);
+        setCanViewCost(itemsRes.value.canViewCost ?? true);
       } else {
         setItems([]);
         setCategories([]);
         setUnits([]);
         setWarehouses([]);
+        setCanViewCost(false);
       }
     } else if (isAuthError(itemsRes.reason)) {
       setItems([]);
       setCategories([]);
       setUnits([]);
       setWarehouses([]);
+      setCanViewCost(false);
     }
     if (docsRes.status === 'fulfilled') {
       if (docsRes.value) setDocs(docsRes.value.docs || []);
@@ -1087,8 +1107,7 @@ export default function App() {
     return (
       <div className="min-h-dvh flex items-center justify-center bg-[var(--bg)] text-[var(--text)] px-6">
         <div className="flex flex-col items-center gap-3 text-center">
-          <OrvexLogo size={48} />
-          <div className="text-sm font-bold tracking-tight text-[var(--text)]">ORVEX · أورفكس</div>
+          <OrvexBrandLockup size={58} />
           <div className="text-xs text-[var(--text-muted)]">جاري تجهيز مساحة العمل...</div>
         </div>
       </div>
@@ -1236,6 +1255,8 @@ export default function App() {
     approvals,
     accounting,
     ops,
+    opsError,
+    canViewCost,
     targetsBundle,
     setLang,
     setDark,

@@ -16,7 +16,7 @@ import {
 import { apiFetch, setAuthToken } from '../lib/api';
 import { ARAB_COUNTRIES, CURRENCIES } from '../shared/catalog';
 import type { TenantSettings, UserSession } from '../shared/types';
-import { OrvexLogo, btnPrimary, btnSecondary, cardCls, inputCls } from './UiPrimitives';
+import { OrvexBrandLockup, OrvexLogo, btnPrimary, btnSecondary, cardCls, inputCls } from './UiPrimitives';
 
 export function AuthViews({
   authScreen,
@@ -36,6 +36,8 @@ export function AuthViews({
   const [email, setEmail] = useState(demoMode ? 'owner@orvex.app' : '');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
+  const [requires2FA, setRequires2FA] = useState(false);
+  const [twoFactorCode, setTwoFactorCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -44,12 +46,15 @@ export function AuthViews({
   const [regEmail, setRegEmail] = useState('');
   const [regPhone, setRegPhone] = useState('');
   const [regPass, setRegPass] = useState('');
+  const [showRegPass, setShowRegPass] = useState(false);
   const [regTemplate, setRegTemplate] = useState<'retail' | 'distribution' | 'services' | 'enterprise'>('distribution');
   const [regCountry, setRegCountry] = useState('SA');
   const [regCurrency, setRegCurrency] = useState('SAR');
   const [regTaxEnabled, setRegTaxEnabled] = useState(true);
   const [regTaxRate, setRegTaxRate] = useState(15);
-  const [regOpeningCash, setRegOpeningCash] = useState(10000);
+  const [regOpeningCash, setRegOpeningCash] = useState<string>('0');
+  const [emailExists, setEmailExists] = useState(false);
+  const [checkingEmail, setCheckingEmail] = useState(false);
 
   // Auth history stack for exact Back navigation across ORV-001..ORV-006
   const [authHistory, setAuthHistory] = useState<Array<'ORV-001' | 'ORV-002' | 'ORV-003' | 'ORV-005' | 'ORV-006'>>([]);
@@ -80,12 +85,40 @@ export function AuthViews({
 
   async function handleLogin(loginEmail = email, loginPass = password) {
     setError('');
+    if (!loginEmail.trim() || !loginPass) {
+      setError('يرجى إدخال البريد أو رقم الجوال وكلمة المرور.');
+      return;
+    }
+    if (requires2FA && twoFactorCode.trim().length < 6) {
+      setError('يرجى إدخال رمز التحقق الثنائي المكون من 6 أرقام.');
+      return;
+    }
     setLoading(true);
     try {
-      const resp = await apiFetch<{ token: string; user: UserSession; settings: TenantSettings }>('/api/auth/login', {
+      const resp = await apiFetch<{
+        token?: string;
+        user?: UserSession;
+        settings?: TenantSettings;
+        requires2FA?: boolean;
+        message?: string;
+      }>('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email: loginEmail, password: loginPass }),
+        body: JSON.stringify({
+          email: loginEmail.trim(),
+          password: loginPass,
+          ...(requires2FA ? { twoFactorCode: twoFactorCode.trim() } : {}),
+        }),
       });
+      if (resp.requires2FA) {
+        setRequires2FA(true);
+        setError(resp.message || 'يرجى إدخال رمز التحقق الثنائي (2FA).');
+        return;
+      }
+      if (!resp.token || !resp.user || !resp.settings) {
+        throw new Error('استجابة دخول غير مكتملة من الخادم.');
+      }
+      setRequires2FA(false);
+      setTwoFactorCode('');
       setAuthToken(resp.token);
       onAuthenticated(resp.user, resp.settings);
     } catch (err) {
@@ -97,27 +130,41 @@ export function AuthViews({
 
   async function handleCompleteWizard(skipOpening = false) {
     setError('');
+    setEmailExists(false);
+    if (regTaxEnabled && (!Number.isFinite(regTaxRate) || regTaxRate < 0 || regTaxRate > 100)) {
+      setError('نسبة الضريبة يجب أن تكون بين 0 و 100.');
+      return;
+    }
+    const parsedOpeningCash = skipOpening || regOpeningCash.trim() === '' ? 0 : Number(regOpeningCash);
+    if (!skipOpening && (!Number.isFinite(parsedOpeningCash) || parsedOpeningCash < 0)) {
+      setError('العهدة الافتتاحية يجب أن تكون رقماً غير سالب.');
+      return;
+    }
     setLoading(true);
     try {
       const resp = await apiFetch<{ token: string; user: UserSession; settings: TenantSettings }>('/api/auth/register', {
         method: 'POST',
         body: JSON.stringify({
-          name: regName,
-          email: regEmail,
-          phone: regPhone,
+          name: regName.trim(),
+          email: regEmail.trim().toLowerCase(),
+          phone: regPhone.trim(),
           password: regPass,
           activityTemplate: regTemplate,
           country: regCountry,
           currency: regCurrency,
           taxEnabled: regTaxEnabled,
           taxRate: regTaxRate,
-          openingCash: skipOpening ? 0 : Number(regOpeningCash || 0),
+          openingCash: skipOpening ? 0 : parsedOpeningCash,
         }),
       });
       setAuthToken(resp.token);
       onAuthenticated(resp.user, resp.settings);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر إنشاء الحساب');
+      const msg = err instanceof Error ? err.message : 'تعذر إنشاء الحساب';
+      if (msg.includes('مسجل مسبقاً')) {
+        setEmailExists(true);
+      }
+      setError(msg);
     } finally {
       setLoading(false);
     }
@@ -152,10 +199,11 @@ export function AuthViews({
               onClick={() => goAuth('ORV-001')}
               className="flex items-center gap-2.5 min-h-[44px] text-start cursor-pointer min-w-0"
             >
-              <OrvexLogo size={34} variant="app" />
+              <OrvexLogo size={32} variant="plain" />
               <div className="min-w-0">
-                <div className="font-semibold text-[14px] leading-tight text-[var(--tx)] truncate">
-                  ORVEX <span className="opacity-40 font-normal">|</span> أورفكس
+                <div className="font-semibold text-[14px] leading-tight text-[#1F1F1F] dark:text-[#E8EAED] truncate">
+                  أورفكس <span className="opacity-40 font-normal">|</span>{' '}
+                  <span dir="ltr"><span className="text-[#00A88F]">O</span>RVE<span className="text-[#00A88F]">X</span></span>
                 </div>
               </div>
             </button>
@@ -196,17 +244,12 @@ export function AuthViews({
       <main className="flex-1 w-full max-w-[460px] mx-auto px-4 pt-5 pb-[max(2rem,env(safe-area-inset-bottom))] flex flex-col justify-center">
         {/* ORV-001 WELCOME */}
         {authScreen === 'ORV-001' && (
-          <div className="space-y-4">
+          <div data-testid="welcome-view" className="space-y-4">
             <section className={`${cardCls} p-5 space-y-4 flex flex-col justify-between`}>
               <div className="space-y-4">
-                <div className="flex items-center gap-3 pb-3 border-b border-[var(--bd)]">
-                  <OrvexLogo size={50} variant="app" />
-                  <div>
-                    <div className="text-[18px] font-bold text-[var(--tx)]">
-                      ORVEX <span className="opacity-35 font-normal">|</span> أورفكس
-                    </div>
-                    <div className="text-[12px] font-semibold text-[var(--pri)]">نظام المحاسبة وإدارة الأعمال</div>
-                  </div>
+                <div className="flex flex-col items-center gap-1.5 pb-4 border-b border-[var(--bd)] text-center">
+                  <OrvexBrandLockup size={68} />
+                  <div className="text-[12px] font-semibold text-[var(--pri)] mt-1">نظام المحاسبة وإدارة الأعمال</div>
                 </div>
                 <div>
                   <div className="text-[12px] font-bold text-[var(--pri)] mb-1">
@@ -278,12 +321,12 @@ export function AuthViews({
 
           {/* ORV-002 LOGIN */}
           {authScreen === 'ORV-002' && (
-            <div className="w-full max-w-[460px] mx-auto space-y-3.5">
+            <div data-testid="login-view" className="w-full max-w-[460px] mx-auto space-y-3.5">
               <section className={`${cardCls} p-5`}>
-                <div className="flex items-center gap-3 mb-4 pb-3 border-b border-[var(--bd)]">
-                  <OrvexLogo size={46} variant="app" />
-                  <div className="min-w-0">
-                    <h1 className="text-[18px] font-extrabold text-[var(--tx)]">تسجيل الدخول إلى ORVEX</h1>
+                <div className="flex flex-col items-center text-center gap-2 mb-4 pb-4 border-b border-[var(--bd)]">
+                  <OrvexBrandLockup size={56} />
+                  <div className="min-w-0 mt-1">
+                    <h1 className="text-[16px] font-extrabold text-[var(--tx)]">تسجيل الدخول</h1>
                     <p className="text-[12.5px] font-medium text-[var(--mu)] mt-0.5">
                       أدخل البريد الإلكتروني أو رقم الجوال/الدخول وكلمة المرور.
                     </p>
@@ -306,6 +349,9 @@ export function AuthViews({
                   <div>
                     <label className="block text-[12.5px] font-semibold text-[var(--text)] mb-1">البريد الإلكتروني أو رقم الدخول / الجوال</label>
                     <input
+                      dir="ltr"
+                      autoComplete="username"
+                      disabled={requires2FA}
                       className={inputCls}
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
@@ -326,6 +372,9 @@ export function AuthViews({
                     </div>
                     <div className="relative">
                       <input
+                        dir="ltr"
+                        autoComplete="current-password"
+                        disabled={requires2FA}
                         type={showPass ? 'text' : 'password'}
                         className={`${inputCls} pe-12`}
                         value={password}
@@ -343,10 +392,40 @@ export function AuthViews({
                     </div>
                   </div>
 
+                  {requires2FA && (
+                    <div data-testid="login-2fa-box" className="space-y-1.5 pt-1 border-t border-[var(--border)]">
+                      <div className="flex items-center justify-between">
+                        <label className="text-[12.5px] font-semibold text-[var(--text)]">رمز التحقق الثنائي (6 أرقام)</label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRequires2FA(false);
+                            setTwoFactorCode('');
+                            setError('');
+                          }}
+                          className="text-[12px] font-semibold text-[var(--text-muted)] cursor-pointer"
+                        >
+                          تغيير الحساب
+                        </button>
+                      </div>
+                      <input
+                        dir="ltr"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        className={`${inputCls} font-mono-num text-center tracking-widest`}
+                        value={twoFactorCode}
+                        onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="000000"
+                        required
+                      />
+                    </div>
+                  )}
+
                   <div className="flex items-center gap-2 pt-1">
                     <button type="submit" disabled={loading} className={`${btnPrimary} flex-1`}>
                       <Lock className="w-4 h-4" />
-                      <span>{loading ? 'جاري التحقق...' : 'دخول آمن'}</span>
+                      <span>{loading ? 'جاري التحقق...' : requires2FA ? 'تأكيد الرمز والدخول' : 'دخول آمن'}</span>
                     </button>
                   </div>
                 </form>
@@ -410,10 +489,34 @@ export function AuthViews({
               </div>
 
               {authScreen === 'ORV-003' && (
-                <div className={`${cardCls} p-4`}>
+                <div data-testid="register-view" className={`${cardCls} p-4`}>
                   <h2 className="text-[17px] font-extrabold mb-0.5">إنشاء حساب جديد</h2>
-                  <p className="text-[13px] font-medium text-[var(--mu)] mb-4">عرّف اسم نشاطك وبيانات التواصل الأساسية للبدء فوراً.</p>
-                  {error && <div className="mb-3 p-2.5 rounded-[var(--r-control)] bg-[var(--error-soft)] border border-[var(--er)]/40 text-[var(--er)] text-[13px] font-semibold">{error}</div>}
+                  <p className="text-[13px] font-medium text-[var(--mu)] mb-2">عرّف اسم نشاطك وبيانات التواصل الأساسية للبدء فوراً.</p>
+                  <div className="mb-3 px-3 py-2 rounded-[var(--r-control)] bg-[var(--surface-2)] text-[12px] text-[var(--text-muted)] leading-relaxed">
+                    يبدأ حسابك كمالك منشأة بوضع فردي مرن، ويمكنك إضافة عمالك وصلاحياتهم في أي وقت دون فقد بيانات (بديل شاشة اختيار نوع الحساب ORV-004).
+                  </div>
+                  {error && (
+                    <div className="mb-3 p-2.5 rounded-[var(--r-control)] bg-[var(--error-soft)] border border-[var(--er)]/40 text-[var(--er)] text-[13px] font-semibold space-y-2">
+                      <div>{error}</div>
+                      {emailExists && (
+                        <button
+                          type="button"
+                          data-testid="duplicate-email-login-btn"
+                          onClick={() => {
+                            const clean = regEmail.trim().toLowerCase();
+                            if (clean) setEmail(clean);
+                            setError('');
+                            setEmailExists(false);
+                            goAuth('ORV-002');
+                          }}
+                          className={`${btnPrimary} w-full`}
+                        >
+                          <LogIn className="w-4 h-4" />
+                          <span>تسجيل الدخول</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                   <div className="space-y-3">
                     <div>
                       <label className="block text-[12.5px] font-semibold mb-1">اسم النشاط أو المتجر</label>
@@ -427,16 +530,47 @@ export function AuthViews({
                     <div className="grid grid-cols-1 gap-3">
                       <div>
                         <label className="block text-[12.5px] font-semibold mb-1">البريد الإلكتروني</label>
-                        <input type="email" className={inputCls} value={regEmail} onChange={(e) => setRegEmail(e.target.value)} placeholder="name@company.com" />
+                        <input
+                          dir="ltr"
+                          autoComplete="email"
+                          type="email"
+                          className={inputCls}
+                          value={regEmail}
+                          onChange={(e) => {
+                            setRegEmail(e.target.value);
+                            if (emailExists) {
+                              setEmailExists(false);
+                              setError('');
+                            }
+                          }}
+                          placeholder="name@company.com"
+                        />
                       </div>
                       <div>
                         <label className="block text-[12.5px] font-semibold mb-1">رقم الجوال</label>
-                        <input className={`${inputCls} font-mono-num`} value={regPhone} onChange={(e) => setRegPhone(e.target.value)} placeholder="05xxxxxxxx" />
+                        <input dir="ltr" inputMode="tel" className={`${inputCls} font-mono-num`} value={regPhone} onChange={(e) => setRegPhone(e.target.value)} placeholder="05xxxxxxxx" />
                       </div>
                     </div>
                     <div>
                       <label className="block text-[12.5px] font-semibold mb-1">كلمة المرور (6 أحرف فأكثر)</label>
-                      <input type="password" className={inputCls} value={regPass} onChange={(e) => setRegPass(e.target.value)} />
+                      <div className="relative">
+                        <input
+                          dir="ltr"
+                          autoComplete="new-password"
+                          type={showRegPass ? 'text' : 'password'}
+                          className={`${inputCls} pe-12`}
+                          value={regPass}
+                          onChange={(e) => setRegPass(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowRegPass((v) => !v)}
+                          aria-label={showRegPass ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                          className="absolute inset-y-0 end-0 min-w-[48px] flex items-center justify-center text-[var(--text-muted)] cursor-pointer"
+                        >
+                          {showRegPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--bd)]">
                       <div className="flex items-center gap-1.5">
@@ -450,17 +584,42 @@ export function AuthViews({
                       </div>
                       <button
                         type="button"
-                        onClick={() => {
-                          if (!regName.trim() || !regEmail.trim() || regPass.length < 6) {
+                        disabled={checkingEmail}
+                        onClick={async () => {
+                          const cleanEmail = regEmail.trim().toLowerCase();
+                          if (!regName.trim() || !cleanEmail || regPass.length < 6) {
+                            setEmailExists(false);
                             setError('أدخل الاسم والبريد وكلمة مرور لا تقل عن 6 أحرف.');
                             return;
                           }
+                          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+                            setEmailExists(false);
+                            setError('صيغة البريد الإلكتروني غير صالحة.');
+                            return;
+                          }
+                          setCheckingEmail(true);
+                          setEmailExists(false);
                           setError('');
-                          goAuth('ORV-005');
+                          try {
+                            const check = await apiFetch<{ exists: boolean }>('/api/auth/check-email', {
+                              method: 'POST',
+                              body: JSON.stringify({ email: cleanEmail }),
+                            });
+                            if (check.exists) {
+                              setEmailExists(true);
+                              setError('البريد مسجل مسبقاً.');
+                              return;
+                            }
+                            goAuth('ORV-005');
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'تعذر التحقق من البريد الإلكتروني');
+                          } finally {
+                            setCheckingEmail(false);
+                          }
                         }}
                         className={btnPrimary}
                       >
-                        <span>التالي</span>
+                        <span>{checkingEmail ? 'جاري التحقق...' : 'التالي'}</span>
                         <ArrowLeft className="w-3.5 h-3.5" />
                       </button>
                     </div>
@@ -473,7 +632,27 @@ export function AuthViews({
                 <div className={`${cardCls} p-4`}>
                   <h2 className="text-[17px] font-extrabold mb-0.5">تهيئة النشاط والأرصدة الافتتاحية</h2>
                   <p className="text-[13px] font-medium text-[var(--mu)] mb-4">إعداد الدولة والعملة والضريبة وقالب النشاط.</p>
-                  {error && <div className="mb-3 p-2.5 rounded-[var(--r-control)] bg-[var(--error-soft)] border border-[var(--er)]/40 text-[var(--er)] text-[13px] font-semibold">{error}</div>}
+                  {error && (
+                    <div className="mb-3 p-2.5 rounded-[var(--r-control)] bg-[var(--error-soft)] border border-[var(--er)]/40 text-[var(--er)] text-[13px] font-semibold space-y-2">
+                      <div>{error}</div>
+                      {emailExists && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const clean = regEmail.trim().toLowerCase();
+                            if (clean) setEmail(clean);
+                            setError('');
+                            setEmailExists(false);
+                            goAuth('ORV-002');
+                          }}
+                          className={`${btnPrimary} w-full`}
+                        >
+                          <LogIn className="w-4 h-4" />
+                          <span>تسجيل الدخول</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                   <div className="grid grid-cols-1 gap-3">
                     <div>
                       <label className="block text-[12.5px] font-semibold mb-1">قالب النشاط</label>
@@ -520,7 +699,14 @@ export function AuthViews({
                       </div>
                       <div>
                         <label className="block text-[12.5px] font-semibold mb-1">العهدة الافتتاحية</label>
-                        <input type="number" className={`${inputCls} font-mono-num`} value={regOpeningCash} onChange={(e) => setRegOpeningCash(Number(e.target.value))} />
+                        <input
+                          type="number"
+                          min={0}
+                          placeholder="0"
+                          className={`${inputCls} font-mono-num`}
+                          value={regOpeningCash}
+                          onChange={(e) => setRegOpeningCash(e.target.value)}
+                        />
                       </div>
                     </div>
                     <div className="flex items-center gap-2.5 pt-1">

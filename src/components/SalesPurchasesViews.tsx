@@ -2419,7 +2419,14 @@ export function SalesPurchasesViews({ ctx }: { ctx: AppCtx }) {
         <div className={`${cardCls} mx-auto ${paperSize === '58' ? 'max-w-[260px] p-3 text-xs' : paperSize === '80' ? 'max-w-[340px] p-3.5 text-xs' : 'w-full p-4'}`}>
           <div className="flex flex-wrap items-start justify-between gap-2.5 border-b border-[var(--border)] pb-3 mb-3">
             <div className="flex items-center gap-2">
-              <OrvexLogo size={paperSize === '58' ? 28 : 34} logoDataUrl={ctx.settings.logoDataUrl} />
+              {Boolean(ctx.settings.logoDataUrl && ctx.settings.logoDataUrl.startsWith('data:image/')) && (
+                <img
+                  src={ctx.settings.logoDataUrl}
+                  alt="شعار المنشأة"
+                  style={{ width: paperSize === '58' ? 28 : 34, height: paperSize === '58' ? 28 : 34 }}
+                  className="rounded-[var(--r-tile)] object-cover border border-[var(--bd)] bg-[var(--card)] shrink-0 shadow-[var(--shadow-sm)]"
+                />
+              )}
               <div>
                 <div className={`font-bold ${paperSize === '58' ? 'text-xs' : 'text-[15px]'} text-[var(--text)]`}>
                   {ctx.settings.commercialName || ctx.settings.name}

@@ -43,6 +43,7 @@ import {
   ConfirmSheet,
   EmptyState,
   FormattedMoneyValue,
+  OrvexBrandLockup,
   OrvexLogo,
   ScreenHeader,
   SectionTabs,
@@ -121,8 +122,10 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
   const priceInputRef = useRef<HTMLInputElement | null>(null);
 
   // ==================== ORV-143: Digital Wallets ====================
-  const [wallets, setWallets] = useState<DigitalWalletRecord[]>(DEFAULT_WALLETS);
+  const [wallets, setWallets] = useState<DigitalWalletRecord[]>([]);
   const [walletsLoading, setWalletsLoading] = useState(false);
+  const [walletsError, setWalletsError] = useState('');
+  const [walletsRetryTick, setWalletsRetryTick] = useState(0);
   const [walletsSaving, setWalletsSaving] = useState(false);
   const [editingWalletId, setEditingWalletId] = useState<string | null>(null);
   const [walletSheetOpen, setWalletSheetOpen] = useState(false);
@@ -197,6 +200,7 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
     if (sc !== 'ORV-143') return;
     let alive = true;
     setWalletsLoading(true);
+    setWalletsError('');
     apiFetch<{ value: DigitalWalletRecord[] | null }>('/api/kv/digitalWallets')
       .then((res) => {
         if (!alive) return;
@@ -208,8 +212,11 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
           setWallets([]);
         }
       })
-      .catch(() => {
-        if (alive) setWallets(DEFAULT_WALLETS);
+      .catch((err) => {
+        if (alive) {
+          setWallets([]);
+          setWalletsError(err instanceof Error ? err.message : 'تعذر تحميل بيانات المحافظ الرقمية');
+        }
       })
       .finally(() => {
         if (alive) setWalletsLoading(false);
@@ -217,7 +224,7 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
     return () => {
       alive = false;
     };
-  }, [sc]);
+  }, [sc, walletsRetryTick]);
 
   // Generate QR for current URL on ORV-145
   const pairingUrl = typeof window !== 'undefined' ? window.location.origin : '';
@@ -770,11 +777,23 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
             {walletsLoading && <span className="text-[12.5px] font-medium text-[var(--text-muted)]">جاري التحديث...</span>}
           </div>
 
+          {walletsError && (
+            <div className={`${cardCls} p-3 flex items-center justify-between gap-2 border border-[var(--expense)]/40`}>
+              <span className="text-[12.5px] font-semibold text-[var(--expense)]">{walletsError}</span>
+              <button type="button" onClick={() => setWalletsRetryTick((t) => t + 1)} className={`${btnSecondary} min-h-[34px] px-2.5 text-xs shrink-0`}>
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>إعادة</span>
+              </button>
+            </div>
+          )}
+
           {filteredWallets.length === 0 ? (
             <EmptyState
               text={
                 wallets.length === 0
-                  ? 'لا توجد محافظ مضافة — أضف محفظة إلكترونية لربطها بالتحصيلات والفواتير.'
+                  ? walletsError
+                    ? 'تعذر تحميل قائمة المحافظ.'
+                    : 'لا توجد محافظ مضافة — أضف محفظة إلكترونية لربطها بالتحصيلات والفواتير.'
                   : 'لا توجد محافظ تطابق مرشح البحث.'
               }
             />
@@ -875,19 +894,22 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
           open={!!walletToDelete}
           title="حذف المحفظة الرقمية"
           message={`هل أنت متأكد من حذف محفظة "${walletToDelete?.name}" نهائياً من قنوات الدفع؟`}
-          confirmLabel="حذف المحفظة"
+          confirmLabel={walletsSaving ? 'جارٍ الحذف...' : 'حذف المحفظة'}
           cancelLabel="إلغاء"
           tone="danger"
+          busy={walletsSaving}
           onConfirm={async () => {
-            if (!walletToDelete) return;
+            if (!walletToDelete || walletsSaving) return;
             const targetId = walletToDelete.id;
-            setWalletToDelete(null);
             await persistWallets(
               wallets.filter((x) => x.id !== targetId),
               'تم حذف المحفظة الرقمية',
             );
+            setWalletToDelete(null);
           }}
-          onCancel={() => setWalletToDelete(null)}
+          onCancel={() => {
+            if (!walletsSaving) setWalletToDelete(null);
+          }}
         />
 
         {/* Add / Edit Wallet BottomSheet */}
@@ -990,11 +1012,23 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
 
   // ==================== ORV-144: Printer Settings & Test Print ====================
   if (sc === 'ORV-144') {
-    const canSavePrinter = ctx.can('ORV-110', 'edit');
+    const canSavePrinter = ctx.user.roleKey === 'owner';
 
     const handleSavePrinter = async () => {
       if (!canSavePrinter) {
-        ctx.notify('حفظ إعدادات الطابعة على مستوى المنشأة متاح للمدير والمحاسب فقط.', 'warn');
+        ctx.notify('حفظ إعدادات الطابعة على مستوى المنشأة متاح لمالك المنشأة فقط.', 'warn');
+        return;
+      }
+      if (printerForm.connectionType === 'network') {
+        const port = Number(printerForm.printerPort || 0);
+        if (!Number.isFinite(port) || port < 1 || port > 65535) {
+          ctx.notify('منفذ الطابعة يجب أن يكون بين 1 و 65535.', 'warn');
+          return;
+        }
+      }
+      const copies = Number(printerForm.copies || 0);
+      if (!Number.isFinite(copies) || copies < 1 || copies > 5) {
+        ctx.notify('عدد النسخ يجب أن يكون بين 1 و 5.', 'warn');
         return;
       }
       setPrinterSaving(true);
@@ -1019,7 +1053,7 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
       printerForm.paperWidth === '58' ? 'max-w-[230px]' : printerForm.paperWidth === '80' ? 'max-w-[310px]' : 'max-w-full';
 
     return (
-      <div className="space-y-3">
+      <div data-testid="printer-settings-view" className="space-y-3">
         <div className="no-print space-y-3">
           <ScreenHeader
             code="ORV-144"
@@ -1159,7 +1193,7 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
                 </button>
               ) : (
                 <div className="text-[11px] text-[var(--text-muted)]">
-                  يمكنك تجربة الطباعة فوراً؛ تعديل الإعدادات الافتراضية متاح لصاحب الصلاحية فقط.
+                  يمكنك تجربة الطباعة فوراً؛ حفظ الإعدادات الافتراضية على مستوى المنشأة متاح لمالك المنشأة فقط.
                 </div>
               )}
               {ctx.can('ORV-115', 'view') && (
@@ -1298,8 +1332,9 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
 
   // ==================== ORV-145: Mobile Device Transfer & QR Share ====================
   if (sc === 'ORV-145') {
-    const canExport = ctx.can('ORV-117', 'export') || ctx.can('ORV-145', 'view');
-    const canImport = ctx.can('ORV-117', 'add') || ctx.can('ORV-145', 'edit');
+    const isOwnerTransfer = ctx.user.roleKey === 'owner';
+    const canExport = isOwnerTransfer;
+    const canImport = isOwnerTransfer;
 
     const handleCopyPairingUrl = async () => {
       try {
@@ -1365,7 +1400,7 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
     };
 
     return (
-      <div className="space-y-3">
+      <div data-testid="data-transfer-view" className="space-y-3">
         <ScreenHeader
           code="ORV-145"
           lang={ctx.lang}
@@ -1425,12 +1460,16 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
         </div>
 
         {/* Mobile Encrypted Transfer */}
-        {(canExport || canImport) && (
+        {(canExport || canImport) ? (
           <EncryptedBackupPanel
             ctx={ctx}
             showLegacyExport={canExport}
             allowRestore={canImport}
           />
+        ) : (
+          <div className={`${cardCls} p-3.5 text-xs text-[var(--text-muted)] leading-relaxed`}>
+            يمكنك مشاركة رابط ورمز QR للدخول من هاتف آخر. تصدير واستعادة حزمة بيانات المنشأة الكاملة مقتصرة على مالك المنشأة فقط.
+          </div>
         )}
         {ctx.can('ORV-119', 'view') && (
           <button type="button" onClick={() => ctx.go('ORV-119')} className={`${btnSecondary} w-full`}>
@@ -1648,10 +1687,9 @@ export function MobileUtilitiesViews({ ctx }: { ctx: AppCtx }) {
         {helpTab === 'about' && (
           <div className={`${cardCls} p-4 space-y-3.5 text-center`}>
             <div className="inline-flex justify-center">
-              <OrvexLogo size={48} logoDataUrl={ctx.settings.logoDataUrl} />
+              <OrvexBrandLockup size={60} />
             </div>
             <div className="space-y-0.5">
-              <div className="text-base font-bold text-[var(--text)]">ORVEX · أورفكس</div>
               <div className="text-xs text-[var(--text-muted)]">النظام التجاري والمحاسبي المتكامل للجوال والويب</div>
               <div className="text-xs font-bold text-[var(--brand)] tabular-nums pt-1">الإصدار {APP_VERSION}</div>
             </div>

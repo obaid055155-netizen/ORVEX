@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
-import { Award, CalendarOff, ChevronDown, Edit3, FileSpreadsheet, Plus, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Award, CalendarOff, ChevronDown, Edit3, FileSpreadsheet, FileText, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { AppCtx } from '../lib/appTypes';
+import { exportReportTablePDF, exportRowsXLSX } from '../lib/exportPdfExcel';
 import { exportRowsCSV, formatDateAr, formatInt, formatMoney, formatNum, getLocalToday } from '../lib/i18n';
 import type { CommissionTier, TargetEvaluation, TargetMetric, TargetPeriod, TargetReturnPolicy, TargetScope } from '../shared/types';
 import { ConfirmSheet, Modal, PrintButton, ScreenHeader, SectionTabs, btnDanger, btnEmerald, btnPrimary, btnSecondary, cardCls, inputCls, listGroupCls } from './UiPrimitives';
@@ -30,45 +31,79 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
   const tiers = bundle?.tiers || ctx.dashboard?.targetSummary?.tiers || [];
   const revisions = bundle?.revisions || [];
   const leaves = bundle?.leaves || [];
-  const employees = ctx.ops?.employees || [];
+  const branches = useMemo(() => ctx.ops?.branches || [], [ctx.ops?.branches]);
+  const activeEmployees = useMemo(
+    () => (ctx.ops?.employees || []).filter((e) => e.active !== 0),
+    [ctx.ops?.employees],
+  );
 
   // Create Target form
   const [createOpen, setCreateOpen] = useState(false);
   const [scopeType, setScopeType] = useState<TargetScope>('rep');
-  const [repId, setRepId] = useState(employees[0]?.id || ctx.user.repId || '');
+  const [repId, setRepId] = useState(activeEmployees[0]?.id || ctx.user.repId || '');
+  const [branchId, setBranchId] = useState(ctx.user.branchId || branches[0]?.id || '');
   const [periodType, setPeriodType] = useState<TargetPeriod>('monthly');
   const [metricType, setMetricType] = useState<TargetMetric>('sales_amount');
   const [targetValue, setTargetValue] = useState(30000);
   const [commissionRate, setCommissionRate] = useState(2.5);
   const [returnPolicy, setReturnPolicy] = useState<TargetReturnPolicy>('net_ex_tax');
   const [notes, setNotes] = useState('');
+  const [creatingTarget, setCreatingTarget] = useState(false);
 
   // Revise Target modal
   const [editingTarget, setEditingTarget] = useState<TargetEvaluation | null>(null);
   const [revValue, setRevValue] = useState(0);
   const [revRate, setRevRate] = useState(2.5);
   const [revReason, setRevReason] = useState('');
+  const [savingRevision, setSavingRevision] = useState(false);
   const [confirmArchiveOpen, setConfirmArchiveOpen] = useState(false);
   const [archiveBusy, setArchiveBusy] = useState(false);
 
   // Leave form
-  const [leaveEmpId, setLeaveEmpId] = useState(employees[0]?.id || ctx.user.repId || '');
+  const [leaveEmpId, setLeaveEmpId] = useState(activeEmployees[0]?.id || ctx.user.repId || '');
   const [leaveStart, setLeaveStart] = useState(getLocalToday());
   const [leaveEnd, setLeaveEnd] = useState(getLocalToday());
   const [leaveKind, setLeaveKind] = useState('annual');
+  const [savingLeave, setSavingLeave] = useState(false);
+  const [targetSearch, setTargetSearch] = useState('');
   const [paceFilter, setPaceFilter] = useState<'all' | 'behind' | 'on_track' | 'ahead'>('all');
   const [expandedTargets, setExpandedTargets] = useState<Record<string, boolean>>({});
   const [showLeaves, setShowLeaves] = useState(false);
   const [showLeaveForm, setShowLeaveForm] = useState(false);
   const [showRevisions, setShowRevisions] = useState(false);
 
-  // Commission Tiers editor
+  // Commission Tiers editor & Reports filters
   const [editTiers, setEditTiers] = useState<CommissionTier[]>(tiers);
+  const [savingTiers, setSavingTiers] = useState(false);
+  const [tierTargetSearch, setTierTargetSearch] = useState('');
+  const [tierCommFilter, setTierCommFilter] = useState<'all' | 'earned' | 'zero'>('all');
+  const [reportSearch, setReportSearch] = useState('');
+  const [reportPeriodFilter, setReportPeriodFilter] = useState<'all' | TargetPeriod>('all');
+  const [reportPaceFilter, setReportPaceFilter] = useState<'all' | 'ahead' | 'on_track' | 'behind'>('all');
+  const [reportMetricFilter, setReportMetricFilter] = useState<'all' | TargetMetric>('all');
+  const [reportSortBy, setReportSortBy] = useState<'completion_desc' | 'commission_desc' | 'achieved_desc'>('completion_desc');
+
   useEffect(() => {
     if (tiers.length > 0) setEditTiers(tiers);
   }, [tiers]);
 
+  useEffect(() => {
+    if (activeEmployees.length > 0) {
+      if (!repId || !activeEmployees.some((e) => e.id === repId)) {
+        setRepId(activeEmployees[0].id);
+      }
+      if (!leaveEmpId || !activeEmployees.some((e) => e.id === leaveEmpId)) {
+        setLeaveEmpId(activeEmployees[0].id);
+      }
+    }
+    if (branches.length > 0 && (!branchId || !branches.some((b) => b.id === branchId))) {
+      setBranchId(ctx.user.branchId && branches.some((b) => b.id === ctx.user.branchId) ? ctx.user.branchId : branches[0].id);
+    }
+  }, [activeEmployees, branches, repId, leaveEmpId, branchId, ctx.user.branchId]);
+
+  const canCreateTargets = ctx.can('ORV-109', 'add') || ctx.can('ORV-109', 'edit');
   const canManageTargets = ctx.can('ORV-109', 'edit');
+  const canArchiveTargets = ctx.can('ORV-109', 'delete') || ctx.can('ORV-109', 'edit');
   const canApproveTiers = ctx.can('ORV-085', 'approve');
   const isMonetary = (m: TargetMetric) => m === 'sales_amount' || m === 'collection_amount';
   const fmtMetric = (val: number, m: TargetMetric) => (isMonetary(m) ? formatMoney(val, curr, ctx.lang) : formatNum(val));
@@ -77,21 +112,41 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
     { id: 'ORV-109', label: ctx.lang === 'ar' ? 'الأهداف البيعية' : 'Sales Targets', count: targets.length },
     ctx.can('ORV-085', 'view') ? { id: 'ORV-085', label: ctx.lang === 'ar' ? 'شرائح العمولات' : 'Commission Tiers', count: tiers.length } : null,
     ctx.can('ORV-086', 'view') ? { id: 'ORV-086', label: ctx.lang === 'ar' ? 'مقارنة الأداء' : 'Comparison' } : null,
+    ctx.can('ORV-103', 'view') ? { id: 'ORV-103', label: ctx.lang === 'ar' ? 'تقرير الأهداف والعمولات' : 'Targets Report' } : null,
   ].filter((x): x is NonNullable<typeof x> => Boolean(x));
 
   async function handleCreateTarget() {
+    if (creatingTarget) return;
+    if (scopeType === 'rep' && !repId) {
+      ctx.notify('يرجى اختيار المندوب أو الموظف أولاً.', 'warn');
+      return;
+    }
+    if (scopeType === 'branch' && !branchId) {
+      ctx.notify('يرجى اختيار الفرع المستهدف أولاً.', 'warn');
+      return;
+    }
+    if (!Number.isFinite(targetValue) || targetValue <= 0) {
+      ctx.notify('قيمة الهدف المستهدف يجب أن تكون أكبر من صفر.', 'warn');
+      return;
+    }
+    if (!Number.isFinite(commissionRate) || commissionRate < 0 || commissionRate > 100) {
+      ctx.notify('نسبة العمولة يجب أن تكون بين 0 و 100%.', 'warn');
+      return;
+    }
+    setCreatingTarget(true);
     try {
       await apiFetch('/api/targets', {
         method: 'POST',
         body: JSON.stringify({
           scopeType,
           repId: scopeType === 'rep' ? repId : null,
+          branchId: scopeType === 'branch' ? branchId : undefined,
           periodType,
           metricType,
-          targetValue,
-          commissionRate,
+          targetValue: Number(targetValue),
+          commissionRate: Number(commissionRate),
           returnPolicy,
-          notes,
+          notes: notes.trim(),
         }),
       });
       setCreateOpen(false);
@@ -100,18 +155,33 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
       ctx.notify('تم اعتماد الهدف الجديد بنجاح', 'ok');
     } catch (err) {
       ctx.notify(err instanceof Error ? err.message : 'تعذر إنشاء الهدف', 'err');
+    } finally {
+      setCreatingTarget(false);
     }
   }
 
   async function handleSaveRevision() {
-    if (!editingTarget) return;
+    if (!editingTarget || savingRevision) return;
+    if (!Number.isFinite(revValue) || revValue <= 0) {
+      ctx.notify('قيمة الهدف الجديدة يجب أن تكون أكبر من صفر.', 'warn');
+      return;
+    }
+    if (!Number.isFinite(revRate) || revRate < 0 || revRate > 100) {
+      ctx.notify('نسبة العمولة يجب أن تكون بين 0 و 100%.', 'warn');
+      return;
+    }
+    if (!revReason.trim()) {
+      ctx.notify('سبب التعديل إلزامي لتوثيقه في سجل المراجعة.', 'warn');
+      return;
+    }
+    setSavingRevision(true);
     try {
       await apiFetch(`/api/targets/${editingTarget.id}`, {
         method: 'PUT',
         body: JSON.stringify({
-          targetValue: revValue,
-          commissionRate: revRate,
-          reason: revReason,
+          targetValue: Number(revValue),
+          commissionRate: Number(revRate),
+          reason: revReason.trim(),
         }),
       });
       setEditingTarget(null);
@@ -120,10 +190,22 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
       ctx.notify('تم تحديث الهدف وتوثيق السبب في سجل المراجعة', 'ok');
     } catch (err) {
       ctx.notify(err instanceof Error ? err.message : 'تعذر تعديل الهدف', 'err');
+    } finally {
+      setSavingRevision(false);
     }
   }
 
   async function handleSaveLeave() {
+    if (savingLeave) return;
+    if (!leaveEmpId) {
+      ctx.notify('يرجى اختيار الموظف أولاً.', 'warn');
+      return;
+    }
+    if (!leaveStart || !leaveEnd || leaveEnd < leaveStart) {
+      ctx.notify('تاريخ نهاية الإجازة يجب أن يكون مساوياً لتاريخ البداية أو بعده.', 'warn');
+      return;
+    }
+    setSavingLeave(true);
     try {
       await apiFetch('/api/hr/leaves', {
         method: 'POST',
@@ -134,38 +216,120 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
           kind: leaveKind,
         }),
       });
+      setShowLeaveForm(false);
       await ctx.refreshAll();
       ctx.notify('تم تسجيل الإجازة وخصمها تلقائياً من أيام العمل المتبقية للأهداف', 'ok');
     } catch (err) {
       ctx.notify(err instanceof Error ? err.message : 'تعذر تسجيل الإجازة', 'err');
+    } finally {
+      setSavingLeave(false);
     }
   }
 
   async function handleSaveTiers() {
+    if (savingTiers) return;
+    if (editTiers.length === 0) {
+      ctx.notify('أضف شريحة عمولة واحدة على الأقل قبل الحفظ.', 'warn');
+      return;
+    }
+    for (let i = 0; i < editTiers.length; i += 1) {
+      const t = editTiers[i];
+      if (!String(t.name || '').trim()) {
+        ctx.notify(`أدخل اسماً للشريحة رقم ${i + 1}.`, 'warn');
+        return;
+      }
+      if (!Number.isFinite(t.minPct) || t.minPct < 0 || !Number.isFinite(t.maxPct) || t.maxPct < t.minPct) {
+        ctx.notify(`نطاق النسبة غير صحيح في الشريحة "${t.name}".`, 'warn');
+        return;
+      }
+      if (!Number.isFinite(t.ratePct) || t.ratePct < 0 || !Number.isFinite(t.bonusFixed) || t.bonusFixed < 0 || !Number.isFinite(t.bonusRatePct) || t.bonusRatePct < 0) {
+        ctx.notify(`النسب والمكافآت يجب أن تكون أرقاماً غير سالبة في الشريحة "${t.name}".`, 'warn');
+        return;
+      }
+    }
+    setSavingTiers(true);
     try {
       await apiFetch('/api/targets/tiers', {
         method: 'PUT',
-        body: JSON.stringify({ tiers: editTiers }),
+        body: JSON.stringify({
+          tiers: editTiers.map((t) => ({
+            ...t,
+            name: t.name.trim(),
+            minPct: Number(t.minPct),
+            maxPct: Number(t.maxPct),
+            ratePct: Number(t.ratePct),
+            bonusFixed: Number(t.bonusFixed || 0),
+            bonusRatePct: Number(t.bonusRatePct || 0),
+          })),
+        }),
       });
       await ctx.refreshAll();
       ctx.notify('تم حفظ شرائح العمولات ومكافآت التجاوز بنجاح', 'ok');
     } catch (err) {
       ctx.notify(err instanceof Error ? err.message : 'تعذر حفظ الشرائح', 'err');
+    } finally {
+      setSavingTiers(false);
     }
   }
 
   // ==================== ORV-085 FLEXIBLE COMMISSION TIERS ====================
   if (sc === 'ORV-085') {
-    const totalEarned = targets.reduce((s, t) => s + t.totalCommission, 0);
+    const qTier = tierTargetSearch.trim().toLowerCase();
+    const filteredTierTargets = targets.filter((t) => {
+      if (tierCommFilter === 'earned' && t.totalCommission <= 0) return false;
+      if (tierCommFilter === 'zero' && t.totalCommission > 0) return false;
+      if (!qTier) return true;
+      return `${t.repName} ${METRIC_LABELS[t.metricType]} ${t.matchedTierName}`.toLowerCase().includes(qTier);
+    });
+    const totalEarned = filteredTierTargets.reduce((s, t) => s + t.totalCommission, 0);
     return (
       <div className="space-y-3">
         <ScreenHeader
           code="ORV-085"
           lang={ctx.lang}
           subtitle="احتساب العمولات حسب شرائح الإنجاز المرنة ومكافأة تجاوز الهدف (صافي بعد المرتجع)"
-          actions={<PrintButton />}
+          actions={
+            <div className="flex items-center gap-1.5 no-print">
+              {ctx.can('ORV-085', 'export') && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportRowsCSV(
+                      'orvex-commissions-breakdown.csv',
+                      ['المندوب', 'المؤشر', 'الشريحة', 'الإنجاز %', 'النسبة %', 'العمولة الأساسية', 'مكافأة التجاوز', 'الإجمالي'],
+                      filteredTierTargets.map((t) => [
+                        t.repName,
+                        METRIC_LABELS[t.metricType],
+                        t.matchedTierName,
+                        `${t.completionPct}%`,
+                        t.commissionRate,
+                        t.baseCommission,
+                        t.overAchieveBonus,
+                        t.totalCommission,
+                      ]),
+                    )
+                  }
+                  className={btnSecondary}
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-[var(--pri)]" />
+                  <span>CSV</span>
+                </button>
+              )}
+              <PrintButton />
+            </div>
+          }
         />
         <SectionTabs tabs={targetTabs} activeId="ORV-085" onSelect={(id) => ctx.go(id)} />
+
+        {!bundle && (
+          <div className={`${cardCls} p-3 flex items-center justify-between gap-2 no-print`}>
+            <span className="text-[12.5px] font-semibold text-[var(--text-muted)]">جاري تحميل بيانات العمولات أو تعذر تحديثها...</span>
+            <button type="button" onClick={() => void ctx.refreshAll()} className={`${btnSecondary} min-h-[34px] px-2.5 text-xs shrink-0`}>
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>تحديث</span>
+            </button>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-2.5">
           <div className={`${cardCls} p-3.5 col-span-2 flex items-center justify-between gap-2`}>
@@ -183,12 +347,57 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
         </div>
 
         <div className={`${listGroupCls}`}>
-          <div className="px-3.5 py-2.5 bg-[var(--surface-2)]/50 flex items-center gap-2">
-            <Award className="w-4 h-4 text-[var(--brand)] shrink-0" />
-            <h2 className="font-extrabold text-[15px] text-[var(--text)]">تفصيل العمولات المستحقة حسب الأهداف</h2>
+          <div className="px-3.5 py-2.5 bg-[var(--surface-2)]/50 space-y-2">
+            <div className="flex items-center gap-2">
+              <Award className="w-4 h-4 text-[var(--brand)] shrink-0" />
+              <h2 className="font-extrabold text-[15px] text-[var(--text)]">تفصيل العمولات المستحقة حسب الأهداف</h2>
+            </div>
+            {targets.length > 0 && (
+              <div className="space-y-2 no-print">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                  <input
+                    className={`${inputCls} min-h-[38px] py-1 ps-9 ${tierTargetSearch ? 'pe-9' : ''} text-[13px]`}
+                    value={tierTargetSearch}
+                    onChange={(e) => setTierTargetSearch(e.target.value)}
+                    placeholder="بحث باسم المندوب أو الشريحة..."
+                  />
+                  {tierTargetSearch && (
+                    <button
+                      type="button"
+                      aria-label="مسح البحث"
+                      onClick={() => setTierTargetSearch('')}
+                      className="w-8 h-8 inline-flex items-center justify-center text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1.5 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+                <div className="flex gap-1.5 flex-wrap">
+                  {[
+                    { id: 'all' as const, label: `الكل (${targets.length})` },
+                    { id: 'earned' as const, label: `مستحقة (${targets.filter((t) => t.totalCommission > 0).length})` },
+                    { id: 'zero' as const, label: `بلا عمولة (${targets.filter((t) => t.totalCommission <= 0).length})` },
+                  ].map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setTierCommFilter(f.id)}
+                      className={`px-2.5 py-1 rounded-full text-[11.5px] font-bold cursor-pointer border ${
+                        tierCommFilter === f.id
+                          ? 'bg-[var(--primary-soft)] border-[var(--pri)] text-[var(--pri)]'
+                          : 'bg-[var(--card)] border-[var(--border)] text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
           <div className="divide-y divide-[var(--border)]">
-            {targets.map((t) => (
+            {filteredTierTargets.map((t) => (
               <div key={t.id} className="px-3.5 py-3 space-y-1">
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-bold text-[14.5px] text-[var(--text)] truncate">{t.repName}</div>
@@ -206,8 +415,10 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
                 </div>
               </div>
             ))}
-            {targets.length === 0 && (
-              <div className="py-5 text-center text-[13.5px] font-medium text-[var(--text-muted)]">لا توجد أهداف مسجلة لاحتساب العمولات.</div>
+            {filteredTierTargets.length === 0 && (
+              <div className="py-5 text-center text-[13.5px] font-medium text-[var(--text-muted)]">
+                {targets.length === 0 ? 'لا توجد أهداف مسجلة لاحتساب العمولات.' : 'لا توجد عمولات مطابقة للبحث أو التصفية.'}
+              </div>
             )}
           </div>
         </div>
@@ -224,15 +435,16 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
               <div className="flex gap-2">
                 <button
                   type="button"
+                  disabled={savingTiers}
                   onClick={() =>
                     setEditTiers((p) => [...p, { id: '', name: 'شريحة جديدة', minPct: 100, maxPct: 150, ratePct: 3, bonusFixed: 0, bonusRatePct: 0.5, active: true }])
                   }
-                  className={btnSecondary}
+                  className={`${btnSecondary} disabled:opacity-50`}
                 >
                   + شريحة
                 </button>
-                <button type="button" onClick={handleSaveTiers} className={`${btnPrimary} flex-1`}>
-                  حفظ واعتماد الشرائح
+                <button type="button" disabled={savingTiers} onClick={handleSaveTiers} className={`${btnPrimary} flex-1 disabled:opacity-50`}>
+                  {savingTiers ? 'جاري الحفظ...' : 'حفظ واعتماد الشرائح'}
                 </button>
               </div>
             )}
@@ -326,7 +538,30 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
 
   // ==================== ORV-086 / ORV-103 PERFORMANCE COMPARISON & TARGETS REPORT ====================
   if (sc === 'ORV-086' || sc === 'ORV-103') {
-    const sorted = [...targets].sort((a, b) => b.completionPct - a.completionPct);
+    const qRep = reportSearch.trim().toLowerCase();
+    const filtered = targets.filter((t) => {
+      if (reportPeriodFilter !== 'all' && t.periodType !== reportPeriodFilter) return false;
+      if (reportPaceFilter !== 'all' && t.paceStatus !== reportPaceFilter) return false;
+      if (reportMetricFilter !== 'all' && t.metricType !== reportMetricFilter) return false;
+      if (!qRep) return true;
+      return `${t.repName} ${METRIC_LABELS[t.metricType]} ${PERIOD_LABELS[t.periodType]} ${t.matchedTierName}`.toLowerCase().includes(qRep);
+    });
+    const sorted = [...filtered].sort((a, b) => {
+      if (reportSortBy === 'commission_desc') return b.totalCommission - a.totalCommission || b.completionPct - a.completionPct;
+      if (reportSortBy === 'achieved_desc') return b.achievedValue - a.achievedValue || b.completionPct - a.completionPct;
+      return b.completionPct - a.completionPct;
+    });
+    const avgPct = sorted.length > 0 ? Math.round((sorted.reduce((s, t) => s + t.completionPct, 0) / sorted.length) * 10) / 10 : 0;
+    const totalReportCommission = sorted.reduce((s, t) => s + t.totalCommission, 0);
+    const aheadTotal = sorted.filter((t) => t.paceStatus === 'ahead').length;
+    const paceLabel = (p: TargetEvaluation['paceStatus']) => (p === 'ahead' ? 'متقدم' : p === 'on_track' ? 'بالمسار' : 'متأخر');
+    const paceBadgeCls = (p: TargetEvaluation['paceStatus']) =>
+      p === 'ahead'
+        ? 'bg-[var(--income-soft)] text-[var(--income)]'
+        : p === 'behind'
+          ? 'bg-[var(--expense-soft)] text-[var(--expense)]'
+          : 'bg-[var(--primary-soft)] text-[var(--brand)]';
+
     return (
       <div className="space-y-3">
         <ScreenHeader
@@ -334,53 +569,203 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
           lang={ctx.lang}
           subtitle="مقارنة الأداء الفعلي للمندوبين والفرق مع التوقعات لنهاية الفترة وحساب العمولات"
           actions={
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-1.5 no-print">
               {ctx.can(sc, 'export') && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    exportRowsCSV(
-                      'orvex-targets-performance.csv',
-                      ['المندوب', 'النوع', 'الفترة', 'الهدف', 'المحقق', 'المتبقي', 'الإنجاز %', 'المطلوب يومياً', 'المتوسط اليومي', 'التوقع', 'الحالة', 'العمولة'],
-                      sorted.map((t) => [
-                        t.repName,
-                        METRIC_LABELS[t.metricType],
-                        PERIOD_LABELS[t.periodType],
-                        t.targetValue,
-                        t.achievedValue,
-                        t.remainingValue,
-                        `${t.completionPct}%`,
-                        t.requiredDaily,
-                        t.actualDailyAvg,
-                        t.forecastValue,
-                        t.paceStatus,
-                        t.totalCommission,
-                      ]),
-                    )
-                  }
-                  className={btnPrimary}
-                >
-                  <FileSpreadsheet className="w-4 h-4" />
-                  <span>تصدير CSV</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportReportTablePDF({
+                        filename: 'orvex-targets-performance.pdf',
+                        title: sc === 'ORV-103' ? 'تقرير الأهداف والعمولات' : 'مقارنة أداء المندوبين',
+                        companyName: ctx.settings.commercialName || ctx.settings.name,
+                        taxNo: ctx.settings.taxNo,
+                        headers: ['#', 'المندوب', 'النوع', 'الهدف', 'المحقق', 'الإنجاز %', 'العمولة'],
+                        rows: sorted.map((t, idx) => [
+                          String(idx + 1),
+                          t.repName,
+                          `${METRIC_LABELS[t.metricType]} (${PERIOD_LABELS[t.periodType]})`,
+                          fmtMetric(t.targetValue, t.metricType),
+                          fmtMetric(t.achievedValue, t.metricType),
+                          `${t.completionPct}%`,
+                          formatMoney(t.totalCommission, curr, ctx.lang),
+                        ]),
+                        summaryPairs: [
+                          { label: 'عدد الأهداف', value: String(sorted.length) },
+                          { label: 'متوسط الإنجاز', value: `${avgPct}%` },
+                          { label: 'إجمالي العمولات', value: formatMoney(totalReportCommission, curr, ctx.lang) },
+                        ],
+                        lang: ctx.lang,
+                      })
+                    }
+                    className={btnPrimary}
+                  >
+                    <FileText className="w-4 h-4" />
+                    <span>PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportRowsXLSX(
+                        'orvex-targets-performance.xlsx',
+                        'تقرير الأهداف والعمولات',
+                        ['المندوب', 'النوع', 'الفترة', 'الهدف', 'المحقق', 'المتبقي', 'الإنجاز %', 'المطلوب يومياً', 'التوقع', 'الحالة', 'العمولة'],
+                        sorted.map((t) => [
+                          t.repName,
+                          METRIC_LABELS[t.metricType],
+                          PERIOD_LABELS[t.periodType],
+                          t.targetValue,
+                          t.achievedValue,
+                          t.remainingValue,
+                          t.completionPct,
+                          t.requiredDaily,
+                          t.forecastValue,
+                          paceLabel(t.paceStatus),
+                          t.totalCommission,
+                        ]),
+                        [ctx.settings.name, 'تقرير الأهداف والعمولات'],
+                      )
+                    }
+                    className={btnEmerald}
+                  >
+                    <FileSpreadsheet className="w-4 h-4" />
+                    <span>Excel</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportRowsCSV(
+                        'orvex-targets-performance.csv',
+                        ['المندوب', 'النوع', 'الفترة', 'الهدف', 'المحقق', 'المتبقي', 'الإنجاز %', 'المطلوب يومياً', 'المتوسط اليومي', 'التوقع', 'الحالة', 'العمولة'],
+                        sorted.map((t) => [
+                          t.repName,
+                          METRIC_LABELS[t.metricType],
+                          PERIOD_LABELS[t.periodType],
+                          t.targetValue,
+                          t.achievedValue,
+                          t.remainingValue,
+                          `${t.completionPct}%`,
+                          t.requiredDaily,
+                          t.actualDailyAvg,
+                          t.forecastValue,
+                          paceLabel(t.paceStatus),
+                          t.totalCommission,
+                        ]),
+                      )
+                    }
+                    className={btnSecondary}
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-[var(--pri)]" />
+                    <span>CSV</span>
+                  </button>
+                </>
               )}
               <PrintButton />
             </div>
           }
         />
-        <SectionTabs tabs={targetTabs} activeId="ORV-086" onSelect={(id) => ctx.go(id)} />
+        <SectionTabs tabs={targetTabs} activeId={sc} onSelect={(id) => ctx.go(id)} />
+
+        {!bundle && (
+          <div className={`${cardCls} p-3 flex items-center justify-between gap-2 no-print`}>
+            <span className="text-[12.5px] font-semibold text-[var(--text-muted)]">جاري تحميل بيانات الأهداف أو تعذر تحديثها...</span>
+            <button type="button" onClick={() => void ctx.refreshAll()} className={`${btnSecondary} min-h-[34px] px-2.5 text-xs shrink-0`}>
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>تحديث</span>
+            </button>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-2">
+          <div className={`${cardCls} p-3`}>
+            <div className="text-[12px] font-semibold text-[var(--text-muted)]">عدد الأهداف</div>
+            <div className="text-[16.5px] font-extrabold font-mono-num text-[var(--text)] mt-0.5">{formatInt(sorted.length)}</div>
+          </div>
+          <div className={`${cardCls} p-3`}>
+            <div className="text-[12px] font-semibold text-[var(--text-muted)]">متوسط الإنجاز</div>
+            <div className="text-[16.5px] font-extrabold font-mono-num text-[var(--brand)] mt-0.5">{avgPct}%</div>
+          </div>
+          <div className={`${cardCls} p-3`}>
+            <div className="text-[12px] font-semibold text-[var(--text-muted)]">متقدمون على المسار</div>
+            <div className="text-[16.5px] font-extrabold font-mono-num text-[var(--income)] mt-0.5">{formatInt(aheadTotal)}</div>
+          </div>
+          <div className={`${cardCls} p-3`}>
+            <div className="text-[12px] font-semibold text-[var(--text-muted)]">إجمالي العمولات</div>
+            <div className="text-[16.5px] font-extrabold font-mono-num text-[var(--income)] mt-0.5">{formatMoney(totalReportCommission, curr, ctx.lang)}</div>
+          </div>
+        </div>
+
+        <div className={`${cardCls} p-3 space-y-2 no-print`}>
+          <div className="relative">
+            <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+            <input
+              className={`${inputCls} ps-9 ${reportSearch ? 'pe-9' : ''}`}
+              value={reportSearch}
+              onChange={(e) => setReportSearch(e.target.value)}
+              placeholder="بحث باسم المندوب أو المؤشر أو الشريحة..."
+            />
+            {reportSearch && (
+              <button
+                type="button"
+                aria-label="مسح البحث"
+                onClick={() => setReportSearch('')}
+                className="w-8 h-8 inline-flex items-center justify-center text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1.5 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <select className={inputCls} value={reportPeriodFilter} onChange={(e) => setReportPeriodFilter(e.target.value as 'all' | TargetPeriod)} aria-label="تصفية بالفترة">
+              <option value="all">كل الفترات</option>
+              <option value="daily">يومي</option>
+              <option value="weekly">أسبوعي</option>
+              <option value="monthly">شهري</option>
+              <option value="yearly">سنوي</option>
+            </select>
+            <select className={inputCls} value={reportPaceFilter} onChange={(e) => setReportPaceFilter(e.target.value as 'all' | 'ahead' | 'on_track' | 'behind')} aria-label="تصفية بحالة المسار">
+              <option value="all">كل حالات الأداء</option>
+              <option value="ahead">متقدم</option>
+              <option value="on_track">بالمسار</option>
+              <option value="behind">متأخر</option>
+            </select>
+            <select className={inputCls} value={reportMetricFilter} onChange={(e) => setReportMetricFilter(e.target.value as 'all' | TargetMetric)} aria-label="تصفية بنوع المؤشر">
+              <option value="all">كل المؤشرات</option>
+              <option value="sales_amount">قيمة المبيعات</option>
+              <option value="collection_amount">قيمة التحصيل النقدي</option>
+              <option value="invoice_count">عدد الفواتير</option>
+              <option value="customer_count">عدد العملاء المخدومين</option>
+              <option value="item_qty">كمية الأصناف المباعة</option>
+            </select>
+            <select
+              className={inputCls}
+              value={reportSortBy}
+              onChange={(e) => setReportSortBy(e.target.value as 'completion_desc' | 'commission_desc' | 'achieved_desc')}
+              aria-label="ترتيب التقرير"
+            >
+              <option value="completion_desc">الترتيب: الأعلى إنجازاً %</option>
+              <option value="commission_desc">الترتيب: الأعلى عمولة</option>
+              <option value="achieved_desc">الترتيب: الأعلى تحقيقاً</option>
+            </select>
+          </div>
+        </div>
 
         <div className={`${listGroupCls} divide-y divide-[var(--border)]`}>
           {sorted.map((t, i) => (
             <div key={t.id} className="px-3.5 py-3 space-y-1.5">
               <div className="flex items-center justify-between gap-2.5">
                 <div className="min-w-0">
-                  <div className="font-bold text-[15.5px] text-[var(--text)] truncate">
-                    <span className="font-mono-num text-[13px] text-[var(--text-muted)] me-1.5">#{i + 1}</span>
-                    {t.repName}
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-bold text-[15.5px] text-[var(--text)] truncate">
+                      <span className="font-mono-num text-[13px] text-[var(--text-muted)] me-1.5">#{i + 1}</span>
+                      {t.repName}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded-[var(--r-xs)] text-[11px] font-bold shrink-0 ${paceBadgeCls(t.paceStatus)}`}>
+                      {paceLabel(t.paceStatus)}
+                    </span>
                   </div>
                   <div className="text-[12.5px] font-medium text-[var(--text-muted)] mt-0.5 truncate">
-                    {METRIC_LABELS[t.metricType]} ({PERIOD_LABELS[t.periodType]}) · المحقق {fmtMetric(t.achievedValue, t.metricType)} / {fmtMetric(t.targetValue, t.metricType)}
+                    {METRIC_LABELS[t.metricType]} ({PERIOD_LABELS[t.periodType]}) · {t.matchedTierName} · المحقق {fmtMetric(t.achievedValue, t.metricType)} / {fmtMetric(t.targetValue, t.metricType)}
                   </div>
                 </div>
                 <div className="text-end shrink-0">
@@ -390,11 +775,16 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
               </div>
               <div className="flex items-center justify-between gap-2 text-[12.5px] font-medium font-mono-num text-[var(--text-muted)]">
                 <span>المطلوب يومياً: <strong className="text-[var(--text)]">{fmtMetric(t.requiredDaily, t.metricType)}</strong></span>
+                <span>المتوقع: <strong className="text-[var(--brand)]">{fmtMetric(t.forecastValue, t.metricType)}</strong></span>
                 <span>المتبقي: <strong className="text-[var(--warning)]">{fmtMetric(t.remainingValue, t.metricType)}</strong></span>
               </div>
             </div>
           ))}
-          {sorted.length === 0 && <div className="p-6 text-center text-[14px] font-medium text-[var(--text-muted)]">لا توجد أهداف مسجلة للمقارنة.</div>}
+          {sorted.length === 0 && (
+            <div className="p-6 text-center text-[14px] font-medium text-[var(--text-muted)]">
+              {targets.length === 0 ? 'لا توجد أهداف مسجلة للمقارنة.' : 'لا توجد أهداف مطابقة للبحث أو التصفية.'}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -408,7 +798,7 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
         lang={ctx.lang}
         subtitle="تحديد الهدف ونسبة العمولة ومتابعة الإنجاز"
         actions={
-          canManageTargets && (
+          canCreateTargets && (
             <button type="button" onClick={() => setCreateOpen(true)} className={btnPrimary}>
               <Plus className="w-4 h-4" />
               <span>تعيين هدف</span>
@@ -426,13 +816,28 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
         }}
       />
 
+      {!bundle && (
+        <div className={`${cardCls} p-3 flex items-center justify-between gap-2 no-print`}>
+          <span className="text-[12.5px] font-semibold text-[var(--text-muted)]">جاري تحميل بيانات الأهداف أو تعذر تحديثها...</span>
+          <button type="button" onClick={() => void ctx.refreshAll()} className={`${btnSecondary} min-h-[34px] px-2.5 text-xs shrink-0`}>
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>تحديث</span>
+          </button>
+        </div>
+      )}
+
       {(() => {
         const behindCount = targets.filter((t) => t.paceStatus === 'behind').length;
         const aheadCount = targets.filter((t) => t.paceStatus === 'ahead').length;
         const onTrackCount = targets.filter((t) => t.paceStatus === 'on_track').length;
         const paceRank = { behind: 0, on_track: 1, ahead: 2 };
+        const qTgt = targetSearch.trim().toLowerCase();
         const visibleTargets = targets
-          .filter((t) => (paceFilter === 'all' ? true : t.paceStatus === paceFilter))
+          .filter((t) => {
+            if (paceFilter !== 'all' && t.paceStatus !== paceFilter) return false;
+            if (!qTgt) return true;
+            return `${t.repName} ${METRIC_LABELS[t.metricType]} ${PERIOD_LABELS[t.periodType]} ${t.matchedTierName} ${t.notes || ''}`.toLowerCase().includes(qTgt);
+          })
           .slice()
           .sort((a, b) => paceRank[a.paceStatus] - paceRank[b.paceStatus] || a.completionPct - b.completionPct);
 
@@ -445,26 +850,47 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
         return (
           <>
             {targets.length > 1 && (
-              <div className="grid grid-cols-4 gap-1.5">
-                {[
-                  { id: 'all' as const, label: `الكل (${targets.length})` },
-                  { id: 'behind' as const, label: `متأخر (${behindCount})` },
-                  { id: 'on_track' as const, label: `بالمسار (${onTrackCount})` },
-                  { id: 'ahead' as const, label: `متقدم (${aheadCount})` },
-                ].map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => setPaceFilter(f.id)}
-                    className={`min-h-[38px] px-1.5 rounded-xl text-[11.5px] font-bold whitespace-nowrap truncate cursor-pointer transition-colors ${
-                      paceFilter === f.id
-                        ? 'orvex-pri-grad font-extrabold shadow-[var(--shadow-sm)]'
-                        : 'bg-[var(--card)] text-[var(--mu)] border border-[var(--bd)]'
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
+              <div className="space-y-2 no-print">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                  <input
+                    className={`${inputCls} ps-9 ${targetSearch ? 'pe-9' : ''}`}
+                    value={targetSearch}
+                    onChange={(e) => setTargetSearch(e.target.value)}
+                    placeholder="بحث باسم المندوب أو الفرع أو المؤشر..."
+                  />
+                  {targetSearch && (
+                    <button
+                      type="button"
+                      aria-label="مسح البحث"
+                      onClick={() => setTargetSearch('')}
+                      className="w-8 h-8 inline-flex items-center justify-center text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-1.5 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {[
+                    { id: 'all' as const, label: `الكل (${targets.length})` },
+                    { id: 'behind' as const, label: `متأخر (${behindCount})` },
+                    { id: 'on_track' as const, label: `بالمسار (${onTrackCount})` },
+                    { id: 'ahead' as const, label: `متقدم (${aheadCount})` },
+                  ].map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setPaceFilter(f.id)}
+                      className={`min-h-[38px] px-1.5 rounded-xl text-[11.5px] font-bold whitespace-nowrap truncate cursor-pointer transition-colors ${
+                        paceFilter === f.id
+                          ? 'orvex-pri-grad font-extrabold shadow-[var(--shadow-sm)]'
+                          : 'bg-[var(--card)] text-[var(--mu)] border border-[var(--bd)]'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -657,7 +1083,7 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
                     ? 'لم يتم تحديد هدف بعد. اضغط بالأسفل لتحديد الهدف الشهري ونسبة العمولة.'
                     : 'اختر تصفية أخرى لعرض الأهداف النشطة.'}
                 </p>
-                {targets.length === 0 && canManageTargets && (
+                {targets.length === 0 && canCreateTargets && (
                   <button
                     type="button"
                     onClick={() => setCreateOpen(true)}
@@ -703,7 +1129,8 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
               {canManageTargets && showLeaveForm && (
                 <div className="space-y-2 pt-1">
                   <select className={inputCls} value={leaveEmpId} onChange={(e) => setLeaveEmpId(e.target.value)}>
-                    {employees.map((emp) => (
+                    {activeEmployees.length === 0 && <option value="">لا يوجد موظفون نشطون</option>}
+                    {activeEmployees.map((emp) => (
                       <option key={emp.id} value={emp.id}>{emp.name}</option>
                     ))}
                   </select>
@@ -716,9 +1143,10 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
                       <option value="annual">إجازة سنوية</option>
                       <option value="sick">إجازة مرضية</option>
                       <option value="emergency">إجازة طارئة</option>
+                      <option value="unpaid">بدون راتب</option>
                     </select>
-                    <button type="button" onClick={handleSaveLeave} className={`${btnEmerald} shrink-0`}>
-                      حفظ الإجازة
+                    <button type="button" disabled={savingLeave || activeEmployees.length === 0} onClick={handleSaveLeave} className={`${btnEmerald} shrink-0 disabled:opacity-50`}>
+                      {savingLeave ? 'جاري الحفظ...' : 'حفظ الإجازة'}
                     </button>
                   </div>
                 </div>
@@ -776,23 +1204,35 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
       </div>
 
       {/* Create Target Modal */}
-      <Modal open={createOpen} title="تعيين هدف بيع أو تحصيل جديد" onClose={() => setCreateOpen(false)}>
+      <Modal open={createOpen} title="تعيين هدف بيع أو تحصيل جديد" onClose={() => !creatingTarget && setCreateOpen(false)}>
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-2.5">
-            <div className={scopeType === 'rep' ? '' : 'col-span-2'}>
+            <div className={scopeType === 'team' ? 'col-span-2' : ''}>
               <label className="block text-[12.5px] font-semibold text-[var(--text-muted)] mb-1">النطاق</label>
               <select className={inputCls} value={scopeType} onChange={(e) => setScopeType(e.target.value as TargetScope)}>
                 <option value="rep">مندوب / موظف محدد</option>
                 <option value="team">الفريق بالكامل</option>
-                <option value="branch">الفرع الرئيسي</option>
+                <option value="branch">فرع محدد</option>
               </select>
             </div>
             {scopeType === 'rep' && (
               <div>
                 <label className="block text-[12.5px] font-semibold text-[var(--text-muted)] mb-1">المندوب / الموظف</label>
                 <select className={inputCls} value={repId} onChange={(e) => setRepId(e.target.value)}>
-                  {employees.map((e) => (
+                  {activeEmployees.length === 0 && <option value="">لا يوجد موظفون نشطون</option>}
+                  {activeEmployees.map((e) => (
                     <option key={e.id} value={e.id}>{e.name}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {scopeType === 'branch' && (
+              <div>
+                <label className="block text-[12.5px] font-semibold text-[var(--text-muted)] mb-1">الفرع المستهدف</label>
+                <select className={inputCls} value={branchId} onChange={(e) => setBranchId(e.target.value)}>
+                  {branches.length === 0 && <option value="">الفرع الرئيسي</option>}
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>{b.name}</option>
                   ))}
                 </select>
               </div>
@@ -818,11 +1258,11 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
             </div>
             <div>
               <label className="block text-[12.5px] font-semibold text-[var(--text-muted)] mb-1">قيمة الهدف المستهدف</label>
-              <input type="number" className={`${inputCls} font-mono-num`} value={targetValue} onChange={(e) => setTargetValue(Number(e.target.value))} />
+              <input type="number" min={1} className={`${inputCls} font-mono-num`} value={targetValue} onChange={(e) => setTargetValue(Number(e.target.value))} />
             </div>
             <div>
               <label className="block text-[12.5px] font-semibold text-[var(--text-muted)] mb-1">نسبة العمولة (%)</label>
-              <input type="number" step="0.1" className={`${inputCls} font-mono-num`} value={commissionRate} onChange={(e) => setCommissionRate(Number(e.target.value))} />
+              <input type="number" min={0} max={100} step="0.1" className={`${inputCls} font-mono-num`} value={commissionRate} onChange={(e) => setCommissionRate(Number(e.target.value))} />
             </div>
           </div>
           <div>
@@ -838,25 +1278,27 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
             <input className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="خطة توزيع الربع الحالي..." />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setCreateOpen(false)} className={btnSecondary}>إلغاء</button>
-            <button type="button" onClick={handleCreateTarget} className={btnPrimary}>حفظ واعتماد الهدف</button>
+            <button type="button" disabled={creatingTarget} onClick={() => setCreateOpen(false)} className={`${btnSecondary} disabled:opacity-50`}>إلغاء</button>
+            <button type="button" disabled={creatingTarget} onClick={handleCreateTarget} className={`${btnPrimary} disabled:opacity-50`}>
+              {creatingTarget ? 'جاري الحفظ...' : 'حفظ واعتماد الهدف'}
+            </button>
           </div>
         </div>
       </Modal>
 
       {/* Revise Target Modal */}
-      <Modal open={Boolean(editingTarget)} title="تعديل الهدف بسبب موثق" onClose={() => setEditingTarget(null)}>
+      <Modal open={Boolean(editingTarget)} title="تعديل الهدف بسبب موثق" onClose={() => !savingRevision && setEditingTarget(null)}>
         {editingTarget && (
           <div className="space-y-3">
             <div className="text-[15px] font-bold text-[var(--text)]">{editingTarget.repName} — {METRIC_LABELS[editingTarget.metricType]}</div>
             <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[12.5px] font-semibold text-[var(--text-muted)] mb-1">قيمة الهدف الجديدة</label>
-                <input type="number" className={`${inputCls} font-mono-num`} value={revValue} onChange={(e) => setRevValue(Number(e.target.value))} />
+                <input type="number" min={1} className={`${inputCls} font-mono-num`} value={revValue} onChange={(e) => setRevValue(Number(e.target.value))} />
               </div>
               <div>
                 <label className="block text-[12.5px] font-semibold text-[var(--text-muted)] mb-1">نسبة العمولة (%)</label>
-                <input type="number" step="0.1" className={`${inputCls} font-mono-num`} value={revRate} onChange={(e) => setRevRate(Number(e.target.value))} />
+                <input type="number" min={0} max={100} step="0.1" className={`${inputCls} font-mono-num`} value={revRate} onChange={(e) => setRevRate(Number(e.target.value))} />
               </div>
             </div>
             <div>
@@ -864,16 +1306,23 @@ export function TargetsPerformanceViews({ ctx }: { ctx: AppCtx }) {
               <input className={inputCls} value={revReason} onChange={(e) => setRevReason(e.target.value)} placeholder="مثال: توسعة خط السير أو تعديل خطة الموسم" />
             </div>
             <div className="flex flex-wrap justify-between items-center gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setConfirmArchiveOpen(true)}
-                className={btnDanger}
-              >
-                أرشفة الهدف
-              </button>
+              {canArchiveTargets ? (
+                <button
+                  type="button"
+                  disabled={savingRevision}
+                  onClick={() => setConfirmArchiveOpen(true)}
+                  className={`${btnDanger} disabled:opacity-50`}
+                >
+                  أرشفة الهدف
+                </button>
+              ) : (
+                <span />
+              )}
               <div className="flex gap-2">
-                <button type="button" onClick={() => setEditingTarget(null)} className={btnSecondary}>إلغاء</button>
-                <button type="button" onClick={handleSaveRevision} className={btnPrimary}>اعتماد التعديل</button>
+                <button type="button" disabled={savingRevision} onClick={() => setEditingTarget(null)} className={`${btnSecondary} disabled:opacity-50`}>إلغاء</button>
+                <button type="button" disabled={savingRevision} onClick={handleSaveRevision} className={`${btnPrimary} disabled:opacity-50`}>
+                  {savingRevision ? 'جاري الاعتماد...' : 'اعتماد التعديل'}
+                </button>
               </div>
             </div>
           </div>
